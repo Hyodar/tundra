@@ -19,13 +19,14 @@ TDX VM, whose memory the host cannot read and whose contents anyone can verify.
 
 ```console
 $ sudo apt install debian-archive-keyring qemu-system-x86 ovmf
-$ uv tool install git+https://github.com/Hyodar/tundra@v2.0.0
+$ uv tool install git+https://github.com/Hyodar/tundra@master
 $ tundravm doctor
 $ tundravm new my-image && cd my-image
 $ uv run tundravm dev
 ```
 
-On Debian 13 or Ubuntu 24.04. `dev` builds the new image and boots it under QEMU.
+On Debian 13 or Ubuntu 24.04, from master until CI boots a release. `dev` builds and boots
+the new image under QEMU.
 
 ## Next
 

@@ -1,7 +1,8 @@
 # Releasing tundravm
 
 A tag that starts with `v` releases tundravm, and the tag is the version: `v2.0.0` builds
-`tundravm 2.0.0`, and a commit after it reports `2.0.0.post1.dev<n>+g<sha>`.
+`tundravm 2.0.0`, and a commit after it reports `2.0.0.post1.dev<n>+g<sha>`. Until `v2.0.0`
+exists, the README installs `@master`.
 
 ## Cut a release
 
@@ -9,7 +10,7 @@ A tag that starts with `v` releases tundravm, and the tag is the version: `v2.0.
    `uv run python scripts/release.py cut 2.0.0`.
 2. Read the new `## 2.0.0` section of `CHANGELOG.md`, then commit that change alone with
    `git commit -am "docs: the changelog releases 2.0.0"`.
-3. Push master and wait for `ci` to pass on that commit.
+3. Push master and wait until `ci` has booted and passed that commit.
 4. Tag that commit with `git tag -a v2.0.0 -m "tundravm 2.0.0"`, then push the tag with
    `git push origin v2.0.0`.
 5. Watch the `release` workflow, then read the release page it creates.
@@ -51,7 +52,8 @@ $ uv tool install git+https://github.com/Hyodar/tundra@v2.0.0
 The tag pins the release, and so does the wheel attached to it. An image built with either
 builds `tools/` from the repository at the tag's commit, so no checkout of tundravm is
 needed. mkosi is not on PyPI, so the wheel names mkosi 27.1 by its git commit, which PyPI
-refuses as a dependency: leave the `pypi` environment uncreated until mkosi is on PyPI.
+refuses as a dependency: leave the `pypi` environment uncreated until mkosi is on PyPI or
+vendored.
 
 Besides the wheel, `dev` needs three packages on a Debian 13 or Ubuntu 24.04 host, and
 `doctor` prints the command for each one that is missing.
