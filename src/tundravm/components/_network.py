@@ -17,6 +17,7 @@ from tundravm._image._values import (
     Host,
     Mode,
     Notify,
+    Open,
     PortValue,
     StaticAddress,
     egress_host,
@@ -52,14 +53,16 @@ class Network(Component):
     (``Network(dhcp=False, static=StaticAddress("10.0.0.5/24", gateway="10.0.0.1"))``);
     *dns* names the DNS-over-TLS resolvers, ``ADDRESS#TLS-NAME`` (Cloudflare's pair by
     default; the firewall accepts TCP 853 to each, and no plain DNS);
-    *egress* filters what the image may send (the image's firewall applies it).
+    *egress* adds to what the image may send beyond what the baseline and the components
+    declare (the image's firewall drops the rest, with or without one), and ``Open()``
+    leaves outbound unfiltered.
     ``image.network`` takes it, and so does ``components=``. Exports :attr:`online`.
     Component name: ``network``.
     """
 
     dhcp: bool = True
     static: StaticAddress | None = None
-    egress: Egress | None = None
+    egress: Egress | Open | None = None
     interfaces: Sequence[str] = ("en*", "eth*")
     dns: Sequence[str] = du.TEE_RESOLVERS
 
@@ -74,9 +77,9 @@ class Network(Component):
                 "Network: static= must be a StaticAddress or None.",
                 hint="Pass static=StaticAddress('10.0.0.5/24', gateway='10.0.0.1').",
             )
-        if self.egress is not None and not isinstance(self.egress, Egress):
+        if self.egress is not None and not isinstance(self.egress, (Egress, Open)):
             raise ValidationError(
-                "Network: egress= must be an Egress or None.",
+                "Network: egress= must be an Egress, Open() or None.",
                 hint="Pass egress=Egress(ports=[TCP(443)], hosts=[...]).",
             )
         _whole_image("Network", self.egress)
@@ -221,19 +224,20 @@ class FirewallCommands:
 
 
 class Firewall(Component):
-    """The inbound (and optionally outbound) packet filter, nftables in the image.
+    """The inbound and outbound packet filter, nftables in the image.
 
     Inbound it drops everything except the ports services ``expose=``, an ingress's port,
     :data:`~tundravm._image._values.MANAGEMENT_PORT` where the attested endpoint listens,
     and *allow* (ports something other than a ``Service`` listens on: a
-    packaged daemon); each rule's comment names what listens. Outbound it
-    filters only with *egress*, and then accepts what the baseline and every component's
-    ``outbound()`` send as well, each rule commented with who asked for it; a component a
-    ``Profile`` adds joins that profile's rules only. A service's own
-    ``Service(egress=...)`` is accepted for its user alone. Filtered or not, the cloud
-    metadata servers take only what the services declaring ``Egress(metadata=True)`` and
-    tundravm's cloud glue send. The image holds ``Firewall()`` by default;
-    ``network=Network(egress=...)`` is the usual way to set *egress*.
+    packaged daemon); each rule's comment names what listens. Outbound it accepts what
+    the baseline and every component's ``outbound()`` send, and *egress* beyond them,
+    each rule commented with who asked for it, and drops the rest; a component a
+    ``Profile`` adds joins that profile's rules only, and ``egress=Open()`` leaves it
+    unfiltered. A service's own ``Service(egress=...)`` is accepted for its user alone.
+    Filtered or not, the cloud metadata servers take only what the services declaring
+    ``Egress(metadata=True)`` and tundravm's cloud glue send. The image holds
+    ``Firewall()`` by default; ``network=Network(egress=...)`` is the usual way to set
+    *egress*.
 
     *modes* make it switchable at run time: ``modes={"production": Mode(...),
     "maintenance": Mode(ingress=[TCP(22)], lasts="30m")}``. ``production`` is required and
@@ -245,7 +249,7 @@ class Firewall(Component):
     """
 
     allow: Sequence[PortValue] = ()
-    egress: Egress | None = None
+    egress: Egress | Open | None = None
     modes: Mapping[str, Mode] = FrozenMap()
 
     def __post_init__(self) -> None:
@@ -261,9 +265,9 @@ class Firewall(Component):
                     f"Firewall: allow= holds {port!r}, not TCP(...) or UDP(...).",
                     hint="Pass allow=[TCP(9100), UDP(53)].",
                 )
-        if self.egress is not None and not isinstance(self.egress, Egress):
+        if self.egress is not None and not isinstance(self.egress, (Egress, Open)):
             raise ValidationError(
-                "Firewall: egress= must be an Egress or None.",
+                "Firewall: egress= must be an Egress, Open() or None.",
                 hint="Pass egress=Egress(...), or set it on the Network.",
             )
         _whole_image("Firewall", self.egress)
@@ -321,13 +325,13 @@ class Firewall(Component):
     def compose(self) -> Iterator[object]:
         allow = tuple(dm.Port(p.port, p.protocol) for p in self.allow)
         modes = self.lowered_modes()
-        if self.egress is None:
+        if isinstance(self.egress, Open):
             yield dm.Firewall(allow=allow, modes=modes)
             return
         yield dm.Firewall(
             allow=allow,
             egress="filter",
-            egress_rules=egress_rules((("image", self.egress),)),
+            egress_rules=egress_rules((("image", self.egress or Egress()),)),
             modes=modes,
         )
 
@@ -342,12 +346,13 @@ class Firewall(Component):
         Rule(
             "egress-unfiltered",
             "warning",
-            "A production profile accepts every outbound packet (no Egress, or one allowing "
-            "0.0.0.0/0 or ::/0), so a compromised service sends what it holds anywhere.",
-            "List what its services talk to: network=Network(egress=Egress(ports=[TCP(443)], "
-            "hosts=[...])), or give one service its own with Service(..., egress=Egress(...)); "
-            "what the baseline sends (NTS time, resolvers) is accepted for you. A "
-            "Profile(production=False) is exempt.",
+            "A production profile accepts every outbound packet (the image declares "
+            "egress=Open(), or an Egress allowing 0.0.0.0/0 or ::/0), so a compromised service "
+            "sends what it holds anywhere.",
+            "Drop Open() and declare what its services talk to: "
+            "network=Network(egress=Egress(ports=[TCP(443)], hosts=[...])), or give one service "
+            "its own with Service(..., egress=Egress(...)); what the baseline sends (NTS time, "
+            "resolvers) is accepted for you. A Profile(production=False) is exempt.",
         ),
         Rule(
             "firewall-modes-kernel",
@@ -396,9 +401,12 @@ class Firewall(Component):
     def _unfiltered(self) -> str | None:
         """Why this firewall accepts every outbound packet, or ``None`` when it filters."""
         if self.egress is None:
+            return None
+        if isinstance(self.egress, Open):
             return (
-                "the production profile accepts every outbound packet, so a compromised "
-                "service sends what it holds anywhere"
+                "the image opens egress by declaration (egress=Open()): the production "
+                "profile accepts every outbound packet, so a compromised service sends what it "
+                "holds anywhere"
             )
         everywhere = [
             host for host in self.egress.hosts if isinstance(host, str) and host.endswith("/0")
@@ -517,9 +525,9 @@ def check_pinned(contributions: Iterable[tuple[str, Egress]]) -> None:
             )
 
 
-def _whole_image(owner: str, egress: Egress | None) -> None:
+def _whole_image(owner: str, egress: Egress | Open | None) -> None:
     """Refuse *egress* given to the whole image with *metadata*, a service's alone."""
-    if egress is not None and egress.metadata:
+    if isinstance(egress, Egress) and egress.metadata:
         raise ValidationError(
             f"{owner}: egress=Egress(metadata=True) would let every process of the image reach "
             "the cloud metadata server and its identity token.",

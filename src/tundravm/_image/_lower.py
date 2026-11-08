@@ -70,6 +70,7 @@ from ._values import (
     KernelFragment,
     KernelPatch,
     Notify,
+    Open,
     Package,
     Tree,
     egress_host,
@@ -255,9 +256,9 @@ class _Lowering:
         network = self.image.network or self.explicit(Network)
         firewall = self.explicit(Firewall)
         found: list[tuple[str, Egress]] = []
-        if network is not None and network.egress is not None:
+        if network is not None and isinstance(network.egress, Egress):
             found.append(("Network(egress=)", network.egress))
-        if firewall is not None and firewall.egress is not None:
+        if firewall is not None and isinstance(firewall.egress, Egress):
             found.append(("Firewall(egress=)", firewall.egress))
         if firewall is not None:
             for mode, value in firewall.modes.items():
@@ -444,12 +445,13 @@ class _Lowering:
         tee = self.explicit(TeeBase) or TeeBase()
         tdxs = self.explicit(Tdxs) or Tdxs()
         egress = network.egress if firewall is None or firewall.egress is None else firewall.egress
+        egress = Egress() if egress is None else egress
         if firewall is None:
             firewall = Firewall(egress=egress)
-        elif egress is not None:
+        elif firewall.egress is None:
             firewall = Firewall(allow=firewall.allow, egress=egress, modes=firewall.modes)
         filtering = self.component(firewall)
-        if egress is not None:
+        if isinstance(egress, Egress):
             sending = self.sending((tee, tdxs, network))
             local = self.sending((tee, tdxs, network), local=True)
             self.sends = (("image", egress), *_sends(sending))
@@ -1234,10 +1236,10 @@ class _Lowering:
             return ()
         network = self.image.network or self.explicit(Network)
         firewall = self.explicit(Firewall)
-        filtered = (network is not None and network.egress is not None) or (
-            firewall is not None and firewall.egress is not None
+        opened = (network is not None and isinstance(network.egress, Open)) or (
+            firewall is not None and isinstance(firewall.egress, Open)
         )
-        return (EGRESS_RESOLVE_UNIT,) if filtered else ()
+        return () if opened else (EGRESS_RESOLVE_UNIT,)
 
     def timer_task(self, item: Service) -> dm.Task:
         """A ``Service(timer=...)`` as the scheduled oneshot it is, every keyword kept: its

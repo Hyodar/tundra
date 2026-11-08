@@ -7,7 +7,7 @@ import pytest
 
 from tundravm import Image, Service
 from tundravm.components.access import DevAccess
-from tundravm.components.network import Egress, Network
+from tundravm.components.network import Egress, Network, Open
 from tundravm.declarative import Dynamic, Task
 from tundravm.declarative.model import EgressRule
 from tundravm.errors import ValidationError
@@ -38,16 +38,16 @@ def _chain(image: Image) -> list[str]:
             ['meta skuid "plain"'],
         ),
         (
-            None,
+            Network(egress=Open()),
             ['meta skuid "reader" ip daddr 168.63.129.16 accept comment "reader.service"'],
             ['meta skuid "app"', "tcp dport 443"],
         ),
     ],
 )
 def test_a_services_egress_is_its_users_alone(
-    network: Network | None, present: list[str], absent: list[str]
+    network: Network, present: list[str], absent: list[str]
 ) -> None:
-    chain = _chain(Image("x", services=[APP, READER, PLAIN], network=network or Network()))
+    chain = _chain(Image("x", services=[APP, READER, PLAIN], network=network))
     for rule in present:
         assert rule in chain
         if "169.254" in rule or "168.63" in rule:
@@ -58,7 +58,8 @@ def test_a_services_egress_is_its_users_alone(
 
 
 def test_the_cloud_glue_alone_reaches_the_metadata_server() -> None:
-    chain = _chain(Image("x", services=[PLAIN], targets=("qemu", "gcp", "azure")))
+    opened = Network(egress=Open())
+    chain = _chain(Image("x", services=[PLAIN], targets=("qemu", "gcp", "azure"), network=opened))
     owners = [line.partition(" ip")[0] for line in chain[: chain.index(DROP)] if "skuid" in line]
     assert owners == [
         'meta skuid 0 meta skgid "azure-complete-provisioning"',

@@ -49,7 +49,7 @@ def _change(project: Path) -> None:
 def test_a_clean_image_checks_clean_and_says_there_is_no_lock(project: Path, cli: Cli) -> None:
     result = cli("check")
     assert result.code == EXIT_OK, result.out
-    assert "0 errors" in result.out
+    assert result.out == "no findings\n"
     assert "no lockfile at build/tundravm.lock" in result.err
 
 

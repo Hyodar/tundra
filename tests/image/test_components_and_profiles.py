@@ -14,7 +14,7 @@ from tundravm._image._values import RESERVED_SETTINGS
 from tundravm.components import Component, Diagnostic, Endpoint, Resolved, Rule
 from tundravm.components.access import DevAccess
 from tundravm.components.container import Container
-from tundravm.components.network import Egress, Firewall, Host, Mode, Network
+from tundravm.components.network import Egress, Firewall, Host, Mode, Network, Open
 from tundravm.declarative._network import HOSTS_HEADER
 from tundravm.errors import ValidationError
 from tundravm.ports import TCP, UDP
@@ -549,12 +549,13 @@ def test_a_components_outbound_joins_the_image_egress(host: str | Host, rule: st
     assert f'meta skuid "shipper" {rule}' in rules
     assert '\t\tudp dport 30303 accept comment "image, sink"' in rules
     assert ("host4_logs.example" in rules) == (host == "logs.example:19532")
-    unfiltered = plan(Image("x", components=[Sink(host=host)]), "production")
+    opened = Network(egress=Open())
+    unfiltered = plan(Image("x", components=[Sink(host=host)], network=opened), "production")
     assert "30303" not in unfiltered.file("/etc/nftables.conf").text
 
 
 def test_a_host_name_is_reached_only_at_the_addresses_it_resolves_to() -> None:
-    planned = plan(Image("x", components=[Sink()], network=Network(egress=Egress())), "production")
+    planned = plan(Image("x", components=[Sink()]), "production")
     rules = planned.file("/etc/nftables.conf").text
     assert "set host4_logs.example {\n\t\ttype ipv4_addr\n\t}" in rules
     assert [
@@ -567,7 +568,7 @@ def test_a_host_name_is_reached_only_at_the_addresses_it_resolves_to() -> None:
     ]
     timer = planned.file("/usr/lib/systemd/system/egress-resolve.timer").text
     assert "OnUnitActiveSec=30s" in timer
-    unfiltered = plan(Image("x", components=[Sink()]), "production")
+    unfiltered = plan(Image("x", components=[Sink()], network=Network(egress=Open())), "production")
     assert "host4_" not in unfiltered.file("/etc/nftables.conf").text
 
 

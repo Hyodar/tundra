@@ -14,7 +14,7 @@ from tundravm._modules import instance_key
 from tundravm.components import Component, Endpoint
 from tundravm.components.access import DevAccess, SshAccess
 from tundravm.components.container import Container
-from tundravm.components.network import Egress, Firewall, Network
+from tundravm.components.network import Egress, Firewall, Network, Open
 from tundravm.components.observability import (
     JournalExport,
     Observability,
@@ -161,20 +161,30 @@ def test_each_shipped_component_says_where_it_sends(component: Component, sends:
 
 
 @pytest.mark.parametrize(
-    ("network", "profile", "reported"),
+    ("network", "profile", "policy", "reported"),
     [
-        (None, "production", True),
-        (Network(egress=Egress(hosts=["10.0.0.0/8", "0.0.0.0/0"])), "production", True),
-        (Network(egress=Egress(ports=[TCP(443)])), "production", False),
-        (None, "dev", False),
+        (None, "production", "drop", False),
+        (Network(), "production", "drop", False),
+        (Network(egress=Egress()), "production", "drop", False),
+        (Network(egress=Open()), "production", "accept", True),
+        (Network(egress=Open()), "dev", "accept", False),
+        (Network(egress=Egress(hosts=["10.0.0.0/8", "0.0.0.0/0"])), "production", "drop", True),
+        (Network(egress=Egress(ports=[TCP(443)])), "production", "drop", False),
     ],
 )
-def test_egress_unfiltered_reports_a_production_profile_that_sends_anywhere(
-    network: Network | None, profile: str, reported: bool
+def test_egress_is_filtered_unless_the_image_declares_it_open(
+    network: Network | None, profile: str, policy: str, reported: bool
 ) -> None:
-    image = Image("x", network=network, dev=DevAccess(password="tdx"))
-    found = {d.code for d in plan(image, profile).lint()}
-    assert ("egress-unfiltered" in found) is reported
+    planned = plan(Image("x", network=network, dev=DevAccess(password="tdx")), profile)
+    rules = planned.file("/etc/nftables.conf").text
+    assert f"type filter hook output priority filter; policy {policy};" in rules
+    assert ("egress-unfiltered" in {d.code for d in planned.lint()}) is reported
+
+
+def test_an_image_silent_on_egress_filters_as_egress_does() -> None:
+    networks = (None, Network(), Network(egress=Egress()))
+    rules = {plan(Image("x", network=n)).file("/etc/nftables.conf").text for n in networks}
+    assert len(rules) == 1
 
 
 @pytest.mark.parametrize(
@@ -190,6 +200,7 @@ def test_egress_unfiltered_reports_a_production_profile_that_sends_anywhere(
         (lambda: Network(dns=["9.9.9.9"]), "names no TLS server name"),
         (lambda: Network(dns=["dns.quad9.net"]), "is not ADDRESS#TLS-NAME"),
         (lambda: Network(dns=[]), "names no resolver"),
+        (lambda: Open(ports=[TCP(443)]), r"Open\(\) takes nothing"),
     ],
 )
 def test_component_configuration_is_checked(make: object, message: str) -> None:

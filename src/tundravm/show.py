@@ -299,7 +299,7 @@ def image_egress(recipe: Recipe, profile: str) -> dict[str, list[str]] | None:
 
 def render_egress(egress: Mapping[str, Sequence[str]] | None) -> str:
     if egress is None:
-        return "# egress: not filtered (no Egress)"
+        return "# egress: not filtered (egress=Open())"
     width = max(map(len, egress), default=0)
     rows = (f"{who:<{width}}  {', '.join(rules)}" for who, rules in egress.items())
     return "\n".join(["# egress", *rows])

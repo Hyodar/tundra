@@ -63,7 +63,7 @@ COMPONENTS = [
     "ServiceRef",
 ]
 ACCESS = ["Command", "CommandParam", "DevAccess", "Login", "ParamType", "SshAccess"]
-NETWORK = ["Egress", "Firewall", "Host", "Mode", "Network", "StaticAddress"]
+NETWORK = ["Egress", "Firewall", "Host", "Mode", "Network", "Open", "StaticAddress"]
 TEE = ["EVIDENCE", "Tdxs", "TeeBase"]
 CONTAINER = ["Bind", "Container", "ContainerSsh"]
 OBSERVABILITY = [

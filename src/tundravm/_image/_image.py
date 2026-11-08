@@ -151,9 +151,10 @@ class Image(Located):
     - *A firewall that drops inbound traffic* except the ports services declare with
       ``expose=``, and the management port
       :data:`~tundravm._image._values.MANAGEMENT_PORT` (8745) in an image with an operator-
-      or broker-unlocked volume, or with secrets, where the attested endpoint listens.
-      Escape: ``expose=`` to open a port, ``network=Network(egress=Egress(...))`` to filter
-      outbound too.
+      or broker-unlocked volume, or with secrets, where the attested endpoint listens, and
+      outbound traffic except what the baseline and the components declare. Escape:
+      ``expose=`` to open a port, ``network=Network(egress=Egress(...))`` to send more,
+      ``network=Network(egress=Open())`` to leave outbound unfiltered.
     - *One generated system user per service*, the preset sandbox and ``Restart=on-failure``.
       Escape: ``Service(user=...)``, ``hardening=``, ``unit=DropIn(...)``.
     - *The evidence service* (``tdxs`` from tools/, socket-activated on
@@ -306,7 +307,7 @@ class Image(Located):
             raise _fail(
                 self,
                 f"network= holds {shown(self.network)}, not a Network.",
-                hint="network=Network(egress=Egress(...)), from tundravm.components.network",
+                hint="network=Network(...), from tundravm.components.network",
             )
         if self.dev is not None and not isinstance(self.dev, DevAccess):
             raise _fail(

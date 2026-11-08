@@ -162,16 +162,16 @@ def test_show_the_image_units_and_tree(project: Path, cli: Cli) -> None:
     assert units.code == EXIT_OK
     assert "# payload/mkosi.extra/usr/lib/systemd/system/app.service" in units.out
     assert "ExecStart=/usr/bin/busybox httpd" in units.out
-    assert units.out.endswith("\n# egress: not filtered (no Egress)\n")
-    filtered = STARTER.replace(".access import DevAccess", ".network import Egress, Network")
-    filtered = filtered.replace('dev=DevAccess(password="tdx")', "network=Network(egress=Egress())")
-    (project / "filtered.py").write_text(filtered, encoding="utf-8")
     assert (
         "\n# egress\ntee-base  time.cloudflare.com:4460/tcp as _chrony, nts.netnod.se:4460/tcp "
-        "as _chrony, 123/udp as _chrony\nnetwork   1.1.1.1:853/tcp as systemd-resolve"
-        in cli("show", "filtered.py", "--units").out
+        "as _chrony, 123/udp as _chrony\nnetwork   1.1.1.1:853/tcp as systemd-resolve" in units.out
     )
-    egress = json.loads(cli("show", "filtered.py", "--units", "--json").out)["egress"]
+    opened = STARTER.replace(".access import DevAccess", ".network import Network, Open")
+    opened = opened.replace('dev=DevAccess(password="tdx")', "network=Network(egress=Open())")
+    (project / "opened.py").write_text(opened, encoding="utf-8")
+    out = cli("show", "opened.py", "--units").out
+    assert out.endswith("\n# egress: not filtered (egress=Open())\n")
+    egress = json.loads(cli("show", "demo.py", "--units", "--json").out)["egress"]
     assert egress["tee-base"][1:] == ["nts.netnod.se:4460/tcp as _chrony", "123/udp as _chrony"]
     tree = json.loads(cli("show", "demo.py", "--tree", "--json").out)["tree"]
     paths = {row["path"] for row in tree}

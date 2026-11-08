@@ -945,7 +945,7 @@ The confidential-VM baseline: authenticated time, a volatile journal, sysctl har
 
 ## tundravm.components.network
 
-The network baseline every image implies: `Network` (also `image.network`, configured with `StaticAddress` and `Egress`, whose peers a `Host` pins) and `Firewall` (switchable with `Mode`). Passing one in `components=` replaces the default.
+The network baseline every image implies: `Network` (also `image.network`, configured with `StaticAddress` and `Egress`, whose peers a `Host` pins, or `Open`, which leaves egress unfiltered) and `Firewall` (switchable with `Mode`). Passing one in `components=` replaces the default.
 
 ### `Egress`
 
@@ -974,12 +974,12 @@ Outbound traffic the image, or one service, may send; everything else is dropped
 Firewall(
     *,
     allow: Sequence[PortValue] = (),
-    egress: Egress | None = None,
+    egress: Egress | Open | None = None,
     modes: Mapping[str, Mode] = {},
 )
 ```
 
-The inbound (and optionally outbound) packet filter, nftables in the image.
+The inbound and outbound packet filter, nftables in the image.
 
 | Member | Does |
 |---|---|
@@ -1035,7 +1035,7 @@ Network(
     *,
     dhcp: bool = True,
     static: StaticAddress | None = None,
-    egress: Egress | None = None,
+    egress: Egress | Open | None = None,
     interfaces: Sequence[str] = ('en*', 'eth*'),
     dns: Sequence[str] = ('1.1.1.1#cloudflare-dns.com', '1.0.0.1#cloudflare-dns.com'),
 )
@@ -1049,6 +1049,16 @@ How the image reaches the network: `Network()` is DHCP on `en*`/`eth*`.
 | `Network.online` | "An interface is configured": `systemd-networkd-wait-online`, bounded. |
 | `Network.outbound() -> Egress` | DNS over TLS (TCP 853) to each of *dns*. |
 | `Network.senders() -> tuple[str, ...]` | `systemd-resolved`'s user, which asks the resolvers. |
+
+### `Open`
+
+*dataclass*
+
+```python
+Open(*args: object, **kwargs: object)
+```
+
+Outbound traffic left unfiltered: `Network(egress=Open())` lets every process of the image send anywhere, and `egress-unfiltered` warns about it in a production profile. It takes nothing, since it lists nothing; an image that names what it sends drops it and declares `Egress` instead.
 
 ### `StaticAddress`
 

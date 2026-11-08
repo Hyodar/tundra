@@ -796,7 +796,7 @@ def expand_firewall(
         raise ValidationError(
             "Firewall: a mode's egress adds to what the image sends, and this image filters "
             "nothing outbound.",
-            hint="Filter egress first: network=Network(egress=Egress(...)).",
+            hint="Filter egress first: drop egress=Open() from the Network.",
         )
     if firewall.modes:
         rendered += _switcher(firewall, items, production)

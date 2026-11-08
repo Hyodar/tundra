@@ -51,6 +51,7 @@ __all__ = [
     "Mkosi",
     "Mode",
     "Notify",
+    "Open",
     "Package",
     "Resources",
     "Shutdown",
@@ -942,12 +943,13 @@ def _check_kernel_parameter(owner: Kernel, parameter: object) -> None:
 class Egress(Keywords):
     """Outbound traffic the image, or one service, may send; everything else is dropped.
 
-    Without an ``Egress`` the image does not filter outbound traffic. With one, the
-    output chain accepts the replies of accepted inbound traffic, loopback, the DHCP
-    client, the ICMPv6 messages IPv6 needs, what the baseline sends (``TeeBase``'s NTS
-    time on TCP 4460 and UDP 123, DNS over TLS on TCP 853 to the ``Network``'s
-    resolvers), what each component's :meth:`~tundravm.components.Component.outbound`
-    names, *ports* and *hosts*, and drops the rest. ``Service(egress=Egress(...))`` accepts
+    An image filters outbound traffic unless its ``Network`` declares :class:`Open`, and
+    ``Network()`` filters as ``Network(egress=Egress())`` does. The output chain accepts
+    the replies of accepted inbound traffic, loopback, the DHCP client, the ICMPv6
+    messages IPv6 needs, what the baseline sends (``TeeBase``'s NTS time on TCP 4460 and
+    UDP 123, DNS over TLS on TCP 853 to the ``Network``'s resolvers), what each
+    component's :meth:`~tundravm.components.Component.outbound` names, *ports* and
+    *hosts*, and drops the rest. ``Service(egress=Egress(...))`` accepts
     what that one service sends beyond it, matched by the service's user.
 
     *ports* go to any address. Each of *hosts* is an address or CIDR block (any port),
@@ -1035,6 +1037,25 @@ class Egress(Keywords):
     def pinned(self) -> tuple[Host, ...]:
         """The :class:`Host` entries of *hosts*, then of *deny*, in order."""
         return tuple(host for host in (*self.hosts, *self.deny) if isinstance(host, Host))
+
+
+@dataclass(frozen=True, slots=True)
+class Open(Keywords):
+    """Outbound traffic left unfiltered: ``Network(egress=Open())`` lets every process of
+    the image send anywhere, and ``egress-unfiltered`` warns about it in a production
+    profile. It takes nothing, since it lists nothing; an image that names what it sends
+    drops it and declares :class:`Egress` instead.
+    """
+
+    def __new__(cls, *args: object, **kwargs: object) -> Open:
+        if args or kwargs:
+            raise ValidationError(
+                "Open() takes nothing: it accepts every outbound packet, so there is nothing "
+                "to list.",
+                hint="Network(egress=Egress(ports=[TCP(443)], hosts=[...])) to accept only "
+                "those, or Network(egress=Open()) to accept everything.",
+            )
+        return Keywords.__new__(cls)
 
 
 @dataclass(frozen=True, slots=True)
