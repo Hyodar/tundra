@@ -291,7 +291,7 @@ This one says what closed each earlier gap (c) and example fix (d).
 | Masked shutdown and reboot targets | c | closed | the whitelist keeps them |
 | Delayed log channel | c | closed | `channels/cmd/delay-pipe`, a `Service` on the container's account, the menu's `logs` |
 | Input-only proxy | c | closed | `channels/cmd/input-proxy` on tcp 27018, a bind for the socket; TLS 1.3 pinned both ways, the container's host key and the owner's key (input-proxy-tls) |
-| Writable container layer | c | open | needs a uid-range user namespace: Franco's decision |
+| Writable container layer | c | refused | refused by design, decisions-2026-11-08 §4: tools come from `Container(packages=)` at build |
 | Jwt in the container | c | open | a control-plane secret cannot be bound |
 | Lighthouse logs in the container | c | ~~open~~ | ~~no log-directory keyword on the example Lighthouse~~ (done: flashbox-lacks) |
 | 443 to any address from the host | c | closed | a host name's egress is the addresses it resolves to (`egress-resolve`) |

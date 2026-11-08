@@ -32,6 +32,13 @@ key, the one `input-proxy -send` presents.
 | `delay-pipe`, `input-only-proxy` | `channels/`, two `Service`s in the container's group |
 | `config.d/` kernel and BBR | `Kernel.build(..., base=DebianConfig(...))` and a fragment |
 
+The container's root is immutable and measured, so what a searcher runs is declared in
+`Container(packages=)` and built into the image: a tool installed after boot would be code in
+the TEE that no measurement covers. The input channel's server identity is the container's
+SSH host key, because every quote binds it and `attest` pins it, so a sender needs no second
+key. One Ed25519 key can serve both protocols since TLS 1.3 prefixes what it signs with a
+context string, which keeps a signature in one from passing as a signature in the other.
+
 The attested endpoint, the image digest metric, CPU mitigations, DNS over TLS, the closed
 metadata server, the cloud glue and the kernel hardening come with every image. The
 execution client runs on the host rather than in the container, because the engine API's
@@ -81,6 +88,4 @@ profile and drives it this way (`.github/workflows/flashbox.yml`).
 
 ## What tundravm still lacks
 
-- A writable container layer, so the searcher cannot install tools. It needs a uid-range
-  user namespace, which is Franco's decision.
 - The jwt in a container, so the searcher cannot run its own execution client.

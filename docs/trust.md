@@ -7,7 +7,7 @@ plan](design/plan-v2-2026-10-30.md) that builds it, and the
 [manual](manual.md#what-is-proven-today) makes the same split for each feature.
 
 No real TDX quote is recorded yet (gate 2), on any platform. Every claim below that rests
-on one, from the register predictions to attested TLS, is therefore implemented and not
+on one, from the register predictions to attested TLS, is therefore implemented, not
 proven.
 
 ## Threat model
@@ -64,8 +64,8 @@ so the evidence is the quote that `attest` verifies. A production profile carrie
 
 The keep-list holds inside the guest too. With recording rules, `metrics-export` runs
 Prometheus in server mode, whose HTTP API on `127.0.0.1:9090` would serve every raw series,
-so its web config asks for basic auth with a bcrypt hash no password was hashed to. It
-refuses every request, and no process in the guest reads what the keep-list holds back.
+so its web config asks for basic auth with a bcrypt hash no password was hashed to, which
+refuses every request.
 
 ### What the quote covers
 
@@ -95,7 +95,7 @@ nobody checked that a TDX module signed them. For `qemu`, approve MRTD and RTMR0
 policy's `platform_approval`, using a quote from a host you trust.
 
 Predictions come from the build, observations from `attest --output`, and the approved
-policy lives in `policies/`: three separate files, never one.
+policy lives in `policies/`: three files, never one.
 
 ### What `build` prints
 
@@ -118,7 +118,7 @@ firmware. A record with no prediction prints its state, `unknown: ...`, in place
 ### What first contact proves
 
 The [control plane](manual.md#the-control-plane) runs the attested endpoint on port 8745,
-with a TLS key it makes in memory at start. Its evidence is a quote whose user data is
+with a TLS key made in memory at start. Its evidence is a quote whose user data is
 `sha512(purpose ‖ nonce ‖ TLS key ‖ SSH host keys ‖ instance public key ‖
 AttestedTLS certificate keys)`, the parts length-prefixed with a big-endian uint32, the keys
 DER SubjectPublicKeyInfo and the ports ascending (`Binding` in `tools/pkg/endpoint`).
@@ -129,8 +129,10 @@ DER SubjectPublicKeyInfo and the ports ascending (`Binding` in `tools/pkg/endpoi
 - evidence for another TLS key than its session's, which would be a relay;
 - evidence without the `endpoint` tag of tdxs, which only root's quotes carry.
 
-Only then does it judge the quote, and on success it writes the bound host keys as
-`known_hosts`. `secrets deliver` and `unlock` verify again and write only in that session,
+Only then does it judge the quote, writing the bound host keys as `known_hosts` on success,
+so flashbox's input channel reuses its container's host key for TLS 1.3, whose context
+string keeps the two protocols' signatures apart. `secrets deliver` and `unlock` verify
+again and write only in that session,
 with its nonce, once per value per boot, so the first writer wins. The endpoint also takes
 only the secrets the instance's profile reads and refuses any other name, so no value lands
 where no unit uses it.
@@ -213,7 +215,7 @@ On GCP, `deploy upgrade INSTANCE --build NEW --policy FILE NAME=@FILE...` runs t
 order:
 
 1. Launch the candidate from `NEW`, without volumes.
-2. Attest the candidate and deliver its credentials, so that its control plane is ready.
+2. Attest the candidate and deliver its credentials, so its control plane is ready.
 3. Stop the old instance, which drains and fences it.
 4. Detach every volume from the old instance and attach it to the candidate.
 5. Unlock the `OperatorKey` volumes of the candidate.
@@ -245,7 +247,7 @@ $ tundravm secrets deliver attested-node-2 --policy policies/attested-node-gcp.j
 ### When an unlock fails
 
 Never reformat the disk. The image formats a volume only while it carries no initialisation
-token, and a volume that does not open stays closed with its services waiting, which is the
+token, and a volume that does not open stays closed with its services waiting, the
 safe state to keep.
 
 1. Find out why. `tundravm deploy logs INSTANCE` or `run logs` shows the serial console,
@@ -260,5 +262,5 @@ safe state to keep.
 5. A `TpmSeal` volume whose vTPM state is gone does not open again. Keep the disk, restore
    the data from your own backup onto a new volume, and retire the old one deliberately.
 
-Never attach a volume to an unattested instance, and never use `create:`, which makes a new
-and empty disk, over a name whose old disk you still need.
+Never attach a volume to an unattested instance, and never use `create:`, which makes an
+empty disk, over a name whose old disk you still need.

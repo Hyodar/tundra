@@ -338,7 +338,7 @@ it open in all of them ([the modes](#the-firewall-and-its-modes)).
 
 ### Containers
 
-`Container("web", argv, ...)` runs a program in a Debian root of its own, built from the
+`Container("web", argv, ...)` runs a program in its own immutable Debian root, built from the
 image's snapshot and shipped in the measured payload ([a task](howto.md#run-a-container)).
 OCI references are refused, and so is a shell as a production container's program
 (`container-shell`).
@@ -359,10 +359,10 @@ OCI references are refused, and so is a shell as a production container's progra
 
 `expose=`, `egress=`, `modes=` and `serves=` give it the veth `ve-web`, which the firewall
 forwards. `ContainerSsh` runs sshd as the container's user, letting it in by key alone, on a
-host key made each boot that every quote binds; `attest` pins that key, and
+per-boot host key that every quote binds; `attest` pins that key, and
 `Mode(ingress=[web.ssh])` opens its port in that mode only.
 
-The container runs in a PID namespace of its own, so it sees no host process. It writes
+The container runs in its own PID namespace, so it sees no host process. It writes
 group-readable files, and a host service joins `container.group` to read them.
 `Bind(data.directory("in"), writable=True)` gives a volume directory the container's group,
 setgid: `2750`, or `2770` when writable, and the container waits for the volume. The control plane
