@@ -16,3 +16,4 @@ UsePAM no
 PidFile none
 PrintMotd no
 StrictModes yes
+SetEnv CREDENTIALS_DIRECTORY=/run/credentials/box-ssh.service

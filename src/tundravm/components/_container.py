@@ -23,7 +23,7 @@ from typing import ClassVar, Literal
 
 from tundravm._image._component import BootReady, Component, Endpoint, ServiceReady
 from tundravm._image._metrics import UnitMetrics
-from tundravm._image._secrets import Secret
+from tundravm._image._secrets import Generated, Secret
 from tundravm._image._service import Sandbox, Service, _sandbox
 from tundravm._image._storage import VolumeDirectory
 from tundravm._image._values import (
@@ -124,6 +124,9 @@ def _fail(message: str, *, hint: str) -> ValidationError:
     return ValidationError(f"Container: {message}", hint=hint)
 
 
+CREDENTIALS = "/run/credentials"
+"""Where systemd mounts each unit's credentials, in the container's ``/run`` as on the
+host: ``/run/credentials/<unit>``, which ``$CREDENTIALS_DIRECTORY`` names."""
 PROTECTED = ("/run/tundravm", "/proc", "/sys", "/dev", "/boot")
 """Host paths no ``Bind`` reaches into: the control plane (volume keys, credentials, other
 containers' keys) and the kernel's interfaces."""
@@ -228,7 +231,7 @@ class Bind(Located):
     volume directory is made for it: its service keeps it, the container's group traverses
     it (``2750``) and writes it when *writable* (``2770``), setgid so what either writes
     belongs to the group, and the container waits for the volume. A secret reaches a
-    container as ``credentials=`` on a ``Service`` does, not as a bind.
+    container as ``Container(credentials=)``, never as a bind.
     """
 
     path: str | VolumeDirectory
@@ -308,8 +311,13 @@ class Container(Component):
     address only (:meth:`endpoint`), and *probe* (a ``TcpProbe`` of one of them) is
     what a host service that requires that endpoint waits for. With none of these its
     namespace holds ``lo`` only. *binds* (:class:`Bind`) show host paths in it, read-only
-    unless marked writable. *ssh* (:class:`ContainerSsh`) runs an sshd in it letting
-    *user* in by key: as its program without *argv*, else beside it as
+    unless marked writable. *credentials* are ``Secret`` and ``Generated`` values it reads
+    as files, as a ``Service`` does: ``LoadCredential=`` copies each into its unit's
+    ``$CREDENTIALS_DIRECTORY`` (``/run/credentials/<unit>``, inside its root too) at start,
+    root's alone on the host and readable by *user* inside, so ``jwt.path`` is an argv word
+    and its sshd's sessions find the directory in that variable; nothing is bound, and a
+    bind into ``/run/credentials`` is refused. *ssh* (:class:`ContainerSsh`) runs an sshd in
+    it letting *user* in by key: as its program without *argv*, else beside it as
     ``<name>-ssh.service`` in its network namespace; its port is exposed as *expose*'s are.
     Component name: *name*, which names its unit too.
     """
@@ -329,6 +337,7 @@ class Container(Component):
     ssh: ContainerSsh | None = None
     hardening: Sandbox = "static"
     binds: Sequence[Bind] = ()
+    credentials: Sequence[Secret | Generated] = ()
 
     def __init__(
         self,
@@ -348,6 +357,7 @@ class Container(Component):
         ssh: ContainerSsh | None = None,
         hardening: Sandbox = "static",
         binds: Sequence[Bind] = (),
+        credentials: Sequence[Secret | Generated] = (),
     ) -> None:
         given = {
             "name": name,
@@ -365,13 +375,15 @@ class Container(Component):
             "ssh": ssh,
             "hardening": hardening,
             "binds": binds,
+            "credentials": credentials,
         }
         for keyword, value in given.items():
             object.__setattr__(self, keyword, value)
         self.__post_init__()
 
     def __post_init__(self) -> None:
-        for keyword in ("argv", "packages", "files", "expose", "requires", "serves", "binds"):
+        lists = ("argv", "packages", "files", "expose", "requires", "serves", "binds")
+        for keyword in (*lists, "credentials"):
             value = getattr(self, keyword)
             if isinstance(value, (str, bytes, TCP, UDP, File, Endpoint)) or not isinstance(
                 value, Sequence
@@ -414,6 +426,7 @@ class Container(Component):
             )
         self._check_user()
         self._check_binds()
+        self._check_credentials()
         _sandbox(self.hardening)
         if not self.argv and self.hardening != "static":
             raise _fail(
@@ -550,6 +563,30 @@ class Container(Component):
                     f"a bind lands on {target}, which the container's namespace mounts itself.",
                     hint='Bind it elsewhere: at="/srv/name".',
                 )
+            if target in ("/run", CREDENTIALS) or target.startswith(f"{CREDENTIALS}/"):
+                raise _fail(
+                    f"a bind lands on {target}, over {CREDENTIALS}, where systemd puts the "
+                    "container's credentials.",
+                    hint='Bind it elsewhere (at="/srv/name"), and pass a secret as '
+                    "credentials=[secret], which the program reads at secret.path.",
+                )
+
+    def _check_credentials(self) -> None:
+        names: set[str] = set()
+        for item in self.credentials:
+            if not isinstance(item, (Secret, Generated)):
+                raise _fail(
+                    f"credentials= holds {item!r}, not a Secret or a Generated: a container "
+                    "reads only what is delivered or made at boot, never a host file.",
+                    hint='credentials=[Secret("api-token")], or Generated("jwt") shared with '
+                    "the host services that read it.",
+                )
+            if item.name in names:
+                raise _fail(
+                    f"credentials= names {item.name!r} twice.",
+                    hint="List each Secret once in credentials=.",
+                )
+            names.add(item.name)
 
     def _binds(self, *, sshd: bool) -> tuple[Bind, ...]:
         """Every bind of a unit running in the root: *state* writable, *binds*, and for
@@ -791,6 +828,7 @@ class Container(Component):
             list(self.argv) or sshd,
             state=self.state,
             user=self.run_user,
+            credentials=self.credentials,
             hardening=_group_readable(self.hardening if self.argv else SSHD_SANDBOX),
             requires=[*self.requires, *self._volumes()],
             readiness=None
@@ -806,6 +844,7 @@ class Container(Component):
                     f"{self.name}-ssh",
                     sshd,
                     user=self.run_user,
+                    credentials=self.credentials,
                     requires=self._volumes(),
                     hardening=_group_readable(SSHD_SANDBOX),
                     unit=self._dropin(f"{self.name}-ssh.service", units),
@@ -843,7 +882,8 @@ class Container(Component):
         ssh = self.ssh
         if ssh is not None:
             packages.append(container_ssh.PACKAGE)
-            config = container_ssh.config(self.run_user, ssh.port)
+            credentials = f"{CREDENTIALS}/{self.sshd_unit}" if self.credentials else None
+            config = container_ssh.config(self.run_user, ssh.port, credentials=credentials)
             files.append(dm.File(container_ssh.CONFIG, config, 0o644))
             if not ssh.delivered:
                 assert not isinstance(ssh.keys, Secret)

@@ -239,8 +239,8 @@ grants one while allowing back what it needs (`ProtectClock=` goes, `@clock` ret
 A timer runs the service as a scheduled oneshot that keeps every other keyword. It binds
 secrets, `InstanceKey()` among them, and a volume `state=`, waiting as a long-lived service
 does, and refuses what only a long-lived service has: `socket=`, `readiness=` and `expose=`.
-Writing a unit under `/etc/systemd/system` at boot is the `unit-written-at-runtime` error,
-so declare it instead.
+Writing a unit under `/etc/systemd/system` at boot, not declaring it, is the
+`unit-written-at-runtime` error.
 
 `Service.packaged("prometheus-node-exporter.service")` runs the unit a Debian package ships
 and installs the package, or the one `package=` names. Its sandbox is `hardening=`, `static`
@@ -345,28 +345,30 @@ OCI references are refused, and so is a shell as a production container's progra
 
 | Keyword | Takes |
 |---|---|
-| `argv` | the program, left out when sshd is the program |
+| `argv` | the program, left out when it is sshd |
 | `packages=`, `files=` | what its root holds |
 | `state=` | a volume directory |
-| `user=` | the account it runs as: its own by default, its uid pinned from its name |
+| `user=` | its account: its own by default, the uid pinned from its name |
 | `expose=` | TCP or UDP ports forwarded to it |
-| `egress=` | where it may send; `modes={"maintenance": Egress(...)}` adds what it sends in one mode |
+| `egress=` | where it may send; `modes={"maintenance": Egress(...)}` adds one mode's |
 | `requires=` | host endpoints relayed into its namespace at the same address (`[nethermind.rpc]`) |
 | `serves=`, `probe=` | ports the host reaches at `container.endpoint(port)`, ready once `probe=TcpProbe(port)` connects |
 | `ssh=` | `ContainerSsh(port=, owner=True)` or `ContainerSsh(port=, keys=)`: its own sshd |
 | `hardening=` | a `Service`'s sandbox levels, `static` by default |
 | `binds=` | `Bind(path, at=, writable=, file=)`: host paths it sees, read-only unless `writable=True` |
+| `credentials=` | `Secret`s and `Generated`s, read at `jwt.path` |
 
 `expose=`, `egress=`, `modes=` and `serves=` give it the veth `ve-web`, which the firewall
-forwards. `ContainerSsh` runs sshd as the container's user, letting it in by key alone, on a
-per-boot host key that every quote binds; `attest` pins that key, and
-`Mode(ingress=[web.ssh])` opens its port in that mode only.
+forwards. `ContainerSsh` runs sshd as the container's user, by key alone, on a host key
+made each boot that every quote binds and `attest` pins, and `Mode(ingress=[web.ssh])`
+opens its port in that mode only.
 
 The container runs in its own PID namespace, so it sees no host process. It writes
-group-readable files, and a host service joins `container.group` to read them.
-`Bind(data.directory("in"), writable=True)` gives a volume directory the container's group,
-setgid: `2750`, or `2770` when writable, and the container waits for the volume. The control plane
-under `/run/tundravm`, the kernel's interfaces and whole system trees are refused as binds.
+group-readable files, read by joining `container.group`.
+`Bind(data.directory("in"), writable=True)` gives a volume directory that group,
+setgid (`2750`, or `2770` writable), and waits for the volume. Binds of
+the control plane, kernel interfaces, whole system trees and `/run/credentials` are
+refused; its sshd sessions see `$CREDENTIALS_DIRECTORY`.
 
 ## Profiles
 

@@ -7,6 +7,7 @@ Requires=runtime-init-owners.service web-loopback-ready.service tdx-evidence.ser
 Type=exec
 ExecStart=/usr/bin/busybox sh -c "/usr/bin/busybox httpd -p 8082 -h /srv/www; /usr/bin/socat -u UDP-RECV:9999 - & exec /usr/bin/busybox httpd -f -p 8081 -h /srv/www"
 User=box
+LoadCredential=greeting-token:/run/tundravm/credentials/greeting-token
 Restart=on-failure
 RestartSec=5s
 ProtectSystem=strict
@@ -33,6 +34,7 @@ SystemCallFilter=@setuid
 SystemCallErrorNumber=EPERM
 CapabilityBoundingSet=
 UMask=0027
+SetCredential=greeting-token:\n
 
 [Install]
 WantedBy=minimal.target

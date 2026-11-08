@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 
 from tundravm import DebianConfig, File, Image, Kernel, Profile, Service
 from tundravm._image import compile as compile_image
+from tundravm._modules.container_ssh import CONFIG
 from tundravm.builds import _container_roots
 from tundravm.components import Component, Endpoint
 from tundravm.components.access import Command, DevAccess, Login, SshAccess
@@ -21,7 +23,7 @@ from tundravm.declarative._network import HOSTS_HEADER
 from tundravm.errors import ValidationError
 from tundravm.models import ContainerSpec
 from tundravm.ports import TCP, UDP
-from tundravm.secrets import Secret
+from tundravm.secrets import Generated, Secret
 from tundravm.storage import OperatorKey, Volume
 from tundravm.systemd import HttpProbe, TcpProbe
 from tundravm.testing import plan
@@ -36,6 +38,8 @@ RPC = Service(
     "rpc", ["/usr/bin/busybox", "httpd", "-f", "-p", "127.0.0.1:8545"], readiness=TcpProbe(8545)
 )
 ROOT = "/usr/lib/tundravm/containers/web.raw"
+FEED = Secret("feed")
+JWT = Generated("jwt")
 WINDOW = Firewall(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(8082)])})
 
 
@@ -82,6 +86,15 @@ def read(out: Path, path: str) -> str:
         (lambda: Container("web", packages=["busybox"]), "argv= is empty"),
         (lambda: web(binds=[Bind("/run/tundravm/keys")]), "tundravm keeps from it"),
         (lambda: web(binds=[Bind("/a", at="/b"), Bind("/b")]), "two binds land on /b"),
+        (lambda: web(credentials=[web().host_key]), "not a Secret or a Generated"),
+        (lambda: web(credentials=[JWT, Generated("jwt", bytes=64)]), "names 'jwt' twice"),
+        (
+            lambda: web(
+                credentials=[JWT],
+                binds=[Bind("/srv/jwt", at="/run/credentials/web.service/jwt", file=True)],
+            ),
+            "where systemd puts the container's credentials",
+        ),
         (
             lambda: Container("web", packages=["sl"], ssh=SSH, hardening="jit"),
             "sandbox is tundravm's",
@@ -94,6 +107,47 @@ def test_a_container_refuses_what_would_fetch_or_leak(
     with pytest.raises(ValidationError, match=message) as raised:
         make()
     assert raised.value.hint
+
+
+@pytest.mark.parametrize(
+    ("container", "units", "session"),
+    [
+        (web(credentials=[FEED, JWT]), ["web.service"], None),
+        (
+            Container("web", packages=["busybox"], ssh=SSH, credentials=[FEED, JWT]),
+            ["web.service"],
+            "/run/credentials/web.service",
+        ),
+        (
+            web(ssh=SSH, credentials=[FEED, JWT]),
+            ["web.service", "web-ssh.service"],
+            "/run/credentials/web-ssh.service",
+        ),
+    ],
+    ids=["program", "sshd", "beside"],
+)
+def test_a_container_reads_its_credentials_as_files_never_binds(
+    container: Container, units: list[str], session: str | None, tmp_path: Path
+) -> None:
+    """Each unit in the root loads the delivered and the generated value and waits for both;
+    no bind carries either, and sshd hands its sessions the directory."""
+    image = Image("box", components=[container])
+    planned = plan(image)
+    for unit in units:
+        found = planned.unit(unit)
+        assert found.values("Service", "LoadCredential") == (
+            "feed:/run/tundravm/credentials/feed",
+            "jwt:/run/tundravm/secrets/jwt",
+        )
+        after = " ".join(found.values("Unit", "After"))
+        assert "credential-feed.service" in after and "tundravm-generated-jwt.service" in after
+        dropin = planned.file(f"/usr/lib/systemd/system/{unit}.d/20-container.conf").text
+        assert "/run/tundravm/credentials" not in dropin and "/run/tundravm/secrets" not in dropin
+    delivered = json.loads(planned.file("/etc/tdx/secrets.json").text)["secrets"]
+    assert "feed" in [secret["name"] for secret in delivered]
+    if session is not None:
+        config = read(tree(image, tmp_path / "tree"), f"mkosi.images/web/mkosi.extra{CONFIG}")
+        assert f"SetEnv CREDENTIALS_DIRECTORY={session}\n" in config
 
 
 def test_a_container_binds_host_paths_read_only_unless_writable(tmp_path: Path) -> None:

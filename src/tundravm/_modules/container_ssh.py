@@ -91,9 +91,10 @@ echo "{CONSOLE}{name} $(ssh-keygen -l -f {key}.pub | cut -d ' ' -f 2)"
 """
 
 
-def config(user: str, port: int) -> str:
+def config(user: str, port: int, *, credentials: str | None = None) -> str:
     """The container's ``sshd_config``: its one user by key, nothing forwarded (dropbear's
-    ``-s -w -g -j -k``)."""
+    ``-s -w -g -j -k``), and with *credentials* (sshd's unit's credentials directory) a
+    session's ``$CREDENTIALS_DIRECTORY``, which sshd would otherwise drop."""
     lines = [
         "# tundravm ContainerSsh: this container's user by key only, nothing forwarded",
         f"Port {port}",
@@ -114,6 +115,8 @@ def config(user: str, port: int) -> str:
         "PrintMotd no",
         "StrictModes yes",
     ]
+    if credentials is not None:
+        lines.append(f"SetEnv CREDENTIALS_DIRECTORY={credentials}")
     return "\n".join(lines) + "\n"
 
 

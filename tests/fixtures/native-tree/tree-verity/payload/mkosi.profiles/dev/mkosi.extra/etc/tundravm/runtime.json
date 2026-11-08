@@ -19,6 +19,8 @@
       "required": false,
       "source": null,
       "units": [
+        "box-ssh.service",
+        "box.service",
         "token.service"
       ]
     },

@@ -186,6 +186,10 @@ BOX_PROGRAM = (
     f"/usr/bin/socat -u UDP-RECV:{BOX_UDP_PORT} - & "
     f"exec /usr/bin/busybox httpd -f -p {BOX_PORT} -h {WWW}"
 )
+TOKEN = Secret("greeting-token", required=False)
+"""The secret CI delivers to the dev boot over the attested endpoint; optional, so nothing
+waits for it and ``run --probe`` finishes before it arrives."""
+
 BOX = Container(
     "box",
     ["/usr/bin/busybox", "sh", "-c", BOX_PROGRAM],
@@ -198,6 +202,7 @@ BOX = Container(
     serves=[TCP(BOX_PORT)],
     probe=TcpProbe(BOX_PORT),
     ssh=ContainerSsh(port=BOX_SSH_PORT, keys=Secret("box-keys", required=False)),
+    credentials=[TOKEN],
 )
 """The ``dev`` profile's container: busybox httpd in a Debian root of its own, built as the
 ``mkosi.images/box/`` subimage, serving the page shipped in that root on :data:`BOX_PORT`
@@ -208,7 +213,7 @@ first resolver's TLS port, the second's only in maintenance, and on its loopback
 address. The probe's ``container:box`` rows print its root's digest, which CI compares
 with the manifest's, and each of those paths. Its own sshd on :data:`BOX_SSH_PORT` lets
 ``box`` in with the key CI delivers; ``container-ssh:box`` reads the account and the bound
-host key back."""
+host key back. It reads :data:`TOKEN` as a credential, never a bind."""
 
 
 class Web(Component):
@@ -228,10 +233,6 @@ class Web(Component):
         )
         yield LOOPBACK_WEB
 
-
-TOKEN = Secret("greeting-token", required=False)
-"""The secret CI delivers to the dev boot over the attested endpoint; optional, so nothing
-waits for it and ``run --probe`` finishes before it arrives."""
 
 VAULT = Volume("vault", unlock=OperatorKey())
 """The ``dev`` profile's volume, owned by the operator: CI's first signed write (``attest
