@@ -233,3 +233,25 @@ func TestPinnedKeyItself(t *testing.T) {
 		})
 	}
 }
+
+func TestReadPinSkipsCommentsAndRejectsOversized(t *testing.T) {
+	dir := t.TempDir()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := publicLine(pub)
+	commented := filepath.Join(dir, "pin.pub")
+	write(t, commented, "# ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAInvalidComment\n\n"+line+"\n")
+	got, err := readPin(commented)
+	if err != nil || !got.Equal(pub) {
+		t.Fatalf("readPin with comment = %v, %v", got, err)
+	}
+	huge := filepath.Join(dir, "huge.pub")
+	if err := os.WriteFile(huge, bytes.Repeat([]byte("a"), maxPinFile+10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readPin(huge); err == nil {
+		t.Fatal("readPin accepted a file larger than maxPinFile")
+	}
+}

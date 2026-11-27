@@ -24,12 +24,15 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
-	name   = "input-proxy"
-	issuer = "input-proxy pin"
+	name           = "input-proxy"
+	issuer         = "input-proxy pin"
+	maxConnections = 64
+	maxPinFile     = 1 << 20
 )
 
 const usage = `usage: input-proxy -listen ADDRESS -socket SOCKET -key KEY -pin FILE
@@ -66,15 +69,43 @@ func main() {
 	}
 }
 
+type pinCache struct {
+	mu      sync.Mutex
+	path    string
+	modTime time.Time
+	size    int64
+	pool    *x509.CertPool
+	pin     ed25519.PublicKey
+}
+
+func (c *pinCache) get() (*x509.CertPool, ed25519.PublicKey, error) {
+	info, err := os.Stat(c.path)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pool != nil && c.modTime.Equal(info.ModTime()) && c.size == info.Size() {
+		return c.pool, c.pin, nil
+	}
+	pool, pin, err := trust(c.path)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.modTime, c.size, c.pool, c.pin = info.ModTime(), info.Size(), pool, pin
+	return pool, pin, nil
+}
+
 func serve(listener net.Listener, socket string, key ed25519.PrivateKey, pinPath string) error {
 	cert, err := certificate(key)
 	if err != nil {
 		return err
 	}
+	cache := &pinCache{path: pinPath}
 	config := &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
-			pool, pin, err := trust(pinPath)
+			pool, pin, err := cache.get()
 			if err != nil {
 				return nil, err
 			}
@@ -87,12 +118,21 @@ func serve(listener net.Listener, socket string, key ed25519.PrivateKey, pinPath
 			}, nil
 		},
 	}
+	sem := make(chan struct{}, maxConnections)
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			return err
 		}
-		go forward(tls.Server(conn, config), socket)
+		select {
+		case sem <- struct{}{}:
+			go func() {
+				defer func() { <-sem }()
+				forward(tls.Server(conn, config), socket)
+			}()
+		default:
+			conn.Close()
+		}
 	}
 }
 
@@ -257,26 +297,41 @@ func readKey(path string) (ed25519.PrivateKey, error) {
 }
 
 func readPin(path string) (ed25519.PublicKey, error) {
-	text, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
+	defer f.Close()
+	text, err := io.ReadAll(io.LimitReader(f, maxPinFile+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(text) > maxPinFile {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxPinFile)
+	}
 	var keys []ed25519.PublicKey
-	words := strings.Fields(string(text))
-	for i := 0; i+1 < len(words); i++ {
-		if words[i] != "ssh-ed25519" {
+	for _, rawLine := range strings.Split(string(text), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		blob, err := base64.StdEncoding.DecodeString(words[i+1])
-		if err != nil {
-			return nil, fmt.Errorf("%s: the ssh-ed25519 key is not base64: %w", path, err)
+		words := strings.Fields(line)
+		for i := 0; i+1 < len(words); i++ {
+			if words[i] != "ssh-ed25519" {
+				continue
+			}
+			blob, err := base64.StdEncoding.DecodeString(words[i+1])
+			if err != nil {
+				return nil, fmt.Errorf("%s: the ssh-ed25519 key is not base64: %w", path, err)
+			}
+			key := &wire{data: blob}
+			kind, public := string(key.next()), key.next()
+			if key.bad || kind != "ssh-ed25519" || len(public) != ed25519.PublicKeySize {
+				return nil, fmt.Errorf("%s: the ssh-ed25519 key is not one", path)
+			}
+			keys = append(keys, ed25519.PublicKey(public))
+			break
 		}
-		key := &wire{data: blob}
-		kind, public := string(key.next()), key.next()
-		if key.bad || kind != "ssh-ed25519" || len(public) != ed25519.PublicKeySize {
-			return nil, fmt.Errorf("%s: the ssh-ed25519 key is not one", path)
-		}
-		keys = append(keys, ed25519.PublicKey(public))
 	}
 	switch len(keys) {
 	case 1:
