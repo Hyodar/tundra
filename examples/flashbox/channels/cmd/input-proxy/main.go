@@ -29,7 +29,7 @@ import (
 
 const (
 	name   = "input-proxy"
-	pinned = "input-proxy pin"
+	issuer = "input-proxy pin"
 )
 
 const usage = `usage: input-proxy -listen ADDRESS -socket SOCKET -key KEY -pin FILE
@@ -74,15 +74,16 @@ func serve(listener net.Listener, socket string, key ed25519.PrivateKey, pinPath
 	config := &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
-			pool, err := trust(pinPath)
+			pool, pin, err := trust(pinPath)
 			if err != nil {
 				return nil, err
 			}
 			return &tls.Config{
-				MinVersion:   tls.VersionTLS13,
-				Certificates: []tls.Certificate{cert},
-				ClientAuth:   tls.RequireAndVerifyClientCert,
-				ClientCAs:    pool,
+				MinVersion:       tls.VersionTLS13,
+				Certificates:     []tls.Certificate{cert},
+				ClientAuth:       tls.RequireAndVerifyClientCert,
+				ClientCAs:        pool,
+				VerifyConnection: pinned(pin),
 			}, nil
 		},
 	}
@@ -118,15 +119,16 @@ func sendInput(address string, key ed25519.PrivateKey, pinPath string, input io.
 	if err != nil {
 		return err
 	}
-	pool, err := trust(pinPath)
+	pool, pin, err := trust(pinPath)
 	if err != nil {
 		return err
 	}
 	conn, err := tls.Dial("tcp", address, &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-		RootCAs:      pool,
-		ServerName:   name,
+		MinVersion:       tls.VersionTLS13,
+		Certificates:     []tls.Certificate{cert},
+		RootCAs:          pool,
+		ServerName:       name,
+		VerifyConnection: pinned(pin),
 	})
 	if err != nil {
 		return err
@@ -159,34 +161,47 @@ func template(subject string, ca bool) *x509.Certificate {
 func certificate(key ed25519.PrivateKey) (tls.Certificate, error) {
 	leaf := template(name, false)
 	leaf.DNSNames = []string{name}
-	der, err := x509.CreateCertificate(rand.Reader, leaf, template(pinned, true), key.Public(), key)
+	der, err := x509.CreateCertificate(rand.Reader, leaf, template(issuer, true), key.Public(), key)
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, err
 }
 
-func trust(pinPath string) (*x509.CertPool, error) {
+func trust(pinPath string) (*x509.CertPool, ed25519.PublicKey, error) {
 	pin, err := readPin(pinPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The pool's one root carries the pinned key, and each end's certificate names it as
 	// its issuer, so crypto/tls verifies the peer's as it verifies any chain. A root's own
 	// signature is never checked, so a throwaway key signs it.
 	_, signer, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	root := template(pinned, true)
+	root := template(issuer, true)
 	der, err := x509.CreateCertificate(rand.Reader, root, root, pin, signer)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	parsed, err := x509.ParseCertificate(der)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(parsed)
-	return pool, nil
+	return pool, pin, nil
+}
+
+func pinned(pin ed25519.PublicKey) func(tls.ConnectionState) error {
+	return func(state tls.ConnectionState) error {
+		// The pool takes any leaf the pinned key signed: the leaf must carry that key too.
+		if len(state.PeerCertificates) == 0 {
+			return errors.New("the peer sent no certificate")
+		}
+		if key, ok := state.PeerCertificates[0].PublicKey.(ed25519.PublicKey); !ok || !key.Equal(pin) {
+			return errors.New("the peer's certificate carries another key than the pinned one")
+		}
+		return nil
+	}
 }
 
 type wire struct {

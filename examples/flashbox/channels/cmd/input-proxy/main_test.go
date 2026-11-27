@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/pem"
@@ -54,10 +56,16 @@ func write(t *testing.T, path, text string) {
 	}
 }
 
-func TestInputProxy(t *testing.T) {
+type fixture struct {
+	dir, address, owner, stranger string
+	host, ownerKey                ed25519.PrivateKey
+	received                      chan string
+}
+
+func newFixture(t *testing.T) *fixture {
 	dir := t.TempDir()
 	host, _ := newKey(t, dir, "host")
-	_, owner := newKey(t, dir, "owner")
+	ownerKey, owner := newKey(t, dir, "owner")
 	_, stranger := newKey(t, dir, "stranger")
 	authorized := filepath.Join(dir, "authorized_keys")
 	ownerLine, err := os.ReadFile(owner + ".pub")
@@ -72,6 +80,7 @@ func TestInputProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { sink.Close() })
 	received := make(chan string, 4)
 	go func() {
 		for {
@@ -87,9 +96,22 @@ func TestInputProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	t.Cleanup(func() { listener.Close() })
 	go serve(listener, socket, host, authorized)
+	return &fixture{dir, listener.Addr().String(), owner, stranger, host, ownerKey, received}
+}
 
+func (f *fixture) silent(t *testing.T) {
+	select {
+	case data := <-f.received:
+		t.Fatalf("the socket read %q from a refused client", data)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestInputProxy(t *testing.T) {
+	f := newFixture(t)
+	dir, owner, stranger, received := f.dir, f.owner, f.stranger, f.received
 	cases := []struct {
 		name, key, pin string
 		plaintext      bool
@@ -102,7 +124,7 @@ func TestInputProxy(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			address := listener.Addr().String()
+			address := f.address
 			if c.plaintext {
 				conn, err := net.Dial("tcp", address)
 				if err != nil {
@@ -133,11 +155,81 @@ func TestInputProxy(t *testing.T) {
 				}
 				return
 			}
-			select {
-			case data := <-received:
-				t.Fatalf("the socket read %q from a refused client", data)
-			case <-time.After(200 * time.Millisecond):
+			f.silent(t)
+		})
+	}
+}
+
+func mint(t *testing.T, signer ed25519.PrivateKey) tls.Certificate {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := template(name, false)
+	leaf.DNSNames = []string{name}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, template(issuer, true), public, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: private}
+}
+
+func TestPinnedKeyItself(t *testing.T) {
+	f := newFixture(t)
+	cases := []struct {
+		name string
+		run  func() error
+	}{
+		{"the proxy refuses a leaf for another key the owner's key signed", func() error {
+			pool, _, err := trust(filepath.Join(f.dir, "known_hosts"))
+			if err != nil {
+				return err
 			}
+			conn, err := tls.Dial("tcp", f.address, &tls.Config{
+				MinVersion:   tls.VersionTLS13,
+				Certificates: []tls.Certificate{mint(t, f.ownerKey)},
+				RootCAs:      pool,
+				ServerName:   name,
+			})
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			conn.Write([]byte("order\n"))
+			conn.CloseWrite()
+			_, err = io.Copy(io.Discard, conn)
+			return err
+		}},
+		{"-send refuses a leaf for another key the host key signed", func() error {
+			listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+				MinVersion:   tls.VersionTLS13,
+				Certificates: []tls.Certificate{mint(t, f.host)},
+				ClientAuth:   tls.RequireAnyClientCert,
+			})
+			if err != nil {
+				return err
+			}
+			defer listener.Close()
+			go func() {
+				conn, err := listener.Accept()
+				if err == nil {
+					io.Copy(io.Discard, conn)
+					conn.Close()
+				}
+			}()
+			key, err := readKey(f.owner)
+			if err != nil {
+				return err
+			}
+			return sendInput(listener.Addr().String(), key, filepath.Join(f.dir, "known_hosts"), strings.NewReader("order\n"))
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if err := c.run(); err == nil {
+				t.Fatal("the exchange went through")
+			}
+			f.silent(t)
 		})
 	}
 }
