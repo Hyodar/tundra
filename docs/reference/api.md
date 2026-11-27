@@ -2741,7 +2741,7 @@ What `requires=` takes: a readiness handle, an export that carries one, or a set
 *alias*
 
 ```python
-RuleCheck = Callable[['Lowered', str, 'ProfileState'], Iterator[Diagnostic]]
+RuleCheck = Callable[[Any, str, Any], Iterator[Diagnostic]]
 ```
 
 A compiler pass: the findings of one profile of the lowered image.

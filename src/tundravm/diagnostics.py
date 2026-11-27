@@ -12,14 +12,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, get_args
+from typing import Any, Literal, get_args
 
 from ._keywords import Keywords
 from .errors import ValidationError
-
-if TYPE_CHECKING:
-    from .declarative._lowered import Lowered
-    from .models import ProfileState
 
 Severity = Literal["error", "warning", "info"]
 """How much a finding matters: ``"error"`` fails ``tundravm check`` and ``build``,
@@ -84,7 +80,7 @@ class Diagnostic(Keywords):
         }
 
 
-RuleCheck = Callable[["Lowered", str, "ProfileState"], Iterator[Diagnostic]]
+RuleCheck = Callable[[Any, str, Any], Iterator[Diagnostic]]
 """A compiler pass: the findings of one profile of the lowered image."""
 
 

@@ -39,9 +39,9 @@ from __future__ import annotations
 import dataclasses
 import json
 import shlex
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, cast
 
 from tundravm._location import declared_at, display_location
 from tundravm._modules import attested_tls, container_ssh
@@ -111,17 +111,38 @@ def services_of(items: Iterable[object]) -> Iterator[Service]:
             yield from services_of(composed(item))
 
 
+class _ProfileLike(Protocol):
+    @property
+    def add(self) -> Sequence[object]: ...
+    @property
+    def changes(self) -> Sequence[object]: ...
+
+
+class _ImageLike(Protocol):
+    @property
+    def services(self) -> Sequence[Service]: ...
+    @property
+    def components(self) -> Sequence[Component]: ...
+    @property
+    def observability(self) -> object: ...
+    @property
+    def profiles(self) -> Mapping[str, _ProfileLike]: ...
+    @property
+    def ingress(self) -> Sequence[AttestedTLS | TLS]: ...
+    @property
+    def secrets(self) -> Sequence[Secret]: ...
+
+
 def _image_items(image: object) -> tuple[object, ...]:
     """The services and components of the image and of every profile it declares, each
     profile's edits of them included."""
     from ._change import Edit
-    from ._image import Image
 
-    assert isinstance(image, Image)
-    items: list[object] = [*image.services, *image.components]
-    if image.observability is not None:
-        items.append(image.observability)
-    for profile in image.profiles.values():
+    img = cast(_ImageLike, image)
+    items: list[object] = [*img.services, *img.components]
+    if img.observability is not None:
+        items.append(img.observability)
+    for profile in img.profiles.values():
         items.extend(profile.add)
         items.extend(change.edited for change in profile.changes if isinstance(change, Edit))
     return tuple(items)
@@ -259,25 +280,23 @@ def bound(image: object) -> tuple[tuple[Volume, ...], tuple[Secret, ...]]:
     """The volumes the image's services keep state on and the secrets they bind (each
     ``TLS`` certificate too), in order of first use: what ``image.volumes`` and
     ``image.secrets`` are."""
-    from ._image import Image
-
-    assert isinstance(image, Image)
+    img = cast(_ImageLike, image)
     volumes: dict[str, Volume] = {}
     secrets: dict[str, Secret] = {}
-    for service in _image_services(image):
+    for service in _image_services(img):
         for directory in service.volume_directories:
             _first("volume", volumes, directory.volume)
         for secret in service.secrets:
             _first("secret", secrets, secret)
-    for login in _logins(_image_items(image)):
+    for login in _logins(_image_items(img)):
         if isinstance(login.keys, Secret):
             _first("secret", secrets, login.keys)
-    for container in _containers(_image_items(image)):
+    for container in _containers(_image_items(img)):
         if container.ssh is not None and isinstance(container.ssh.keys, Secret):
             _first("secret", secrets, container.ssh.keys)
-    for directory, _group, _writable in container_binds(image):
+    for directory, _group, _writable in container_binds(img):
         _first("volume", volumes, directory.volume)
-    for way in image.ingress:
+    for way in img.ingress:
         if isinstance(way, TLS):
             _first("secret", secrets, way.certificate)
     return tuple(volumes.values()), tuple(secrets.values())
@@ -297,9 +316,7 @@ def reads(image: object, items: Iterable[object], services: Iterable[Service]) -
     a ``Login`` or a container's sshd among its *items* takes, and each ``TLS``
     certificate. A secret nothing there reads stays out: the profile's endpoint does not
     take it and its boot does not wait for it."""
-    from ._image import Image
-
-    assert isinstance(image, Image)
+    img = cast(_ImageLike, image)
     items, services = tuple(items), tuple(services)
     names = {secret.name for service in services for secret in service.secrets}
     names.update(login.keys.name for login in _logins(items) if isinstance(login.keys, Secret))
@@ -308,9 +325,9 @@ def reads(image: object, items: Iterable[object], services: Iterable[Service]) -
         for container in _containers(items)
         if container.ssh is not None and isinstance(container.ssh.keys, Secret)
     )
-    names.update(way.certificate.name for way in image.ingress if isinstance(way, TLS))
+    names.update(way.certificate.name for way in img.ingress if isinstance(way, TLS))
     return Reads(
-        tuple(secret for secret in image.secrets if secret.name in names),
+        tuple(secret for secret in img.secrets if secret.name in names),
         tuple(service for service in services if service.secrets),
     )
 
@@ -318,10 +335,8 @@ def reads(image: object, items: Iterable[object], services: Iterable[Service]) -
 def check_bindings(image: object) -> None:
     """Every shared directory says who shares it, and no service exposes what an ingress
     fronts."""
-    from ._image import Image
-
-    assert isinstance(image, Image)
-    services = _image_services(image)
+    img = cast(_ImageLike, image)
+    services = _image_services(img)
     owners: dict[str, list[str]] = {}
     for service in services:
         for state in service.volume_directories:
@@ -336,7 +351,7 @@ def check_bindings(image: object) -> None:
     exposed = {
         (port.port, port.protocol): service.name for service in services for port in service.expose
     }
-    for way in image.ingress:
+    for way in img.ingress:
         owner = exposed.get((way.upstream.port, "tcp"))
         if owner is not None:
             raise ValidationError(
