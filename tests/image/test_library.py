@@ -14,7 +14,7 @@ from tundravm._modules import instance_key
 from tundravm.components import Component, Endpoint
 from tundravm.components.access import DevAccess, SshAccess
 from tundravm.components.container import Container
-from tundravm.components.network import Egress, Firewall, Network, Open
+from tundravm.components.network import Egress, Network, Open
 from tundravm.components.observability import (
     JournalExport,
     Observability,
@@ -226,8 +226,8 @@ def test_an_explicit_firewall_and_network_replace_the_defaults() -> None:
 
     image = Image(
         "x",
-        components=[Firewall(allow=[TCP(9100)]), TeeBase(journal_max_use="64M")],
-        network=Network(egress=Egress(ports=[TCP(443)])),
+        components=[TeeBase(journal_max_use="64M")],
+        network=Network(allow=[TCP(9100)], egress=Egress(ports=[TCP(443)])),
     )
     rules = plan(image, "production").file("/etc/nftables.conf").text
     assert "tcp dport 9100 accept" in rules
@@ -409,7 +409,7 @@ def test_a_passthrough_maps_each_sink_name_to_its_address_and_sigv4_signs_the_wr
         metrics=PrometheusRemoteWrite(
             AMP, credential=SigV4("us-east-2", Secret("metrics-aws")), export=[]
         ),
-        proxy=Proxy("10.88.0.100", 443, passthrough=True),
+        proxy=Proxy.passthrough("10.88.0.100", 443),
     )
     planned = plan(Image("x", observability=observability), "production")
     assert planned.service("journal-export").values("Service", "Environment") == ()
@@ -426,13 +426,13 @@ def test_a_passthrough_maps_each_sink_name_to_its_address_and_sigv4_signs_the_wr
     assert observability.outbound().hosts == ("10.88.0.100:443",)
 
 
-PASSTHROUGH = Proxy("10.0.0.9", 443, passthrough=True)
+PASSTHROUGH = Proxy.passthrough("10.0.0.9", 443)
 
 
 @pytest.mark.parametrize(
     ("build", "refusal"),
     [
-        (lambda: Proxy("10.0.0.9", 443, passthrough=True, tls_name="p.example"), "no tls_name"),
+        (lambda: Proxy("10.0.0.9", 443, relay=True, tls_name="p.example"), "no tls_name"),
         (lambda: SigV4("mars-1", Secret("k")), "not an AWS region"),
         (lambda: Observability(logs=JournalExport("http://l.example"), proxy=PASSTHROUGH), "443"),
         (lambda: Observability(logs=JournalExport("https://10.0.0.8"), proxy=PASSTHROUGH), "443"),

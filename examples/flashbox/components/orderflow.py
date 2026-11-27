@@ -6,15 +6,12 @@ web in maintenance, when the searcher fetches what its bot needs but cannot trad
 web stops short of the transaction stream.
 """
 
-from tundravm.components import Egress, Host
-from tundravm.ports import TCP, UDP
+from tundravm import TCP, UDP, Egress, Host
 
 TX_STREAM = Host("tx.tee-searcher.flashbots.net", ["3.149.14.12", "3.136.107.142"], port=443)
 BUNDLES = Host("backruns.tee-searcher.flashbots.net", ["18.221.59.61", "3.15.88.156"], port=443)
 BUILDERNET = [
-    Host(
-        f"{node}.nodes.buildernet.org", [address], port=443, aliases=[region, "rpc.buildernet.org"]
-    )
+    Host(f"{node}.nodes.buildernet.org", address, port=443, aliases=[region, "rpc.buildernet.org"])
     for node, address, region in [
         ("fb-om-use1-00", "200.225.47.181", "direct-us.buildernet.org"),
         ("fb-om-use1-01", "200.225.47.183", "direct-us.buildernet.org"),

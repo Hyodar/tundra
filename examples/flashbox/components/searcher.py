@@ -14,11 +14,21 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from functools import cached_property
 
-from tundravm import Service
-from tundravm.components import Bind, Component, Container, ContainerSsh, Endpoint, UnitMetrics
-from tundravm.ports import TCP, UDP
-from tundravm.sources import GoBinary, Local
-from tundravm.storage import VolumeDirectory
+from tundravm import (
+    TCP,
+    UDP,
+    Bind,
+    Component,
+    Container,
+    ContainerSsh,
+    Endpoint,
+    GoBinary,
+    Local,
+    Service,
+    UnitMetrics,
+    Volume,
+    VolumeDirectory,
+)
 
 from .orderflow import EGRESS, MODES
 
@@ -30,20 +40,42 @@ class Searcher(Component):
     """The searcher's sandbox: its container, the delayed log and the input channel.
 
     *rpc* is the execution client's JSON-RPC, which the container reaches at the same
-    address. *state* is the bot's directory, *input* holds the socket ``input-proxy`` writes
-    and *delayed* the log ``delay-pipe`` writes, *delay* seconds behind ``bob.log``. Both
-    services join the container's group, so they read and write what it shares without
-    running as its account. Each of *logs_from* is a host service's log directory, which
-    the container reads at the same path: ``lighthouse.logs``.
+    address. Pass *volume* (and *log_group* for who reads the delayed log) to allocate
+    its ``searcher``, ``input``, and ``delayed`` directories automatically, or pass
+    explicit *state*, *input*, and *delayed* directories. Each of *logs_from* is a host
+    service's log directory, which the container reads at the same path: ``lighthouse.logs``.
     """
 
     rpc: Endpoint
-    state: VolumeDirectory
-    input: VolumeDirectory
-    delayed: VolumeDirectory
     delay: int
-    logs_from: Sequence[VolumeDirectory] = ()
+    volume: Volume | None = None
+    log_group: str | None = None
+    state: VolumeDirectory | None = None
+    input: VolumeDirectory | None = None
+    delayed: VolumeDirectory | None = None
+    logs_from: Sequence[VolumeDirectory | None] = ()
     ssh_port: int = 10022
+
+    @property
+    def _state(self) -> VolumeDirectory:
+        if self.state is not None:
+            return self.state
+        assert self.volume is not None
+        return self.volume.directory("searcher")
+
+    @property
+    def _input(self) -> VolumeDirectory:
+        if self.input is not None:
+            return self.input
+        assert self.volume is not None
+        return self.volume.directory("input")
+
+    @property
+    def _delayed(self) -> VolumeDirectory:
+        if self.delayed is not None:
+            return self.delayed
+        assert self.volume is not None
+        return self.volume.directory("delayed", group=self.log_group)
 
     @cached_property
     def container(self) -> Container:
@@ -52,13 +84,16 @@ class Searcher(Component):
             "bob",
             # socat stands in for BoB's listener on input.sock in the workflow's input check.
             packages=["ca-certificates", "curl", "socat"],
-            state=self.state,
+            state=self._state,
             ssh=self.ssh,
             expose=[INPUT_UDP],
             egress=EGRESS,
             modes=MODES,
             requires=[self.rpc],
-            binds=[Bind(self.input, writable=True), *self.logs_from],
+            binds=[
+                Bind(self._input, writable=True),
+                *(directory for directory in self.logs_from if directory is not None),
+            ],
         )
 
     @property
@@ -80,7 +115,7 @@ class Searcher(Component):
     @property
     def logs(self) -> str:
         """The delayed log, the only one the operator reads."""
-        return self.delayed.file("output.log")
+        return self._delayed.file("output.log")
 
     def compose(self) -> Iterator[object]:
         container = self.container
@@ -90,12 +125,12 @@ class Searcher(Component):
             "delay-pipe",
             [
                 GoBinary(channels, package="./cmd/delay-pipe"),
-                self.state.file("bob.log"),
+                self._state.file("bob.log"),
                 self.logs,
                 self.delay,
             ],
-            groups=[container.group],
-            state=self.delayed,
+            groups=[container],
+            state=self._delayed,
             description="Copy the searcher's log to output.log, "
             f"each line {self.delay} seconds late",
         )
@@ -106,14 +141,14 @@ class Searcher(Component):
                 "-listen",
                 INPUT_TCP.address,
                 "-socket",
-                self.input.file("input.sock"),
+                self._input.file("input.sock"),
                 "-key",
                 container.host_key,
                 "-pin",
                 container.authorized_keys,
             ],
-            groups=[container.group],
-            state=self.input,
+            groups=[container],
+            state=self._input,
             expose=[INPUT_TCP],
             description=f"Carry the owner's TLS input on {INPUT_TCP} into the searcher's "
             "socket, one way",

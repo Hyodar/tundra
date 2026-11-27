@@ -26,7 +26,11 @@ from ._values import MANAGEMENT_PORT, Debian, File, Kernel, Mkosi, Package, Tree
 if TYPE_CHECKING:
     from tundravm.components.access import DevAccess, Login, SshAccess
     from tundravm.components.network import Network
-    from tundravm.components.observability import Observability
+    from tundravm.components.observability import (
+        JournalExport,
+        Observability,
+        PrometheusRemoteWrite,
+    )
 
 __all__ = ["Content", "Image", "Profile"]
 
@@ -227,7 +231,7 @@ class Image(Located):
     groups: Sequence[Group] = ()
     kernel: Kernel = field(default_factory=Kernel.default)
     rootfs: RootFS = field(default_factory=RootFS.initramfs)
-    observability: Observability | None = None
+    observability: Observability | PrometheusRemoteWrite | JournalExport | None = None
     targets: Sequence[Target] = ("qemu",)
     dev: DevAccess | None = None
     profiles: Mapping[str, Profile] = field(default_factory=FrozenMap)
@@ -304,7 +308,11 @@ class Image(Located):
             )
         from tundravm.components.access import DevAccess, Login, SshAccess
         from tundravm.components.network import Network
-        from tundravm.components.observability import Observability
+        from tundravm.components.observability import (
+            JournalExport,
+            Observability,
+            PrometheusRemoteWrite,
+        )
 
         if self.network is not None and not isinstance(self.network, Network):
             raise _fail(
@@ -337,13 +345,20 @@ class Image(Located):
                 f"dev= holds {shown(self.dev)}, not a DevAccess.",
                 hint="dev=DevAccess(ssh_keys=[...]), from tundravm.components.access",
             )
-        if self.observability is not None and not isinstance(self.observability, Observability):
-            raise _fail(
-                self,
-                f"observability= holds {shown(self.observability)}, not Observability.",
-                hint="observability=Observability(logs=JournalExport(url)), from "
-                "tundravm.components.observability",
-            )
+        if self.observability is not None:
+            if isinstance(self.observability, Observability):
+                pass
+            elif isinstance(self.observability, PrometheusRemoteWrite):
+                object.__setattr__(self, "observability", Observability(metrics=self.observability))
+            elif isinstance(self.observability, JournalExport):
+                object.__setattr__(self, "observability", Observability(logs=self.observability))
+            else:
+                raise _fail(
+                    self,
+                    f"observability= holds {shown(self.observability)}, not Observability.",
+                    hint="observability=Observability(logs=JournalExport(url)), from "
+                    "tundravm.components.observability",
+                )
         if not isinstance(self.rootfs, RootFS):
             raise _fail(
                 self,
@@ -569,7 +584,7 @@ class Image(Located):
                 hint="Keep dev=, or write the profile yourself.",
             )
 
-    def with_(self, **changes: Any) -> Image:
+    def replace(self, **changes: Any) -> Image:
         """Return a copy of this image with *changes* replaced and re-validated."""
         return replace(self, **changes)
 

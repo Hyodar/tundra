@@ -4,8 +4,7 @@ Each record that leaves is a 0/1 boolean or a count, after flashbots' ``recordin
 the series they read stay in the TEE.
 """
 
-from tundravm.components import HostMetrics, RecordingRule
-from tundravm.storage import Volume
+from tundravm import HostMetrics, RecordingRule, Volume
 
 from .searcher import Searcher
 
@@ -24,8 +23,9 @@ def health_rules(searcher: Searcher, volume: Volume) -> list[RecordingRule]:
         cpu_ratio,
         RecordingRule(
             "flashbox:container_average_cpu_is_under_80_percent",
-            f"({cpu_ratio.selector.avg_over('15m').under(0.8)})"
-            f" * ({cpu_ratio.selector.max_over('10m', offset='5m').under(0.7)})",
+            cpu_ratio.selector.avg_over("15m")
+            .under(0.8)
+            .and_(cpu_ratio.selector.max_over("10m", offset="5m").under(0.7)),
         ),
         RecordingRule("flashbox:container_oom_kills_count", unit.oom_kills),
         RecordingRule("flashbox:disk_free_space_is_over_10_percent", disk.used_ratio.under(0.9)),

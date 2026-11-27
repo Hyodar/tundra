@@ -35,7 +35,7 @@ from tundravm import Debian, File, Image, Mkosi, Package, Profile, RootFS, Servi
 from tundravm.components import Component
 from tundravm.components.access import Command, CommandParam, Login, ParamType, SshAccess
 from tundravm.components.container import Container, ContainerSsh
-from tundravm.components.network import Egress, Firewall, Mode, Network
+from tundravm.components.network import Egress, Mode, Network
 from tundravm.components.observability import (
     JournalExport,
     Observability,
@@ -317,11 +317,12 @@ program: the greeting as itself, and as root through the sudoers lines its argvs
 like the endpoint's. The probe's ``login:tenant``, ``menu:tenant`` and ``ssh:root`` rows
 read it back; CI logs in."""
 
-FIREWALL = Firewall(
+NETWORK = Network(
+    egress=Egress(),
     modes={
         "production": Mode(),
         "maintenance": Mode(ingress=[TCP(22), TCP(BOX_WINDOW_PORT)], lasts="30m"),
-    }
+    },
 )
 """SSH and :data:`BOX`'s :data:`BOX_WINDOW_PORT` answer only in the ``maintenance`` mode,
 which CI's ``fixture-boot`` switches to with ``run switch``, logs in as :data:`TENANT`, and
@@ -369,9 +370,9 @@ def image_with(root: Literal["initramfs", "verity"] = "initramfs") -> Image:
         base=Debian("trixie", snapshot=SNAPSHOT),
         # the initramfs root tmpfs capped, which the dev probe reads back
         rootfs=RootFS.initramfs(max_size="4G") if root == "initramfs" else RootFS.verity(),
-        components=[Greeter(), Programs(), Web(), SshAccess(login=TENANT), FIREWALL],
+        components=[Greeter(), Programs(), Web(), SshAccess(login=TENANT)],
         services=[Service("greeter", ["/usr/bin/cat", "/etc/greeter/greeting"])],
-        network=Network(egress=Egress()),
+        network=NETWORK,
         ingress=[ATTESTED],
         targets=("qemu", "azure", "gcp"),
         profiles={"dev": DEV},

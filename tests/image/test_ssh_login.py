@@ -21,7 +21,7 @@ from tundravm.components.access import (
     ParamType,
     SshAccess,
 )
-from tundravm.components.network import Firewall, Mode
+from tundravm.components.network import Mode, Network
 from tundravm.declarative import _login
 from tundravm.declarative.state import source_build
 from tundravm.errors import ValidationError
@@ -40,7 +40,7 @@ SUDOERS = "/etc/sudoers.d/tenant"
 PROGRAM = "/usr/libexec/tundravm/cli/tenant"
 BUILD = "tundravm-cli-tenant"
 DATA = Volume("data", unlock=OperatorKey())
-MODES = Firewall(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(22)])})
+MODES = Network(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(22)])})
 LINES = CommandParam("--lines", type=int, min=1, max=1000, default=100, help="lines")
 FOLLOW = CommandParam("--follow", type=bool)
 MODE = CommandParam("mode", choices=["a", "b"])
@@ -86,11 +86,12 @@ class Unbounded(ParamType):
         return None
 
 
-def _image(*logins: Login, from_delivery: bool = False, firewall: Firewall = MODES) -> Image:
+def _image(*logins: Login, from_delivery: bool = False, firewall: Network = MODES) -> Image:
     return Image(
         "x",
         services=[Service("app", ["/usr/bin/app"], state=DATA.directory("app"))],
-        components=[SshAccess(login=list(logins), from_delivery=from_delivery), firewall],
+        components=[SshAccess(login=list(logins), from_delivery=from_delivery)],
+        network=firewall,
         profiles={"dev": Profile(production=False), "staging": Profile()},
     )
 
@@ -331,11 +332,11 @@ def test_the_program_is_the_four_files_the_build_compiles() -> None:
     [
         (["maintenance"], MODES, None),
         (["debug"], MODES, "offered in debug, which the image's Firewall does not declare"),
-        (["maintenance"], Firewall(), "(it has no modes)"),
+        (["maintenance"], Network(), "(it has no modes)"),
     ],
 )
 def test_a_command_names_only_modes_the_firewall_declares(
-    modes: list[str], firewall: Firewall, found: str | None
+    modes: list[str], firewall: Network, found: str | None
 ) -> None:
     command = Command(runs=["/x"], modes=modes, sudo=True)
     login = Login("tenant", owner=True, commands={**STATUS, "x": command})

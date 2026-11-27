@@ -18,7 +18,7 @@ import pytest
 import tundravm
 from tundravm import DebianConfig, Image, Kernel
 from tundravm.components.access import Command, CommandParam
-from tundravm.components.network import Egress, Firewall, Mode, Network
+from tundravm.components.network import Egress, Mode, Network
 from tundravm.declarative._network import expand_firewall
 from tundravm.declarative.model import EgressRule, FirewallMode, Port
 from tundravm.declarative.model import Firewall as Ruleset
@@ -39,8 +39,7 @@ MODES = {
 def test_a_switchable_firewall_opens_ssh_in_maintenance_only(tmp_path: Path) -> None:
     image = Image(
         "modes",
-        network=Network(egress=Egress(ports=[TCP(443)])),
-        components=[Firewall(modes=MODES)],
+        network=Network(egress=Egress(ports=[TCP(443)]), modes=MODES),
     )
     compiled = tundravm.compile(image)
     compiled.write(tmp_path / "tree")
@@ -60,10 +59,10 @@ def test_a_switchable_firewall_opens_ssh_in_maintenance_only(tmp_path: Path) -> 
 @pytest.mark.parametrize(
     ("build", "problem"),
     [
-        (lambda: Firewall(modes={"maintenance": Mode(ingress=[TCP(22)])}), "no production mode"),
-        (lambda: Firewall(modes={"production": Mode(lasts="1h")}), "production mode closes"),
+        (lambda: Network(modes={"maintenance": Mode(ingress=[TCP(22)])}), "no production mode"),
+        (lambda: Network(modes={"production": Mode(lasts="1h")}), "production mode closes"),
         (
-            lambda: Firewall(modes={"production": Mode(), "tdx": Mode()}),
+            lambda: Network(modes={"production": Mode(), "tdx": Mode()}),
             "a word of the security mode",
         ),
         (lambda: Mode(lasts="soon"), "not a systemd time span"),
@@ -117,7 +116,7 @@ SWITCHABLE = {"production": Mode(), "maintenance": Mode(ingress=[TCP(22)])}
 def test_modes_on_a_kernel_without_rtmr3_extends_are_warned(
     kernel: Kernel, modes: dict[str, Mode], warned: bool
 ) -> None:
-    image = Image("modes", kernel=kernel, components=[Firewall(modes=modes)])
+    image = Image("modes", kernel=kernel, network=Network(modes=modes))
     found = [d for d in plan(image).lint() if d.code == "firewall-modes-kernel"]
     assert [
         (d.severity, "Linux 6.12" in d.message, "Kernel.build(" in (d.hint or "")) for d in found
@@ -153,9 +152,9 @@ def _switch(*modes: str) -> Command:
 def test_a_switchable_firewall_hands_out_its_login_commands(
     modes: dict[str, Mode], entry: str, command: Command | None
 ) -> None:
-    commands = Firewall(modes=modes).commands
+    commands = Network(modes=modes).commands
     if command is None:
-        with pytest.raises(ValidationError, match=f"firewall.commands.{entry} .* no modes"):
+        with pytest.raises(ValidationError, match=f"network.commands.{entry} .* no modes"):
             getattr(commands, entry)
         return
     assert getattr(commands, entry) == command

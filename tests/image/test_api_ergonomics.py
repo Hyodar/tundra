@@ -10,33 +10,48 @@ from pathlib import Path
 import pytest
 
 import tundravm
-from tundravm import File, Image, Package, Profile, Service, compile
-from tundravm.components import (
+from tundravm import (
+    TCP,
+    TLS,
+    UDP,
+    AttestedTLS,
     Bind,
+    BrokerKey,
     Command,
     CommandParam,
     Component,
     Container,
     DevAccess,
     Egress,
-    Firewall,
+    File,
+    Generated,
     Host,
     HostMetrics,
+    HttpProbe,
+    Image,
+    InstanceKey,
+    JournalExport,
     Login,
     Mode,
     Network,
     Observability,
+    OperatorKey,
+    Package,
+    Profile,
     PrometheusRemoteWrite,
+    Proxy,
     RecordingRule,
+    Secret,
+    Service,
     SshAccess,
     StaticAddress,
+    TcpProbe,
+    TpmSeal,
+    Volume,
+    compile,
 )
 from tundravm.errors import ValidationError
-from tundravm.ports import TCP, TLS, UDP, AttestedTLS
 from tundravm.recipe import load_file
-from tundravm.secrets import Generated, InstanceKey, Secret
-from tundravm.storage import OperatorKey, Volume
-from tundravm.systemd import HttpProbe, TcpProbe
 from tundravm.testing import plan
 
 
@@ -51,17 +66,20 @@ def test_components_reexports_match_canonical_submodules() -> None:
 
 
 def test_root_getattr_gives_namespace_hint_without_breaking_hasattr() -> None:
-    assert not hasattr(tundravm, "Volume")
-    with pytest.raises(AttributeError, match="from tundravm.storage import Volume"):
-        _ = tundravm.Volume
+    assert not hasattr(tundravm, "ValidationError")
+    with pytest.raises(AttributeError, match="from tundravm.errors import ValidationError"):
+        _ = tundravm.ValidationError
+    assert not hasattr(tundravm, "plan")
+    with pytest.raises(AttributeError, match="from tundravm.testing import plan"):
+        _ = tundravm.plan
 
 
 def test_load_file_suggests_canonical_namespace_on_import_error(tmp_path: Path) -> None:
     bad = tmp_path / "wrong_import.py"
-    bad.write_text("from tundravm import Volume\n", encoding="utf-8")
+    bad.write_text("from tundravm import ValidationError\n", encoding="utf-8")
     with pytest.raises(ValidationError) as exc:
         load_file(bad)
-    assert "from tundravm.storage import Volume" in (exc.value.hint or "")
+    assert "from tundravm.errors import ValidationError" in (exc.value.hint or "")
 
     typo = tmp_path / "typo_import.py"
     typo.write_text("from tundravm.storage import Volum\n", encoding="utf-8")
@@ -70,20 +88,18 @@ def test_load_file_suggests_canonical_namespace_on_import_error(tmp_path: Path) 
     assert "from tundravm.storage import Volume" in (exc2.value.hint or "")
 
 
-def test_network_modes_and_commands_lower_like_firewall() -> None:
-    via_firewall = Firewall(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(22)])})
-    via_network = Network(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(22)])})
-    assert via_network.commands.status == via_firewall.commands.status
-    assert via_network.commands.switch == via_firewall.commands.switch
-
-    img_fw = Image("demo", components=[via_firewall])
-    img_net = Image("demo", network=via_network)
-    tree_fw = {e.path: e.content for e in compile(img_fw).entries}
-    tree_net = {e.path: e.content for e in compile(img_net).entries}
-    assert tree_net == tree_fw
-
-    with pytest.raises(ValidationError, match="both set modes="):
-        compile(Image("both", components=[via_firewall], network=via_network))
+def test_network_unifies_allow_egress_and_modes() -> None:
+    net = Network(
+        allow=[TCP(9100)],
+        egress=Egress(ports=[TCP(443)]),
+        modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(22)])},
+    )
+    assert net.commands.status.sudo is True
+    assert net.commands.switch.sudo is True
+    rules = plan(Image("demo", network=net)).file("/etc/nftables.conf").text
+    assert "tcp dport 9100 accept" in rules
+    assert "jump mode_input" in rules
+    assert not hasattr(tundravm.components, "Firewall")
 
 
 def test_command_positional_list_and_inline_params_match_explicit_form() -> None:
@@ -228,14 +244,14 @@ def test_image_ssh_slot_accepts_login_sequence_or_ssh_access() -> None:
         Image("bad", ssh="op")  # type: ignore[arg-type]
 
 
-def test_image_with_replaces_fields_and_revalidates() -> None:
+def test_image_replace_replaces_fields_and_revalidates() -> None:
     base = Image("demo", packages=["curl"])
-    derived = base.with_(name="staging", dev=DevAccess(password="tdx"))
+    derived = base.replace(name="staging", dev=DevAccess(password="tdx"))
     assert derived.name == "staging"
     assert derived.packages == ("curl",)
     assert derived.dev == DevAccess(password="tdx")
     with pytest.raises(ValidationError):
-        base.with_(name="bad/name")
+        base.replace(name="bad/name")
 
 
 def test_endpoint_at_and_arg_preserve_implied_readiness() -> None:
@@ -329,10 +345,17 @@ def test_network_static_implies_dhcp_false_while_still_refusing_conflicts() -> N
 
 
 def test_volume_directory_file_and_arg_helpers() -> None:
-    data = Volume("data", unlock=OperatorKey())
+    data = Volume.operator("data")
+    assert data == Volume("data", unlock=OperatorKey())
+    assert Volume.tpm("sealed", platform="azure", pcrs=[7]) == Volume(
+        "sealed", unlock=TpmSeal(platform="azure", pcrs=[7])
+    )
+    assert Volume.broker("kms", "https://kms.example/k", audience="tdx") == Volume(
+        "kms", unlock=BrokerKey("https://kms.example/k", audience="tdx")
+    )
     state = data.directory("app")
     assert state.file("output.log") == "/persistent/data/app/output.log"
-    assert state.file("output.log") == state / "output.log"
+    assert not hasattr(state, "__truediv__")
     assert state.arg("--datadir=") == "--datadir=/persistent/data/app"
     with pytest.raises(ValidationError, match="one line"):
         state.arg("--dir=\n")
@@ -388,3 +411,53 @@ def test_probes_accept_tcp_and_endpoint() -> None:
     assert app.readiness == TcpProbe(8080)
     assert TcpProbe(app.endpoint(8080)) == TcpProbe(8080)
     assert HttpProbe(app.endpoint(8080).at("/health")) == HttpProbe("http://127.0.0.1:8080/health")
+
+
+def test_command_presets_match_explicit_commands() -> None:
+    assert Command.tail("/var/log/a", help="logs") == Command(
+        [
+            "/usr/bin/tail",
+            CommandParam.int(
+                "--lines", min=1, max=10000, default=200, help="lines from the end"
+            ).arg(),
+            CommandParam.flag("--follow", "-f", help="keep printing as the file grows"),
+            "/var/log/a",
+        ],
+        help="logs",
+    )
+    assert Command.reboot() == Command(
+        ["/usr/bin/systemctl", "reboot"], sudo=True, help="reboot the VM"
+    )
+    assert Command.shell(help="a shell") == Command(["/usr/bin/bash"], dev=True, help="a shell")
+
+
+def test_selector_and_service_groups_proxy_host_and_bare_observability() -> None:
+    app = Service("app", ["/usr/bin/app"])
+    rule = RecordingRule("app:cpu", app.metrics.cpu_seconds.rate("5m").sum(), export=False)
+    combined = (
+        rule.selector.avg_over("15m").under(0.8).and_(rule.selector.max_over("10m").under(0.7))
+    )
+    assert combined == (
+        "(avg_over_time(app:cpu[15m]) < bool 0.8) * (max_over_time(app:cpu[10m]) < bool 0.7)"
+    )
+
+    box = Container("bob", ["/usr/bin/sleep", "1"], packages=["busybox"])
+    login = Login("op", owner=True, commands={"ok": Command(["/usr/bin/true"])})
+    helper = Service("helper", ["/usr/bin/true"], groups=[box, login])
+    assert helper.groups == ("bob", "op")
+
+    assert Proxy.passthrough("10.88.0.100", 443) == Proxy("10.88.0.100", 443, relay=True)
+    assert Proxy.tls("10.0.0.9", 3128, name="proxy.example") == Proxy(
+        "10.0.0.9", 3128, tls_name="proxy.example"
+    )
+
+    assert Host("api.example", "203.0.113.7", port=443) == Host(
+        "api.example", ["203.0.113.7"], port=443
+    )
+
+    metrics = PrometheusRemoteWrite("https://metrics.example/api/v1/write", export="health")
+    logs = JournalExport("https://logs.example:19532")
+    assert Image("m", observability=metrics) == Image(
+        "m", observability=Observability(metrics=metrics)
+    )
+    assert Image("l", observability=logs) == Image("l", observability=Observability(logs=logs))

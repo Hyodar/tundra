@@ -129,21 +129,15 @@ On clouds, use `deploy switch`. Every switch is extended into RTMR3 (requires [L
 
 <!-- fragment -->
 ```python
-from tundravm.components import Command, CommandParam, Login
+from tundravm import Command, Login
 
 operator = Login(
     "tenant",
     owner=True,
     commands={
-        "logs": Command(
-            [
-                "/usr/bin/tail",
-                CommandParam.int("--lines", min=1, max=10000, default=200, help="tail lines").arg(),
-                CommandParam.flag("--follow", "-f", help="follow output"),
-                "/var/log/app.log",
-            ],
-            help="stream app logs",
-        ),
+        "logs": Command.tail("/var/log/app.log", help="stream app logs"),
+        "reboot": Command.reboot(),
+        "shell": Command.shell(),
     },
 )
 ```
@@ -154,7 +148,7 @@ Pass `ssh=operator` to `Image(...)`, then invoke commands over SSH:
 $ tundravm ssh attested-node-1 logs --lines 500 --follow
 ```
 
-tundravm compiles a dedicated Go CLI as the login's forced command—no shell, exact sudoers rules for `sudo=True`, and `dev=True` commands excluded from production builds.
+tundravm compiles a dedicated Go CLI as the login's forced command—no shell in production, exact sudoers rules for `sudo=True`, and `dev=True` commands excluded from production builds.
 
 ### Export only boolean health metrics
 

@@ -63,7 +63,7 @@ COMPONENTS = [
     "ServiceRef",
 ]
 ACCESS = ["Command", "CommandParam", "DevAccess", "Login", "ParamType", "SshAccess"]
-NETWORK = ["Egress", "Firewall", "Host", "Mode", "Network", "Open", "StaticAddress"]
+NETWORK = ["Egress", "Host", "Mode", "Network", "Open", "StaticAddress"]
 TEE = ["EVIDENCE", "Tdxs", "TeeBase"]
 CONTAINER = ["Bind", "Container", "ContainerSsh"]
 OBSERVABILITY = [
@@ -265,12 +265,19 @@ def test_every_public_object_has_one_home() -> None:
     assert [paths for paths in homes.values() if len(paths) > 1] == []
 
 
-def test_the_root_does_not_spell_a_namespaced_name() -> None:
+def test_root_reexports_everyday_symbols_without_leaking_errors_or_testing() -> None:
     for module, names in NAMESPACES.items():
         if module == "tundravm":
             continue
-        for name in names:
-            assert not hasattr(tundravm, name), f"tundravm.{name} is a second home of {module}"
+        imported = importlib.import_module(module)
+        if module in ("tundravm.errors", "tundravm.testing"):
+            for name in names:
+                assert not hasattr(tundravm, name), f"tundravm.{name} should stay in {module}"
+        else:
+            for name in names:
+                assert getattr(tundravm, name) is getattr(imported, name), (
+                    f"tundravm.{name} does not match {module}.{name}"
+                )
 
 
 def test_no_private_module_looks_like_a_namespace() -> None:
@@ -302,7 +309,6 @@ def test_the_component_library_is_components() -> None:
     components = importlib.import_module("tundravm.components")
     shipped = [
         "DevAccess",
-        "Firewall",
         "Network",
         "Observability",
         "SshAccess",

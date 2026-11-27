@@ -77,8 +77,14 @@ def test_examples_import_each_public_name_from_its_home() -> None:
                 home = homes.get(id(value))
                 if home is not None and home != node.module:
                     if not (
-                        node.module == "tundravm.components"
-                        and home.startswith("tundravm.components.")
+                        (
+                            node.module == "tundravm"
+                            and home not in ("tundravm.errors", "tundravm.testing")
+                        )
+                        or (
+                            node.module == "tundravm.components"
+                            and home.startswith("tundravm.components.")
+                        )
                     ):
                         found.append(f"{path}: {alias.name} from {node.module}, not {home}")
     assert found == []

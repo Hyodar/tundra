@@ -36,7 +36,7 @@ from ._component import (
 )
 from ._metrics import UnitMetrics
 from ._secrets import CREDENTIAL_REFERENCE, CredentialArg, Secret
-from ._storage import VolumeDirectory
+from ._storage import VolumeDirectory, _group_name
 from ._values import (
     TCP,
     UDP,
@@ -92,7 +92,7 @@ type Binding = Credential | Secret
 """What ``credentials=`` takes: a delivered :class:`Secret`, or a fixed-path credential."""
 
 type Argument = str | int | Endpoint | EndpointArg | Binding | CredentialArg | Built
-"""What an argv element may be: a word (``port.address`` and ``state / "file"`` are
+"""What an argv element may be: a word (``port.address`` and ``state.file("file")`` are
 words), an ``int`` rendered in decimal, an :class:`Endpoint` (or ``endpoint.arg("--flag=")``)
 rendered as its URL, a :class:`Secret` (or :class:`Credential`, or ``secret.arg("--flag=")``)
 rendered as the path the service reads it at, which binds it, or a built binary as the first
@@ -104,7 +104,7 @@ _WORDS = (
     ("an Endpoint", "db.endpoint(5432)"),
     ("a Secret", "jwt"),
     ("a built binary, first", 'GoBinary(Local("app"))'),
-    ("a file in a volume directory", 'state / "output.log"'),
+    ("a file in a volume directory", 'state.file("output.log")'),
     ("a listen address", "TCP(8080).address"),
 )
 _WORD_TABLE = "an argv word is one of:" + "".join(
@@ -274,7 +274,7 @@ class Service(Located):
     socket: Listen | None = None
     unit: DropIn | None = None
     user: str | None = None
-    groups: Sequence[str] = ()
+    groups: Sequence[str | object] = ()
     quotes: bool = False
     """It asks the evidence service for quotes: ``groups=["tdx"]`` and
     ``requires=[EVIDENCE]``, said once."""
@@ -590,13 +590,17 @@ class Service(Located):
                 f"working_directory= {self.working_directory!r} is not an absolute path.",
                 hint=f'working_directory="/{str(self.working_directory).lstrip("./")}"',
             )
+        resolved_groups: list[str] = []
         for group in self.groups:
-            if not isinstance(group, str) or not group:
+            resolved = _group_name(group)
+            if not isinstance(resolved, str) or not resolved:
                 raise _fail(
                     self,
                     f"groups= holds {group!r}, not a group name.",
-                    hint='groups=["tdx"]: each a group the image declares or Debian ships.',
+                    hint='groups=["tdx"]: each a group name, Container, or Login.',
                 )
+            resolved_groups.append(resolved)
+        object.__setattr__(self, "groups", tuple(resolved_groups))
         if not isinstance(self.quotes, bool):
             raise _fail(
                 self, f"quotes= holds {self.quotes!r}.", hint="Pass quotes=True or drop it."

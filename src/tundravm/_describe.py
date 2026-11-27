@@ -833,7 +833,7 @@ def _describe_firewall(
         elif hook == "input":
             mode, _, names = who.rpartition(": ")
             if names == "allow":
-                rule["for"] = f"{mode} mode" if mode else "Firewall(allow=)"
+                rule["for"] = f"{mode} mode" if mode else "Network(allow=)"
             inbound.append(rule)
     for row in inbound:
         mode, _, names = row["for"].rpartition(": ")

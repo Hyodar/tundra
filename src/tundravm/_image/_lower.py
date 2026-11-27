@@ -192,10 +192,10 @@ class _Lowering:
     """The units of every service the image, its profiles and ``dev=`` declare."""
 
     def __post_init__(self) -> None:
-        from tundravm.components.network import Firewall, Network
+        from tundravm.components.network import Network
         from tundravm.components.tee import Tdxs, TeeBase
 
-        self.baseline_types = (TeeBase, Network, Firewall, Tdxs)
+        self.baseline_types = (TeeBase, Network, Tdxs)
         image = self.image
         evidence = self.explicit(Tdxs)
         self.runtime = Runtime(
@@ -226,10 +226,7 @@ class _Lowering:
             binds=container_binds(image),
             ssh=self.ssh_access(),
             rootfs=image.rootfs.layout,
-            switchable=bool(
-                getattr(self.explicit(Firewall), "modes", None)
-                or getattr(image.network or self.explicit(Network), "modes", None)
-            ),
+            switchable=bool(getattr(image.network or self.explicit(Network), "modes", None)),
             azure="azure" in image.targets,
         )
         self.runtime.read = self.reads(BASE_PROFILE)
@@ -254,19 +251,12 @@ class _Lowering:
 
     def image_egress(self) -> list[tuple[str, Egress]]:
         """The image's own filter and its firewall modes' egress, as ``(where, egress)``."""
-        from tundravm.components.network import Firewall, Network
+        from tundravm.components.network import Network
 
         network = self.image.network or self.explicit(Network)
-        firewall = self.explicit(Firewall)
         found: list[tuple[str, Egress]] = []
         if network is not None and isinstance(network.egress, Egress):
             found.append(("Network(egress=)", network.egress))
-        if firewall is not None and isinstance(firewall.egress, Egress):
-            found.append(("Firewall(egress=)", firewall.egress))
-        if firewall is not None:
-            for mode, value in firewall.modes.items():
-                if value.egress is not None:
-                    found.append((f"Firewall mode {mode!r}", value.egress))
         if network is not None:
             for mode, value in network.modes.items():
                 if value.egress is not None:
@@ -441,11 +431,11 @@ class _Lowering:
         return (*self.baseline(), *self.owners(body))
 
     def baseline(self) -> tuple[dm.Declaration | dm.Fragment, ...]:
-        """What every image gets: the TEE baseline, the network, the firewall and the
+        """What every image gets: the TEE baseline, the network, its firewall and the
         evidence service, each the image's own when it passed one in ``components=``."""
-        from tundravm.components._network import egress_rules
+        from tundravm.components._network import _Firewall, egress_rules
         from tundravm.components._tee import CHRONY_NTP
-        from tundravm.components.network import Firewall, Network
+        from tundravm.components.network import Network
         from tundravm.components.tee import Tdxs, TeeBase
 
         network = self.image.network
@@ -455,26 +445,14 @@ class _Lowering:
                 hint="Keep network=Network(...).",
             )
         network = network or self.explicit(Network) or Network()
-        firewall = self.explicit(Firewall)
-        if firewall is not None and network.egress is not None and firewall.egress is not None:
-            raise ValidationError(
-                "Image: the Network and the Firewall both set egress=.",
-                hint="Set it once: network=Network(egress=Egress(...)).",
-            )
-        if firewall is not None and network.modes and firewall.modes:
-            raise ValidationError(
-                "Image: the Network and the Firewall both set modes=.",
-                hint="Set modes= once, on Network(modes=...) or Firewall(modes=...).",
-            )
         tee = self.explicit(TeeBase) or TeeBase()
         tdxs = self.explicit(Tdxs) or Tdxs()
-        egress = network.egress if firewall is None or firewall.egress is None else firewall.egress
-        egress = Egress() if egress is None else egress
-        modes = firewall.modes if firewall is not None and firewall.modes else network.modes
-        if firewall is None:
-            firewall = Firewall(egress=egress, modes=modes)
-        elif firewall.egress is None or (modes and not firewall.modes):
-            firewall = Firewall(allow=firewall.allow, egress=egress, modes=modes)
+        egress = Egress() if network.egress is None else network.egress
+        firewall = _Firewall(
+            allow=network.allow,
+            egress=egress,
+            modes=network.lowered_modes() if network.modes else (),
+        )
         filtering = self.component(firewall)
         if isinstance(egress, Egress):
             sending = self.sending((tee, tdxs, network))
@@ -486,7 +464,7 @@ class _Lowering:
                 self.senders.pop(network.name, None)
             self.owned_rules = (CHRONY_NTP,) if tee.time else ()
             rules = (*egress_rules(self.sends, self.senders), *self.owned_rules)
-            with _at(firewall):
+            with _at(network):
                 filtering = _with_rules(filtering, rules)
         found: list[dm.Declaration | dm.Fragment] = [
             self.component(tee),
@@ -509,7 +487,7 @@ class _Lowering:
         cloud glue reaches the metadata servers by its own units' egress."""
         image = self.image
         own = [item for item in image.components if not isinstance(item, self.baseline_types)]
-        observability = [] if image.observability is None else [image.observability]
+        observability = [image.observability] if isinstance(image.observability, Component) else []
         return (*baseline, *own, *_forms(observability, local=local))
 
     def profile_egress(
@@ -1253,7 +1231,7 @@ class _Lowering:
         """``egress-resolve.service`` when *item*'s own egress names a host the image's
         filter resolves: ``Wants=`` and ``After=`` it, so the service starts once the first
         resolution filled the name's sets, and starts anyway when it finds nothing."""
-        from tundravm.components.network import Firewall, Network
+        from tundravm.components.network import Network
 
         egress = item.egress
         if egress is None or not any(
@@ -1263,10 +1241,7 @@ class _Lowering:
         ):
             return ()
         network = self.image.network or self.explicit(Network)
-        firewall = self.explicit(Firewall)
-        opened = (network is not None and isinstance(network.egress, Open)) or (
-            firewall is not None and isinstance(firewall.egress, Open)
-        )
+        opened = network is not None and isinstance(network.egress, Open)
         return () if opened else (EGRESS_RESOLVE_UNIT,)
 
     def timer_task(self, item: Service) -> dm.Task:
@@ -1426,7 +1401,7 @@ def _instance_key(item: Service) -> tuple[BootReady, ...]:
 def _groups(item: Service) -> list[str]:
     """*item*'s groups, the evidence service's first when it asks for quotes."""
     quoting = [_tdxs.Tdxs().group] if item.quotes else []
-    return list(dict.fromkeys([*quoting, *item.groups]))
+    return list(dict.fromkeys([*quoting, *(str(g) for g in item.groups)]))
 
 
 def _outputs(item: Service) -> tuple[dm.UnitOutput, ...]:

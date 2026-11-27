@@ -114,21 +114,21 @@ Key options:
 
 A `Component` subclass is a frozen keyword-only dataclass that yields declarations from `compose()`, exports typed handles (`Endpoint`, `ServiceReady`, `ServiceRef`, `@cached_property`), declares its own `outbound()` egress, `kernel()` fragments, and `check(resolved)` lint rules (`rules`).
 
-Import platform components directly from `tundravm.components` (or their submodules `tee`, `network`, `access`, `container`, `observability`):
+Import everything for everyday image authoring from top-level `tundravm`, or from the topic namespaces (`tundravm.components`, `tundravm.ports`, `tundravm.storage`, `tundravm.secrets`, `tundravm.sources`, `tundravm.systemd`):
 
 | Component | Purpose |
 |---|---|
 | `TeeBase`, `Tdxs` | Implied TEE baseline and `tdxs` evidence service (`Tdxs.from_policy(...)` validates peers) |
-| `Network`, `Firewall` | Implied networking, egress policy, and switchable `modes=` (`network.commands.status`/`.switch`) |
-| `SshAccess`, `DevAccess` | Key-only SSH / restricted `Login` CLIs (`SshAccess`), and `dev` profile debug access (`DevAccess`) |
+| `Network` | Implied networking, inbound `allow=`, default-deny `egress=`, and switchable `modes=` (`network.commands.status`/`.switch`) |
+| `SshAccess`, `DevAccess` | Key-only SSH / restricted `Login` CLIs (`Image(ssh=Login(...))`), and `dev` profile debug access (`DevAccess`) |
 | `Container` | Isolated sub-root Debian container with optional veth, binds, credentials, and `ContainerSsh` |
 | `Observability` | Authenticated `JournalExport` and `PrometheusRemoteWrite` (with keep-list / recording rules) |
 
 ### Restricted SSH logins
 
-`SshAccess(login=Login("tenant", owner=True, commands={...}))` creates a non-root account with no shell, no forwarding, and a compiled Go CLI (`/usr/libexec/tundravm/cli/<name>`) as its `ForceCommand`:
+`Image(..., ssh=Login("tenant", owner=True, commands={...}))` creates a non-root account with no shell, no forwarding, and a compiled Go CLI (`/usr/libexec/tundravm/cli/<name>`) as its `ForceCommand`:
 
-- `Command(["/usr/bin/tail", "--lines", CommandParam.int("--lines", min=1, max=10000, default=200), CommandParam.flag("--follow", "-f"), "/var/log/a"])` declares typed parameters inline (or via `params=` + `{{name}}` templates).
+- `Command.tail(path)`, `Command.reboot()`, and `Command.shell()` cover common operations; custom commands take `Command(["/usr/bin/app", CommandParam.int("--n", ...).arg(), ...])` (or `params=` + `{{name}}` templates).
 - `sudo=True` generates exact `/etc/sudoers.d/<name>` lines (capped at 64 lines; validated with `visudo`).
 - `modes=["maintenance"]` restricts a command to specific firewall modes; `dev=True` compiles it only into development builds.
 - `shell="/usr/bin/bash"` is the escape hatch (warns `ssh-login-shell` in production, never gets sudo).
@@ -140,14 +140,14 @@ Import platform components directly from `tundravm.components` (or their submodu
 - `expose=` forwards host ports; `egress=` and `modes=` filter container outbound traffic.
 - `requires=[nethermind.rpc]` relays host loopback endpoints into the container at the same address.
 - `serves=` + `probe=TcpProbe(...)` exports container ports to the host via `container.endpoint(port)`.
-- `binds=[Bind(data.directory("in"), writable=True)]` mounts host/volume paths (refuses `/run/tundravm`, `/proc`, `/sys`, `/dev`, `/boot`, and whole system roots).
+- `binds=[Bind(data.directory("in"), writable=True), logs_dir]` mounts host/volume paths (bare `VolumeDirectory` binds read-only; refuses `/run/tundravm`, `/proc`, `/sys`, `/dev`, `/boot`, and whole system roots).
 - `credentials=[...]` binds `Secret`/`Generated` credentials; `ssh=ContainerSsh(port=10022, owner=True)` runs a per-container sshd whose host key is bound in the TDX quote.
 
 ## Profiles
 
 The image itself is the `production` profile. `dev=DevAccess(...)` adds a non-production `dev` profile; `profiles={"staging": Profile(extends=..., add=[...], changes=[...], production=...)}` defines additional profiles.
 
-- Edit or remove declarations by reference: `motd.ref.edit(content=...)`, `component.service("x").ref.remove()`.
+- Edit or remove declarations by reference: `motd.edit(content=...)`, `component.service("x").remove()`.
 - Shared items emit once in `payload/`; per-profile differences emit in `payload/mkosi.profiles/<name>/`.
 - `build --profile staging` selects a profile (`--dev` selects `dev`).
 
@@ -157,13 +157,13 @@ Volumes and secrets are discovered automatically from whatever references them�
 
 ### Volumes
 
-`Volume("data", unlock=...)` creates a LUKS2 + ext4 volume mounted at `/persistent/<name>`, matched strictly by `/dev/disk/by-id/*-tundravm-<name>`. It formats only uninitialized disks so a bad passphrase never wipes data.
+`Volume.operator("data")` (or `Volume("data", unlock=...)`) creates a LUKS2 + ext4 volume mounted at `/persistent/<name>`, matched strictly by `/dev/disk/by-id/*-tundravm-<name>`. It formats only uninitialized disks so a bad passphrase never wipes data.
 
-- `unlock=OperatorKey()` — unlocked per boot via `tundravm secrets unlock`; the first signed write pins the owner's SSH key in the volume header.
-- `unlock=TpmSeal(platform=..., pcrs=..., recovery="none")` — random key sealed to the platform vTPM (`azure`, `gcp`, `swtpm`; PCR policy enforcement is pending).
-- `unlock=BrokerKey(url, audience=...)` — records broker metadata in `runtime.json` (pull client not yet built; an operator can unlock in the meantime).
+- `Volume.operator("data")` / `unlock=OperatorKey()` — unlocked per boot via `tundravm secrets unlock`; the first signed write pins the owner's SSH key in the volume header.
+- `Volume.tpm("data", platform=..., pcrs=...)` / `unlock=TpmSeal(...)` — random key sealed to the platform vTPM (`azure`, `gcp`, `swtpm`; PCR policy enforcement is pending).
+- `Volume.broker("data", url, audience=...)` / `unlock=BrokerKey(...)` — records broker metadata in `runtime.json` (pull client not yet built; an operator can unlock in the meantime).
 
-Bind directories with `data.directory("app")` (or `group=login` / `group=container` / `group="name"` for setgid sharing; `state / "file"` joins paths inside it).
+Bind directories with `data.directory("app")` (or `group=login` / `group=container` / `group="name"` for setgid sharing; `state.file("output.log")` joins paths inside it).
 
 ### Secrets
 
@@ -177,8 +177,8 @@ Pass a secret or `secret.arg("--flag=")` directly in `Service` `argv` (or `envir
 
 ### Ingress
 
-- `AttestedTLS(8546, upstream=signer.endpoint(8547))` — generates an ephemeral TLS cert at boot whose public key is bound in the TDX quote (`attest --tls 8546` verifies it) and proxies to the loopback upstream.
-- `TLS(443, upstream=..., certificate=Secret("tls-cert"))` — standard HTTPS using a delivered certificate.
+- `AttestedTLS(8546, signer.endpoint(8547))` — generates an ephemeral TLS cert at boot whose public key is bound in the TDX quote (`attest --tls 8546` verifies it) and proxies to the loopback upstream.
+- `TLS(443, app.endpoint(8080), certificate=Secret("tls-cert"))` — standard HTTPS using a delivered certificate.
 
 ### The control plane
 
@@ -193,16 +193,16 @@ Outbound traffic is **default-deny** in every image:
 - Baseline (`TeeBase` NTS time, `Network` DoT resolvers) and each component's `outbound()` are allowed for their owning users only (`meta skuid`).
 - `Service(egress=Egress(...))` opens destinations for that service's user only; `Egress(metadata=True)` is required to reach cloud metadata servers.
 - `Network(egress=Egress(...))` opens whole-image rules; `Network(egress=Open())` disables outbound filtering (`egress-unfiltered` warning in production).
-- Named hosts (`"logs.example:443"`) resolve periodically over DNS-over-TLS (`egress-resolve`); `Host("api.example", ["203.0.113.7"], port=443)` pins static IPs into `/etc/hosts` and nftables; `Egress(deny=[...])` drops ahead of accepts.
-- `Network(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(22)], lasts="30m")})` (or `Firewall(modes=...)`) enables runtime firewall mode switches extended into RTMR3 (`network.commands.status` and `.switch`). On TDX, RTMR3 extension requires Linux 6.16+.
+- Named hosts (`"logs.example:443"`) resolve periodically over DNS-over-TLS (`egress-resolve`); `Host("api.example", "203.0.113.7", port=443)` pins static IPs into `/etc/hosts` and nftables; `Egress(deny=[...])` drops ahead of accepts; `a | b` combines egress sets.
+- `Network(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(22)], lasts="30m")})` enables runtime firewall mode switches extended into RTMR3 (`network.commands.status` and `.switch`). On TDX, RTMR3 extension requires Linux 6.16+.
 
 ### Observability
 
-`Observability(logs=JournalExport(...), metrics=PrometheusRemoteWrite(...), proxy=...)` ships logs and Prometheus metrics over authenticated TLS (falling back to in-guest loopback sinks in development profiles or when `url=` is omitted).
+`Observability(logs=JournalExport(...), metrics=PrometheusRemoteWrite(...), proxy=...)` (or a bare `PrometheusRemoteWrite`/`JournalExport` on `Image(observability=...)`) ships logs and Prometheus metrics over authenticated TLS (falling back to in-guest loopback sinks in development profiles or when `url=` is omitted).
 
 - **Keep-list**: only `export=` presets/series, `RecordingRule` outputs (with `export=True`), and `tundravm_*` image identity series leave the guest. With `rules=`, Prometheus runs in server mode with its local `:9090` API locked behind an uncrackable random basic-auth hash.
-- **Selectors**: write rules using `service.metrics`, `container.metrics`, `volume.metrics` (`.over("128Gi")`, `.under(0.9)`), and `HostMetrics` (`HostMetrics.cpus`, `HostMetrics.network_up()`). Rules are checked with `promtool` at build time.
-- **Proxies & AWS**: `proxy="IP:PORT"`, `Proxy(addr, port, tls_name=...)`, `Proxy(addr, port, passthrough=True)`, and `credential=SigV4("us-east-2", Secret("metrics-aws"))`.
+- **Selectors**: write rules using `service.metrics`, `container.metrics`, `volume.metrics` (`.over("128Gi")`, `.under(0.9)`, `.avg_over(...)`, `.and_(...)`), `rule.selector`, and `HostMetrics` (`HostMetrics.cpus`, `HostMetrics.network_up()`). Rules are checked with `promtool` at build time.
+- **Proxies & AWS**: `proxy="IP:PORT"`, `Proxy.tls(addr, port, name=...)`, `Proxy.passthrough(addr, port)`, and `credential=SigV4("us-east-2", Secret("metrics-aws"))`.
 
 ## Sources and toolchains
 

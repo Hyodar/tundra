@@ -34,7 +34,6 @@ from tundravm.models import HostsEntry
 from ._base import _diagnostic
 
 __all__ = [
-    "Firewall",
     "Network",
     "check_pinned",
     "egress_rules",
@@ -45,23 +44,37 @@ __all__ = [
 RESOLVED_USER = "systemd-resolve"
 """The user Debian's ``systemd-resolved`` runs as, whose sockets send DNS over TLS."""
 
+RTMR3_KERNEL = (6, 16)
+"""The first Linux whose ``tdx_guest`` lets user space extend RTMR3."""
+RTMR3_PATH = "/sys/class/misc/tdx_guest/measurements/rtmr3:sha384"
+"""What the mode switcher writes each switch's digest to (``tools/pkg/modes``)."""
+DEBIAN_KERNEL = (6, 12)
+"""The Linux of ``Kernel.default()``: Debian trixie's ``linux-image-amd64``."""
+BACKPORTS_KERNEL = 'DebianConfig("6.18.15-1~bpo13+1", snapshot="20261003T143013Z")'
+"""A trixie-backports kernel with RTMR3, as ``firewall-modes-kernel`` names it."""
+
 
 class Network(Component):
-    """How the image reaches the network: ``Network()`` is DHCP on ``en*``/``eth*``.
+    """How the image reaches the network and what its firewall accepts: ``Network()`` is
+    DHCP on ``en*``/``eth*`` with default-deny inbound and outbound filtering.
 
     *static* replaces DHCP with a fixed address
-    (``Network(dhcp=False, static=StaticAddress("10.0.0.5/24", gateway="10.0.0.1"))``);
+    (``Network(static=StaticAddress("10.0.0.5/24", gateway="10.0.0.1"))``);
     *dns* names the DNS-over-TLS resolvers, ``ADDRESS#TLS-NAME`` (Cloudflare's pair by
     default; the firewall accepts TCP 853 to each, and no plain DNS);
+    *allow* opens extra inbound ports for non-``Service`` listeners (e.g. packaged daemons);
     *egress* adds to what the image may send beyond what the baseline and the components
     declare (the image's firewall drops the rest, with or without one), and ``Open()``
-    leaves outbound unfiltered.
-    ``image.network`` takes it, and so does ``components=``. Exports :attr:`online`.
-    Component name: ``network``.
+    leaves outbound unfiltered; *modes* make the firewall switchable at run time
+    (``modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(22)], lasts="30m")}``),
+    extended into RTMR3 on each switch.
+    ``image.network`` takes it, and so does ``components=``. Exports :attr:`online` and
+    :attr:`commands`. Component name: ``network``.
     """
 
     dhcp: bool | None = None
     static: StaticAddress | None = None
+    allow: Sequence[PortValue] = ()
     egress: Egress | Open | None = None
     modes: Mapping[str, Mode] = FrozenMap()
     interfaces: Sequence[str] = ("en*", "eth*")
@@ -80,6 +93,18 @@ class Network(Component):
             )
         dhcp = (self.static is None) if self.dhcp is None else self.dhcp
         object.__setattr__(self, "dhcp", dhcp)
+        if isinstance(self.allow, (TCP, UDP)):
+            raise ValidationError(
+                "Network: allow= takes a list of ports: allow=[TCP(9100)].",
+                hint="Wrap the port in a list: allow=[TCP(9100)].",
+            )
+        object.__setattr__(self, "allow", tuple(self.allow))
+        for port in self.allow:
+            if not isinstance(port, (TCP, UDP)):
+                raise ValidationError(
+                    f"Network: allow= holds {port!r}, not TCP(...) or UDP(...).",
+                    hint="Pass allow=[TCP(9100), UDP(53)].",
+                )
         if self.egress is not None and not isinstance(self.egress, (Egress, Open)):
             raise ValidationError(
                 "Network: egress= must be an Egress, Open() or None.",
@@ -110,8 +135,25 @@ class Network(Component):
             raise ValidationError(
                 "Network: a network takes DHCP or a static address: "
                 + ("both are set." if self.dhcp else "neither is set."),
-                hint="Network() for DHCP, Network(dhcp=False, static=StaticAddress(...)).",
+                hint="Network() for DHCP, Network(static=StaticAddress(...)).",
             )
+        if self.modes:
+            self.lowered_modes()
+
+    def lowered_modes(self) -> tuple[dm.FirewallMode, ...]:
+        """*modes* as the ruleset takes them, production first."""
+        ordered = sorted(self.modes.items(), key=lambda entry: entry[0] != "production")
+        return tuple(
+            dm.FirewallMode(
+                name,
+                ingress=tuple(dm.Port(p.port, p.protocol) for p in mode.ingress if p is not None),
+                egress_rules=()
+                if mode.egress is None
+                else egress_rules(((f"{name} mode", mode.egress),)),
+                lasts=0 if name == "production" else mode.seconds,
+            )
+            for name, mode in ordered
+        )
 
     @property
     def online(self) -> ServiceReady:
@@ -120,8 +162,8 @@ class Network(Component):
 
     @property
     def commands(self) -> FirewallCommands:
-        """Its :class:`~tundravm.components.access.Login` commands for ``modes=``, matching
-        :attr:`Firewall.commands`: ``network.commands.status`` and ``network.commands.switch``."""
+        """Its :class:`~tundravm.components.access.Login` commands for ``modes=``:
+        ``network.commands.status`` and ``network.commands.switch``."""
         return FirewallCommands(tuple(self.modes))
 
     def compose(self) -> Iterator[object]:
@@ -157,30 +199,95 @@ class Network(Component):
             "every remote endpoint fail.",
             'Give it a gateway: Network(static=StaticAddress("10.0.0.5/24", gateway="10.0.0.1")).',
         ),
+        Rule(
+            "firewall-ssh-open",
+            "warning",
+            "The firewall opens port 22 by hand, outside the SSH access that accepts only a key.",
+            "Drop 22 from Network(allow=) and use ssh=Login(...) / SshAccess(...) or "
+            "dev=DevAccess(...), which open it only with a key to accept.",
+        ),
+        Rule(
+            "egress-unfiltered",
+            "warning",
+            "A production profile accepts every outbound packet (the image declares "
+            "egress=Open(), or an Egress allowing 0.0.0.0/0 or ::/0), so a compromised service "
+            "sends what it holds anywhere.",
+            "Drop Open() and declare what its services talk to: "
+            "network=Network(egress=Egress(ports=[TCP(443)], hosts=[...])), or give one service "
+            "its own with Service(..., egress=Egress(...)); what the baseline sends (NTS time, "
+            "resolvers) is accepted for you. A Profile(production=False) is exempt.",
+        ),
+        Rule(
+            "firewall-modes-kernel",
+            "warning",
+            "The image declares firewall modes on a kernel older than Linux 6.16, which has "
+            "no RTMR3 to extend from user space, so on TDX every switch is refused. "
+            "Kernel.default() counts as Debian trixie's 6.12, whatever the image's release.",
+            f"kernel=Kernel.build(base={BACKPORTS_KERNEL}): Debian's trixie-backports "
+            "kernel, which has it.",
+        ),
     )
 
     def check(self, resolved: dm.Resolved) -> tuple[dm.Diagnostic, ...]:
-        """``network-no-route``: a static address without a gateway reaches its subnet only."""
-        if self.static is None or self.static.gateway is not None:
-            return ()
-        return (
-            _diagnostic(
-                "network-no-route",
-                "warning",
-                f"Network(static={self.static.address}) names no gateway: the image reaches "
-                "its own subnet only, so NTS time and every remote endpoint fail",
-            ),
-        )
+        """``network-no-route``, ``firewall-ssh-open``, ``egress-unfiltered`` and
+        ``firewall-modes-kernel``."""
+        found: list[dm.Diagnostic] = []
+        if self.static is not None and self.static.gateway is None:
+            found.append(
+                _diagnostic(
+                    "network-no-route",
+                    "warning",
+                    f"Network(static={self.static.address}) names no gateway: the image reaches "
+                    "its own subnet only, so NTS time and every remote endpoint fail",
+                )
+            )
+        if self.modes:
+            kernel = _kernel_version(resolved)
+            if kernel is not None and kernel < RTMR3_KERNEL:
+                found.append(
+                    dm.Diagnostic(
+                        "firewall-modes-kernel",
+                        "warning",
+                        f"Network(modes=) extends RTMR3 at each switch through {RTMR3_PATH}, "
+                        f"which the image's Linux {'.'.join(map(str, kernel))} lacks (6.16 has "
+                        "it): on TDX every switch is refused",
+                        hint=f"kernel=Kernel.build(base={BACKPORTS_KERNEL})",
+                    )
+                )
+        if any(port.port == 22 for port in self.allow):
+            found.append(
+                _diagnostic(
+                    "firewall-ssh-open",
+                    "warning",
+                    "Network(allow=[TCP(22)]) opens SSH by hand: use ssh=Login(...) / SshAccess "
+                    "or dev=DevAccess(...), which open it only with a key to accept",
+                )
+            )
+        if resolved.production:
+            unfiltered = self._unfiltered()
+            if unfiltered is not None:
+                found.append(_diagnostic("egress-unfiltered", "warning", unfiltered))
+        return tuple(found)
 
-
-RTMR3_KERNEL = (6, 16)
-"""The first Linux whose ``tdx_guest`` lets user space extend RTMR3."""
-RTMR3_PATH = "/sys/class/misc/tdx_guest/measurements/rtmr3:sha384"
-"""What the mode switcher writes each switch's digest to (``tools/pkg/modes``)."""
-DEBIAN_KERNEL = (6, 12)
-"""The Linux of ``Kernel.default()``: Debian trixie's ``linux-image-amd64``."""
-BACKPORTS_KERNEL = 'DebianConfig("6.18.15-1~bpo13+1", snapshot="20261003T143013Z")'
-"""A trixie-backports kernel with RTMR3, as ``firewall-modes-kernel`` names it."""
+    def _unfiltered(self) -> str | None:
+        """Why this network's firewall accepts every outbound packet, or ``None``."""
+        if self.egress is None:
+            return None
+        if isinstance(self.egress, Open):
+            return (
+                "the image opens egress by declaration (egress=Open()): the production "
+                "profile accepts every outbound packet, so a compromised service sends what it "
+                "holds anywhere"
+            )
+        everywhere = [
+            host for host in self.egress.hosts if isinstance(host, str) and host.endswith("/0")
+        ]
+        if everywhere:
+            return (
+                f"Egress(hosts=[{', '.join(map(repr, everywhere))}]) accepts every "
+                "destination, so it filters nothing"
+            )
+        return None
 
 
 def _kernel_version(resolved: dm.Resolved) -> tuple[int, int] | None:
@@ -227,183 +334,30 @@ class FirewallCommands:
     def _switchable(self, entry: str) -> None:
         if not self.modes:
             raise ValidationError(
-                f"Firewall: firewall.commands.{entry} is a login command for a switchable "
+                f"Network: network.commands.{entry} is a login command for a switchable "
                 "firewall, and this one has no modes.",
                 hint='Add modes={"production": Mode(), "maintenance": Mode(...)}.',
             )
 
 
-class Firewall(Component):
-    """The inbound and outbound packet filter, nftables in the image.
-
-    Inbound it drops everything except the ports services ``expose=``, an ingress's port,
-    :data:`~tundravm._image._values.MANAGEMENT_PORT` where the attested endpoint listens,
-    and *allow* (ports something other than a ``Service`` listens on: a
-    packaged daemon); each rule's comment names what listens. Outbound it accepts what
-    the baseline and every component's ``outbound()`` send, and *egress* beyond them,
-    each rule commented with who asked for it, and drops the rest; a component a
-    ``Profile`` adds joins that profile's rules only, and ``egress=Open()`` leaves it
-    unfiltered. A service's own ``Service(egress=...)`` is accepted for its user alone.
-    Filtered or not, the cloud metadata servers take only what the services declaring
-    ``Egress(metadata=True)`` and tundravm's cloud glue send. The image holds
-    ``Firewall()`` by default; ``network=Network(egress=...)`` is the usual way to set
-    *egress*.
-
-    *modes* make it switchable at run time: ``modes={"production": Mode(...),
-    "maintenance": Mode(ingress=[TCP(22)], lasts="30m")}``. ``production`` is required and
-    the image boots into it; ``tundravm run switch INSTANCE maintenance`` opens the window
-    over the attested endpoint, each switch is extended into RTMR3 so ``attest`` shows the
-    history, and the window closes itself after *lasts*. Refused: SSH in production, a
-    mode named ``tdx`` or ``simulated``, ``lasts`` on production. Component name:
-    ``firewall``.
-    """
+class _Firewall(Component, name="firewall"):
+    """Internal lowering fragment for the image's nftables ruleset, from :class:`Network`."""
 
     allow: Sequence[PortValue] = ()
     egress: Egress | Open | None = None
-    modes: Mapping[str, Mode] = FrozenMap()
-
-    def __post_init__(self) -> None:
-        if isinstance(self.allow, (TCP, UDP)):
-            raise ValidationError(
-                "Firewall: allow= takes a list of ports: allow=[TCP(9100)].",
-                hint="Wrap the port in a list: allow=[TCP(9100)].",
-            )
-        object.__setattr__(self, "allow", tuple(self.allow))
-        for port in self.allow:
-            if not isinstance(port, (TCP, UDP)):
-                raise ValidationError(
-                    f"Firewall: allow= holds {port!r}, not TCP(...) or UDP(...).",
-                    hint="Pass allow=[TCP(9100), UDP(53)].",
-                )
-        if self.egress is not None and not isinstance(self.egress, (Egress, Open)):
-            raise ValidationError(
-                "Firewall: egress= must be an Egress, Open() or None.",
-                hint="Pass egress=Egress(...), or set it on the Network.",
-            )
-        _whole_image("Firewall", self.egress)
-        object.__setattr__(self, "modes", _validate_modes("Firewall", self.modes))
-        self.lowered_modes()
-
-    def lowered_modes(self) -> tuple[dm.FirewallMode, ...]:
-        """*modes* as the ruleset takes them, production first."""
-        ordered = sorted(self.modes.items(), key=lambda entry: entry[0] != "production")
-        return tuple(
-            dm.FirewallMode(
-                name,
-                ingress=tuple(dm.Port(p.port, p.protocol) for p in mode.ingress if p is not None),
-                egress_rules=()
-                if mode.egress is None
-                else egress_rules(((f"{name} mode", mode.egress),)),
-                lasts=0 if name == "production" else mode.seconds,
-            )
-            for name, mode in ordered
-        )
-
-    @property
-    def commands(self) -> FirewallCommands:
-        """Its :class:`~tundravm.components.access.Login` commands, both run as root and
-        refused without *modes*: ``firewall.commands.status`` runs
-        ``/usr/bin/mode-switch status``, which prints the mode in force, the switches since
-        boot and whether RTMR3 replays them, and ``firewall.commands.switch`` runs
-        ``/usr/bin/mode-switch to {{mode}}``, its ``mode`` param one of *modes*, which
-        switches to that mode and extends RTMR3 with it."""
-        return FirewallCommands(tuple(self.modes))
+    modes: tuple[dm.FirewallMode, ...] = ()
 
     def compose(self) -> Iterator[object]:
         allow = tuple(dm.Port(p.port, p.protocol) for p in self.allow)
-        modes = self.lowered_modes()
         if isinstance(self.egress, Open):
-            yield dm.Firewall(allow=allow, modes=modes)
+            yield dm.Firewall(allow=allow, modes=self.modes)
             return
         yield dm.Firewall(
             allow=allow,
             egress="filter",
             egress_rules=egress_rules((("image", self.egress or Egress()),)),
-            modes=modes,
+            modes=self.modes,
         )
-
-    rules = (
-        Rule(
-            "firewall-ssh-open",
-            "warning",
-            "The firewall opens port 22 by hand, outside the SSH access that accepts only a key.",
-            "Drop 22 from Firewall(allow=) and use SshAccess(...) or dev=DevAccess(...), which "
-            "open it only with a key to accept.",
-        ),
-        Rule(
-            "egress-unfiltered",
-            "warning",
-            "A production profile accepts every outbound packet (the image declares "
-            "egress=Open(), or an Egress allowing 0.0.0.0/0 or ::/0), so a compromised service "
-            "sends what it holds anywhere.",
-            "Drop Open() and declare what its services talk to: "
-            "network=Network(egress=Egress(ports=[TCP(443)], hosts=[...])), or give one service "
-            "its own with Service(..., egress=Egress(...)); what the baseline sends (NTS time, "
-            "resolvers) is accepted for you. A Profile(production=False) is exempt.",
-        ),
-        Rule(
-            "firewall-modes-kernel",
-            "warning",
-            "The image declares firewall modes on a kernel older than Linux 6.16, which has "
-            "no RTMR3 to extend from user space, so on TDX every switch is refused. "
-            "Kernel.default() counts as Debian trixie's 6.12, whatever the image's release.",
-            f"kernel=Kernel.build(base={BACKPORTS_KERNEL}): Debian's trixie-backports "
-            "kernel, which has it.",
-        ),
-    )
-
-    def check(self, resolved: dm.Resolved) -> tuple[dm.Diagnostic, ...]:
-        """``firewall-ssh-open``: port 22 opened by hand instead of by ``SshAccess``;
-        ``egress-unfiltered``: a production profile that sends anywhere;
-        ``firewall-modes-kernel``: modes on a kernel whose TDX switches are all refused."""
-        found: list[dm.Diagnostic] = []
-        if self.modes:
-            kernel = _kernel_version(resolved)
-            if kernel is not None and kernel < RTMR3_KERNEL:
-                found.append(
-                    dm.Diagnostic(
-                        "firewall-modes-kernel",
-                        "warning",
-                        f"Firewall(modes=) extends RTMR3 at each switch through {RTMR3_PATH}, "
-                        f"which the image's Linux {'.'.join(map(str, kernel))} lacks (6.16 has "
-                        "it): on TDX every switch is refused",
-                        hint=f"kernel=Kernel.build(base={BACKPORTS_KERNEL})",
-                    )
-                )
-        if any(port.port == 22 for port in self.allow):
-            found.append(
-                _diagnostic(
-                    "firewall-ssh-open",
-                    "warning",
-                    "Firewall(allow=[TCP(22)]) opens SSH by hand: use SshAccess or "
-                    "dev=DevAccess(...), which open it only with a key to accept",
-                )
-            )
-        if resolved.production:
-            unfiltered = self._unfiltered()
-            if unfiltered is not None:
-                found.append(_diagnostic("egress-unfiltered", "warning", unfiltered))
-        return tuple(found)
-
-    def _unfiltered(self) -> str | None:
-        """Why this firewall accepts every outbound packet, or ``None`` when it filters."""
-        if self.egress is None:
-            return None
-        if isinstance(self.egress, Open):
-            return (
-                "the image opens egress by declaration (egress=Open()): the production "
-                "profile accepts every outbound packet, so a compromised service sends what it "
-                "holds anywhere"
-            )
-        everywhere = [
-            host for host in self.egress.hosts if isinstance(host, str) and host.endswith("/0")
-        ]
-        if everywhere:
-            return (
-                f"Egress(hosts=[{', '.join(map(repr, everywhere))}]) accepts every "
-                "destination, so it filters nothing"
-            )
-        return None
 
 
 def egress_rules(

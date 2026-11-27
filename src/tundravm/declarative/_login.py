@@ -686,6 +686,57 @@ class Command:
         if self.sudo:
             self._check_sudo()
 
+    @classmethod
+    def tail(
+        cls,
+        path: str,
+        *,
+        default: int = 200,
+        max: int = 10000,  # noqa: A002 - matches CommandParam.int
+        sudo: bool = False,
+        modes: Sequence[str] = (),
+        dev: bool = False,
+        help: str | None = None,  # noqa: A002 - matches Command
+    ) -> Command:
+        """Stream a log file with ``--lines`` and ``--follow`` (``-f``)."""
+        return cls(
+            [
+                "/usr/bin/tail",
+                CommandParam.int(
+                    "--lines", min=1, max=max, default=default, help="lines from the end"
+                ).arg(),
+                CommandParam.flag("--follow", "-f", help="keep printing as the file grows"),
+                path,
+            ],
+            sudo=sudo,
+            modes=modes,
+            dev=dev,
+            help=help,
+        )
+
+    @classmethod
+    def reboot(
+        cls,
+        *,
+        modes: Sequence[str] = (),
+        dev: bool = False,
+        help: str | None = "reboot the VM",  # noqa: A002 - matches Command
+    ) -> Command:
+        """Reboot the VM via ``systemctl reboot`` (run as root)."""
+        return cls(["/usr/bin/systemctl", "reboot"], sudo=True, modes=modes, dev=dev, help=help)
+
+    @classmethod
+    def shell(
+        cls,
+        *,
+        shell: str = "/usr/bin/bash",
+        modes: Sequence[str] = (),
+        dev: bool = True,
+        help: str | None = "open an interactive shell",  # noqa: A002 - matches Command
+    ) -> Command:
+        """Open an interactive shell (development builds only by default)."""
+        return cls([shell], modes=modes, dev=dev, help=help)
+
     @staticmethod
     def _expand_inline(
         params: Sequence[object], runs: Sequence[object]

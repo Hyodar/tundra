@@ -296,13 +296,13 @@ def test_a_volume_mounts_at_its_name_under_persistent_unless_told() -> None:
         ("../db.key", "leaves the directory"),
     ],
 )
-def test_a_path_inside_a_volume_directory_is_its_slash(name: str, found: str) -> None:
+def test_a_path_inside_a_volume_directory_is_its_file(name: str, found: str) -> None:
     app = Volume("db", unlock=OperatorKey()).directory("app")
     if found.startswith("/"):
-        assert app / name == found
+        assert app.file(name) == found
         return
     with pytest.raises(ValidationError, match=f"/persistent/db/app: .* {found}"):
-        app / name
+        app.file(name)
 
 
 @pytest.mark.parametrize(

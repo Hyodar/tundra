@@ -403,7 +403,7 @@ DATA = Volume("data", mount="/data", unlock=OperatorKey()).directory("app")
         (["/usr/bin/app", Endpoint("127.0.0.1", 5432)], ("/usr/bin/app", "http://127.0.0.1:5432/")),
         (["/usr/bin/app", Secret("jwt")], ("/usr/bin/app", "${CREDENTIALS_DIRECTORY}/jwt")),
         ([GoBinary(Local("."), name="app")], ("/usr/bin/app",)),
-        (["/usr/bin/app", DATA / "out.log"], ("/usr/bin/app", "/data/app/out.log")),
+        (["/usr/bin/app", DATA.file("out.log")], ("/usr/bin/app", "/data/app/out.log")),
         (["/usr/bin/app", TCP(8080).address], ("/usr/bin/app", "0.0.0.0:8080")),
         (["/usr/bin/app", UDP(53).address], ("/usr/bin/app", "0.0.0.0:53")),
     ],
@@ -420,7 +420,14 @@ def test_a_word_of_another_kind_is_refused_with_every_accepted_kind(word: object
     with pytest.raises(ValidationError, match="which is not a word") as caught:
         Service("app", ["/usr/bin/app", word])  # type: ignore[list-item]
     hint = caught.value.hint or ""
-    for example in ('"--flag"', "300", "db.endpoint(5432)", "jwt", "GoBinary(Local(", "state / "):
+    for example in (
+        '"--flag"',
+        "300",
+        "db.endpoint(5432)",
+        "jwt",
+        "GoBinary(Local(",
+        'state.file("output.log")',
+    ):
         assert example in hint, example
     assert "TCP(8080).address" in hint
 

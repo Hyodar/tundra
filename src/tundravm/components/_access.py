@@ -138,10 +138,10 @@ class SshAccess(Component):
         Rule(
             "login-mode-undeclared",
             "error",
-            "A login's command names a firewall mode the image's Firewall does not declare, so "
+            "A login's command names a firewall mode the image's Network does not declare, so "
             "its program would never offer it.",
-            'Name a mode of Firewall(modes=): Command(..., modes=["maintenance"]), or declare '
-            'the mode: Firewall(modes={"production": Mode(), "maintenance": Mode(...)}).',
+            'Name a mode of Network(modes=): Command(..., modes=["maintenance"]), or declare '
+            'the mode: Network(modes={"production": Mode(), "maintenance": Mode(...)}).',
         ),
     )
 
@@ -193,7 +193,7 @@ class SshAccess(Component):
                         f"{', '.join(missing)}, which the image's Firewall does not declare "
                         f"({', '.join(declared) or 'it has no modes'})",
                         subject=login.name,
-                        hint=f'Firewall(modes={{"production": Mode(), "{missing[0]}": '
+                        hint=f'Network(modes={{"production": Mode(), "{missing[0]}": '
                         "Mode(...)}), or drop the mode from modes=.",
                     )
 

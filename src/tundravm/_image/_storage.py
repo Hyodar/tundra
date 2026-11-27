@@ -103,7 +103,7 @@ class TpmSeal(Keywords):
     _: KW_ONLY
     platform: Literal["azure", "gcp", "swtpm"]
     pcrs: Sequence[int]
-    recovery: Literal["none"]
+    recovery: Literal["none"] = "none"
 
     def __post_init__(self) -> None:
         if self.platform not in TPM_PLATFORMS:
@@ -253,6 +253,55 @@ class Volume(Located):
         ``data.metrics.available.over("128Gi")``."""
         return VolumeMetrics(self.mount)
 
+    @classmethod
+    def operator(
+        cls,
+        name: str,
+        *,
+        mount: str = DEFAULT_MOUNT,
+        filesystem: Literal["ext4"] = "ext4",
+    ) -> Volume:
+        """A persistent volume unlocked by the operator after attestation
+        (``Volume(name, unlock=OperatorKey())``)."""
+        return cls(name, unlock=OperatorKey(), mount=mount, filesystem=filesystem)
+
+    @classmethod
+    def tpm(
+        cls,
+        name: str,
+        *,
+        platform: Literal["azure", "gcp", "swtpm"],
+        pcrs: Sequence[int] = (),
+        recovery: Literal["none"] = "none",
+        mount: str = DEFAULT_MOUNT,
+        filesystem: Literal["ext4"] = "ext4",
+    ) -> Volume:
+        """A persistent volume unlocked by a vTPM seal on *platform*."""
+        return cls(
+            name,
+            unlock=TpmSeal(platform=platform, pcrs=pcrs, recovery=recovery),
+            mount=mount,
+            filesystem=filesystem,
+        )
+
+    @classmethod
+    def broker(
+        cls,
+        name: str,
+        url: str,
+        *,
+        audience: str,
+        mount: str = DEFAULT_MOUNT,
+        filesystem: Literal["ext4"] = "ext4",
+    ) -> Volume:
+        """A persistent volume unlocked by a key broker at *url*."""
+        return cls(
+            name,
+            unlock=BrokerKey(url, audience=audience),
+            mount=mount,
+            filesystem=filesystem,
+        )
+
     def directory(
         self, name: str, *, mode: int = 0o750, group: str | object | None = None
     ) -> VolumeDirectory:
@@ -296,7 +345,7 @@ def _group_name(group: object) -> str | None:
 @dataclass(frozen=True, slots=True)
 class VolumeDirectory(Keywords):
     """A directory on a :class:`Volume`: ``data.directory("app")``, bound as a state.
-    ``state / "output.log"`` is the absolute path of a file in it.
+    ``state.file("output.log")`` is the absolute path of a file in it.
 
     The image creates it once the volume is open, owned by the one service that binds it
     (or ``root:<group>`` when it is shared), and the service waits for that before it
@@ -379,10 +428,6 @@ class VolumeDirectory(Keywords):
                 hint='Pass a flag prefix such as state.arg("--datadir=").',
             )
         return f"{prefix}{self.path}"
-
-    def __truediv__(self, name: str) -> str:
-        """The absolute path of a file or directory inside: alias for :meth:`file`."""
-        return self.file(name)
 
     def __str__(self) -> str:
         return self.path

@@ -119,6 +119,15 @@ class Selector(str):
         )
         return Selector(f"max_over_time({self}[{checked}]{tail})", in_bytes=self.in_bytes)
 
+    def and_(self, other: str) -> Selector:
+        """Combine two boolean 0/1 selectors: ``(SELECTOR) * (OTHER)``."""
+        if not isinstance(other, str) or not other.strip():
+            raise ValidationError(
+                f"Selector.and_: {other!r} is not a PromQL expression.",
+                hint="Pass another Selector or PromQL boolean expression.",
+            )
+        return Selector(f"({self}) * ({other})")
+
 
 class HostMetrics:
     """Host-level PromQL selectors and helpers from the node exporter, so recording rules do

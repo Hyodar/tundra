@@ -240,7 +240,7 @@ class Proxy(Keywords):
     port: int
     _: KW_ONLY
     tls_name: str | None = None
-    passthrough: bool = False
+    relay: bool = False
 
     def __post_init__(self) -> None:
         hint = "Pass Proxy('10.0.0.9', 3128), the proxy's address and port."
@@ -268,21 +268,31 @@ class Proxy(Keywords):
                     "proxy's certificate is for.",
                     hint="Pass tls_name='proxy.example'.",
                 )
-        if not isinstance(self.passthrough, bool):
+        if not isinstance(self.relay, bool):
             raise ValidationError(
-                f"Proxy: passthrough {self.passthrough!r} is not True or False.",
-                hint="Pass passthrough=True for a TCP relay to the sinks.",
+                f"Proxy: relay {self.relay!r} is not True or False.",
+                hint="Pass Proxy.passthrough('10.88.0.100', 443) for a TCP relay to the sinks.",
             )
-        if self.passthrough and self.tls_name is not None:
+        if self.relay and self.tls_name is not None:
             raise ValidationError(
                 "Proxy: a passthrough relays the sinks' own TLS, so it has no tls_name.",
                 hint="Drop tls_name=: the sinks' names are the TLS names.",
             )
 
+    @classmethod
+    def passthrough(cls, address: str, port: int) -> Proxy:
+        """A TCP passthrough relay at *address*:*port* that carries each sink's own TLS."""
+        return cls(address, port, relay=True)
+
+    @classmethod
+    def tls(cls, address: str, port: int, *, name: str) -> Proxy:
+        """An HTTPS proxy at *address*:*port* verified against *name*."""
+        return cls(address, port, tls_name=name)
+
     def check_sink(self, url: str) -> None:
         """Refuse a sink *url* a passthrough cannot carry: not ``https://``, an address for
         a host, or another port than *port*."""
-        if not self.passthrough:
+        if not self.relay:
             return
         parts = urlsplit(url)
         port = parts.port or (443 if parts.scheme == "https" else 80)
@@ -306,7 +316,7 @@ class Proxy(Keywords):
     def url(self) -> str | None:
         """The URL the exporters reach the proxy at: ``https://<tls_name>:<port>`` or
         ``http://<endpoint>``; ``None`` for a passthrough, which the exporters do not know of."""
-        if self.passthrough:
+        if self.relay:
             return None
         if self.tls_name is None:
             return f"http://{self.endpoint}"
@@ -316,7 +326,7 @@ class Proxy(Keywords):
         """The ``/etc/hosts`` entries mapping *address* to the TLS name, or to each of the
         sinks' *urls*' names through a passthrough; none without either."""
         names = [self.tls_name] if self.tls_name is not None else []
-        if self.passthrough:
+        if self.relay:
             names = [urlsplit(url).hostname or "" for url in urls]
         return tuple(dict.fromkeys((self.address, (name,)) for name in names))
 

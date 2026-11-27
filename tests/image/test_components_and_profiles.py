@@ -14,7 +14,7 @@ from tundravm._image._values import RESERVED_SETTINGS
 from tundravm.components import Component, Diagnostic, Endpoint, Resolved, Rule
 from tundravm.components.access import DevAccess
 from tundravm.components.container import Container
-from tundravm.components.network import Egress, Firewall, Host, Mode, Network, Open
+from tundravm.components.network import Egress, Host, Mode, Network, Open
 from tundravm.declarative._network import HOSTS_HEADER
 from tundravm.errors import ValidationError
 from tundravm.ports import TCP, UDP
@@ -612,7 +612,7 @@ PEER = Host("api.example", ["203.0.113.7", "203.0.113.8"], port=443, aliases=["r
     [
         (lambda: Host("api example", ["203.0.113.7"]), "not a host name"),
         (lambda: Host("203.0.113.7", ["203.0.113.7"]), "not a host name"),
-        (lambda: Host("api.example", "203.0.113.7"), "takes a list of addresses"),
+        (lambda: Host("api.example", 123), "IP address or list"),  # type: ignore[arg-type]
         (lambda: Host("api.example", []), "addresses= is empty"),
         (lambda: Host("api.example", ["203.0.113.0/24"]), "not an IP address"),
         (lambda: Host("api.example", ["peer.example"]), "not an IP address"),
@@ -683,15 +683,13 @@ MODED = "meta mark set 0x00000002 meta mark @current_mode"
         (
             lambda: Image(
                 "x",
-                network=Network(egress=Egress()),
-                components=[
-                    Firewall(
-                        modes={
-                            "production": Mode(),
-                            "maintenance": Mode(egress=Egress(ports=[TCP(443)], deny=[PEER])),
-                        }
-                    )
-                ],
+                network=Network(
+                    egress=Egress(),
+                    modes={
+                        "production": Mode(),
+                        "maintenance": Mode(egress=Egress(ports=[TCP(443)], deny=[PEER])),
+                    },
+                ),
             ),
             f'ip daddr 203.0.113.7 {MODED} drop comment "maintenance mode (api.example)"',
             "jump mode_output",
@@ -699,9 +697,11 @@ MODED = "meta mark set 0x00000002 meta mark @current_mode"
         (
             lambda: Image(
                 "x",
-                network=Network(egress=Egress()),
+                network=Network(
+                    egress=Egress(),
+                    modes={"production": Mode(), "maintenance": Mode()},
+                ),
                 components=[
-                    Firewall(modes={"production": Mode(), "maintenance": Mode()}),
                     Container(
                         "web",
                         ["/usr/bin/busybox", "httpd", "-f"],
@@ -726,7 +726,7 @@ def test_a_deny_drops_ahead_of_every_accept_of_its_chain(
 
 OTHER = Host("api.example", ["203.0.113.9"], port=443)
 OTHER_PEER = Host("logs.example", ["fd00::9"], port=19532)
-WINDOW = Firewall(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(22)])})
+WINDOW = Network(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(22)])})
 
 
 @pytest.mark.parametrize(
@@ -743,10 +743,12 @@ WINDOW = Firewall(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(
         (
             lambda: Image(
                 "x",
-                network=Network(egress=Egress(hosts=[PEER])),
-                components=[Firewall(modes={"production": Mode(egress=Egress(hosts=[OTHER]))})],
+                network=Network(
+                    egress=Egress(hosts=[PEER]),
+                    modes={"production": Mode(egress=Egress(hosts=[OTHER]))},
+                ),
             ),
-            "Firewall mode 'production' pins api.example",
+            "Network mode 'production' pins api.example",
         ),
         (
             lambda: Image(
@@ -778,8 +780,10 @@ def test_pinned_hosts_resolve_in_the_images_hosts_file() -> None:
     mode = Mode(egress=Egress(hosts=[Host("deb.example", ["203.0.113.20"], port=443)]))
     image = Image(
         "x",
-        network=Network(egress=Egress(hosts=[PEER, "10.0.0.5:8545"])),
-        components=[Firewall(modes={"production": Mode(), "maintenance": mode})],
+        network=Network(
+            egress=Egress(hosts=[PEER, "10.0.0.5:8545"]),
+            modes={"production": Mode(), "maintenance": mode},
+        ),
         services=[Service("app", ["/usr/bin/app"], egress=Egress(hosts=[PEER, OTHER_PEER]))],
     )
     planned = plan(image, "production")

@@ -12,26 +12,32 @@ from components.lighthouse import Lighthouse
 from components.nethermind import Nethermind
 from components.searcher import Searcher
 
-from tundravm import Debian, DebianConfig, Image, Kernel, KernelFragment, RootFS
-from tundravm.components import (
+from tundravm import (
     Command,
-    CommandParam,
+    Debian,
+    DebianConfig,
     DevAccess,
+    Generated,
+    Git,
+    Image,
+    Kernel,
+    KernelFragment,
     Login,
     Mode,
     Network,
     Observability,
     PrometheusRemoteWrite,
     Proxy,
+    RootFS,
+    Secret,
     SigV4,
+    Volume,
 )
-from tundravm.secrets import Generated, Secret
-from tundravm.sources import Git
-from tundravm.storage import OperatorKey, Volume
 
-data = Volume("data", unlock=OperatorKey())
+# ── Storage & L1 node ───────────────────────────────────────────────────────
+data = Volume.operator("data")
 jwt = Generated("jwt")
-lighthouse_logs = data.directory("lighthouse-logs")
+
 nethermind = Nethermind(
     jwt=jwt, config="mainnet", state=data.directory("nethermind"), expose_p2p=True
 )
@@ -41,22 +47,23 @@ lighthouse = Lighthouse(
     network="mainnet",
     checkpoint_sync_url="https://mainnet.checkpoint.sigp.io",
     state=data.directory("lighthouse"),
-    logs=lighthouse_logs,
+    logs=data.directory("lighthouse-logs"),
     expose_p2p=True,
     disable_quic=True,
     disable_optimistic_finalized_sync=True,
     state_cache_size=32,
 )
+
+# ── Searcher sandbox ────────────────────────────────────────────────────────
 searcher = Searcher(
     rpc=nethermind.rpc,
-    state=data.directory("searcher"),
-    input=data.directory("input"),
-    # The searcher's login reads the delayed log through its own group, without root.
-    delayed=data.directory("delayed", group="searcher"),
+    volume=data,
+    log_group="searcher",
     delay=300,
-    logs_from=[lighthouse_logs],
+    logs_from=[lighthouse.logs],
 )
 
+# ── Access, firewall modes & metrics ────────────────────────────────────────
 network = Network(modes={"production": Mode(), "maintenance": Mode(ingress=[searcher.ssh])})
 operator = Login(
     "searcher",
@@ -65,19 +72,9 @@ operator = Login(
     commands={
         "status": network.commands.status,
         "toggle": network.commands.switch,
-        "logs": Command(
-            [
-                "/usr/bin/tail",
-                CommandParam.int(
-                    "--lines", min=1, max=10000, default=200, help="lines from the end"
-                ).arg(),
-                CommandParam.flag("--follow", "-f", help="keep printing as the file grows"),
-                searcher.logs,
-            ],
-            help="the searcher's delayed output",
-        ),
-        "reboot": Command(["/usr/bin/systemctl", "reboot"], sudo=True, help="reboot the VM"),
-        "shell": Command(["/usr/bin/bash"], dev=True, help="a shell as searcher"),
+        "logs": Command.tail(searcher.logs, help="the searcher's delayed output"),
+        "reboot": Command.reboot(),
+        "shell": Command.shell(help="a shell as searcher"),
     },
 )
 metrics = PrometheusRemoteWrite(
@@ -86,6 +83,7 @@ metrics = PrometheusRemoteWrite(
     rules=health_rules(searcher, data),
 )
 
+# ── Kernel & image ──────────────────────────────────────────────────────────
 # flashbots-images builds gregkh's 6.18.57 on the config of Debian's 6.18.15 backport;
 # olddefconfig gives each option added since then its default.
 kernel = Kernel.build(
@@ -107,14 +105,14 @@ kernel = Kernel.build(
 
 image = Image(
     "flashbox",
-    base=Debian("trixie", snapshot="20261018T143805Z"),
+    base=Debian(snapshot="20261018T143805Z"),
     sysctl={"vm.max_map_count": 2097152},
     components=[nethermind, lighthouse, searcher],
     network=network,
     ssh=operator,
     kernel=kernel,
     rootfs=RootFS.verity(),
-    observability=Observability(metrics=metrics, proxy=Proxy("10.88.0.100", 443, passthrough=True)),
+    observability=Observability(metrics=metrics, proxy=Proxy.passthrough("10.88.0.100", 443)),
     targets=("qemu", "azure", "gcp"),
     dev=DevAccess(password="tdx"),
 )

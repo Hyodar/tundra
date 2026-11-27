@@ -176,7 +176,7 @@ Image(
     groups: Sequence[Group] = (),
     kernel: Kernel = Kernel.default(),
     rootfs: RootFS = RootFS.initramfs(),
-    observability: Observability | None = None,
+    observability: Observability | PrometheusRemoteWrite | JournalExport | None = None,
     targets: Sequence[Target] = ('qemu',),
     dev: DevAccess | None = None,
     profiles: Mapping[str, Profile] = {},
@@ -188,7 +188,7 @@ A confidential VM image: what it runs, and nothing about how it is built.
 
 | Member | Does |
 |---|---|
-| `Image.with_(**changes: Any) -> Image` | Return a copy of this image with *changes* replaced and re-validated. |
+| `Image.replace(**changes: Any) -> Image` | Return a copy of this image with *changes* replaced and re-validated. |
 
 ### `Kernel`
 
@@ -355,7 +355,7 @@ Service(
     socket: Listen | None = None,
     unit: DropIn | None = None,
     user: str | None = None,
-    groups: Sequence[str] = (),
+    groups: Sequence[str | object] = (),
     quotes: bool = False,
     working_directory: str | None = None,
     environment: Mapping[str, str | Binding | Endpoint] = {},
@@ -881,7 +881,7 @@ The confidential-VM baseline: authenticated time, a volatile journal, sysctl har
 
 ## tundravm.components.network
 
-The network baseline every image implies: `Network` (also `image.network`, configured with `StaticAddress` and `Egress`, whose peers a `Host` pins, or `Open`, which leaves egress unfiltered) and `Firewall` (switchable with `Mode`). Passing one in `components=` replaces the default.
+The network and firewall baseline every image implies: `Network` (also `image.network`, configured with `StaticAddress`, `Egress` whose peers a `Host` pins, `Open` for unfiltered egress, and switchable `Mode` entries). Passing one in `network=` or `components=` replaces the default.
 
 ### `Egress`
 
@@ -898,25 +898,6 @@ Egress(
 
 Outbound traffic the image, or one service, may send; everything else is dropped.
 
-### `Firewall`
-
-*dataclass*
-
-```python
-Firewall(
-    *,
-    allow: Sequence[PortValue] = (),
-    egress: Egress | Open | None = None,
-    modes: Mapping[str, Mode] = {},
-)
-```
-
-The inbound and outbound packet filter, nftables in the image.
-
-| Member | Does |
-|---|---|
-| `Firewall.commands` | Its `Login` commands, both run as root and refused without *modes*: `firewall.commands.status` runs `/usr/bin/mode-switch status`, which prints the mode in force, the switches since boot and whether RTMR3 replays them, and `firewall.commands.switch` runs `/usr/bin/mode-switch to {{mode}}`, its `mode` param one of *modes*, which switches to that mode and extends RTMR3 with it. |
-
 ### `Host`
 
 *dataclass*
@@ -924,7 +905,7 @@ The inbound and outbound packet filter, nftables in the image.
 ```python
 Host(
     name: str,
-    addresses: Sequence[str],
+    addresses: str | Sequence[str],
     *,
     port: int | None = None,
     aliases: Sequence[str] = (),
@@ -964,6 +945,7 @@ Network(
     *,
     dhcp: bool | None = None,
     static: StaticAddress | None = None,
+    allow: Sequence[PortValue] = (),
     egress: Egress | Open | None = None,
     modes: Mapping[str, Mode] = {},
     interfaces: Sequence[str] = ('en*', 'eth*'),
@@ -971,11 +953,11 @@ Network(
 )
 ```
 
-How the image reaches the network: `Network()` is DHCP on `en*`/`eth*`.
+How the image reaches the network and what its firewall accepts: `Network()` is DHCP on `en*`/`eth*` with default-deny inbound and outbound filtering.
 
 | Member | Does |
 |---|---|
-| `Network.commands` | Its `Login` commands for `modes=`, matching `commands`: `network.commands.status` and `network.commands.switch`. |
+| `Network.commands` | Its `Login` commands for `modes=`: `network.commands.status` and `network.commands.switch`. |
 | `Network.online` | "An interface is configured": `systemd-networkd-wait-online`, bounded. |
 
 ### `Open`
@@ -1023,6 +1005,12 @@ Command(
 ```
 
 A command of a `Login`, as an argparse subparser: `Command(params=[CommandParam("mode", choices=["a", "b"])], runs=["/usr/bin/switch", "{{mode}}"], sudo=True, help="switch the mode")`.
+
+| Member | Does |
+|---|---|
+| `Command.reboot(*, modes: Sequence[str] = (), dev: bool = False, help: str \| None = 'reboot the VM') -> Command` | Reboot the VM via `systemctl reboot` (run as root). |
+| `Command.shell(*, shell: str = '/usr/bin/bash', modes: Sequence[str] = (), dev: bool = True, help: str \| None = 'open an interactive shell') -> Command` | Open an interactive shell (development builds only by default). |
+| `Command.tail(path: str, *, default: int = 200, max: int = 10000, sudo: bool = False, modes: Sequence[str] = (), dev: bool = False, help: str \| None = None) -> Command` | Stream a log file with `--lines` and `--follow` (`-f`). |
 
 ### `CommandParam`
 
@@ -1277,13 +1265,7 @@ Send node metrics to *url*, a Prometheus remote-write receiver.
 *dataclass*
 
 ```python
-Proxy(
-    address: str,
-    port: int,
-    *,
-    tls_name: str | None = None,
-    passthrough: bool = False,
-)
+Proxy(address: str, port: int, *, tls_name: str | None = None, relay: bool = False)
 ```
 
 The fixed-address proxy both exporters reach their sinks through: `Proxy("10.0.0.9", 3128)`, which `proxy="10.0.0.9:3128"` also spells.
@@ -1293,6 +1275,8 @@ The fixed-address proxy both exporters reach their sinks through: `Proxy("10.0.0
 | `Proxy.check_sink(url: str) -> None` | Refuse a sink *url* a passthrough cannot carry: not `https://`, an address for a host, or another port than *port*. |
 | `Proxy.endpoint` | `IP:PORT` (`[IPv6]:PORT`), what the firewall allows. |
 | `Proxy.hosts(urls: Sequence[str]) -> tuple[HostsEntry, ...]` | The `/etc/hosts` entries mapping *address* to the TLS name, or to each of the sinks' *urls*' names through a passthrough; none without either. |
+| `Proxy.passthrough(address: str, port: int) -> Proxy` | A TCP passthrough relay at *address*:*port* that carries each sink's own TLS. |
+| `Proxy.tls(address: str, port: int, *, name: str) -> Proxy` | An HTTPS proxy at *address*:*port* verified against *name*. |
 | `Proxy.url` | The URL the exporters reach the proxy at: `https://<tls_name>:<port>` or `http://<endpoint>`; `None` for a passthrough, which the exporters do not know of. |
 
 ### `RecordingRule`
@@ -1321,6 +1305,7 @@ A PromQL selector, as the text a rule's expression holds: `tundravm_unit_active{
 
 | Member | Does |
 |---|---|
+| `Selector.and_(other: str) -> Selector` | Combine two boolean 0/1 selectors: `(SELECTOR) * (OTHER)`. |
 | `Selector.avg_over(window: str, *, offset: str \| None = None) -> Selector` | `avg_over_time(SELECTOR[window])` (with optional `offset`). |
 | `Selector.max() -> Selector` | `max(SELECTOR)`. |
 | `Selector.max_over(window: str, *, offset: str \| None = None) -> Selector` | `max_over_time(SELECTOR[window])` (with optional `offset`). |
@@ -1405,7 +1390,7 @@ TpmSeal(
     *,
     platform: Literal['azure', 'gcp', 'swtpm'],
     pcrs: Sequence[int],
-    recovery: Literal['none'],
+    recovery: Literal['none'] = 'none',
 )
 ```
 
@@ -1433,9 +1418,12 @@ A persistent, encrypted volume: `Volume("data", unlock=...)`.
 
 | Member | Does |
 |---|---|
+| `Volume.broker(name: str, url: str, *, audience: str, mount: str = '/persistent/<name>', filesystem: Literal['ext4'] = 'ext4') -> Volume` | A persistent volume unlocked by a key broker at *url*. |
 | `Volume.directory(name: str, *, mode: int = 0o750, group: str \| object \| None = None) -> VolumeDirectory` | The directory *name* on this volume, for a service's (or component's) state. |
 | `Volume.metrics` | Its filesystem's series as PromQL selectors, for a `RecordingRule`: `data.metrics.available.over("128Gi")`. |
+| `Volume.operator(name: str, *, mount: str = '/persistent/<name>', filesystem: Literal['ext4'] = 'ext4') -> Volume` | A persistent volume unlocked by the operator after attestation (`Volume(name, unlock=OperatorKey())`). |
 | `Volume.ready` | "It is open, mounted, and its directories exist". |
+| `Volume.tpm(name: str, *, platform: Literal['azure', 'gcp', 'swtpm'], pcrs: Sequence[int] = (), recovery: Literal['none'] = 'none', mount: str = '/persistent/<name>', filesystem: Literal['ext4'] = 'ext4') -> Volume` | A persistent volume unlocked by a vTPM seal on *platform*. |
 
 ### `VolumeDirectory`
 
@@ -1451,7 +1439,7 @@ VolumeDirectory(
 )
 ```
 
-A directory on a `Volume`: `data.directory("app")`, bound as a state. `state / "output.log"` is the absolute path of a file in it.
+A directory on a `Volume`: `data.directory("app")`, bound as a state. `state.file("output.log")` is the absolute path of a file in it.
 
 | Member | Does |
 |---|---|
@@ -2406,7 +2394,7 @@ AddressFamilies = Literal['inet', 'inet+netlink', 'unix', 'none', 'any']
 Argument = str | int | Endpoint | EndpointArg | Binding | CredentialArg | Built
 ```
 
-What an argv element may be: a word (`port.address` and `state / "file"` are words), an `int` rendered in decimal, an `Endpoint` (or `endpoint.arg("--flag=")`) rendered as its URL, a `Secret` (or `Credential`, or `secret.arg("--flag=")`) rendered as the path the service reads it at, which binds it, or a built binary as the first element.
+What an argv element may be: a word (`port.address` and `state.file("file")` are words), an `int` rendered in decimal, an `Endpoint` (or `endpoint.arg("--flag=")`) rendered as its URL, a `Secret` (or `Credential`, or `secret.arg("--flag=")`) rendered as the path the service reads it at, which binds it, or a built binary as the first element.
 
 ### `Binding`
 
@@ -2497,7 +2485,7 @@ Declaration = (
     | KernelConfig
     | Task
     | Mount
-    | tundravm.declarative.model.Firewall
+    | Firewall
     | ContainerRoot
     | Hosts
 )

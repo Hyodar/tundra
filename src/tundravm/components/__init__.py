@@ -11,7 +11,7 @@ The shipped components, one submodule each:
 
 - :mod:`tundravm.components.tee`: ``TeeBase``, ``Tdxs`` and its readiness ``EVIDENCE``.
 - :mod:`tundravm.components.network`: ``Network``, ``StaticAddress``, ``Egress``,
-  ``Firewall``, ``Mode``.
+  ``Host``, ``Mode``, ``Open``.
 - :mod:`tundravm.components.access`: ``SshAccess``, ``Login``, ``Command``,
   ``CommandParam``, ``ParamType``, ``DevAccess``.
 - :mod:`tundravm.components.container`: ``Container``, ``ContainerSsh``, ``Bind``.
@@ -68,9 +68,6 @@ from .container import (
 )
 from .network import (
     Egress as Egress,
-)
-from .network import (
-    Firewall as Firewall,
 )
 from .network import (
     Host as Host,

@@ -29,14 +29,14 @@ NAMESPACED = sorted(
     (
         name
         for module in MODULES
-        if module != "tundravm"
+        if module in ("tundravm.errors", "tundravm.testing")
         for name in importlib.import_module(module).__all__
         if name[:1].isupper()
     ),
     key=len,
     reverse=True,
 )
-"""Public names whose one home is a namespace, so the root never spells them."""
+"""Public names in ``tundravm.errors`` / ``tundravm.testing``, never re-exported at root."""
 
 REMOVED_VERB = "removed CLI verb (new, check, lock, build, show, run, deploy, attest, ...)"
 """The verbs folded into the fourteen commands (plan 3.4): no hint, template or doc names one."""
@@ -439,14 +439,14 @@ def test_bare_string_statements_are_documentation() -> None:
     ("text", "what"),
     [
         (
-            "from tundravm import TCP, File, Image",
+            "from tundravm import ValidationError, File, Image",
             "flat import of a namespaced name (its namespace)",
         ),
         (
-            "from tundravm import (\n    Image,\n    Volume,\n)",
+            "from tundravm import (\n    Image,\n    PlannedImage,\n)",
             "flat import of a namespaced name (its namespace)",
         ),
-        ("a tundravm.Secret holding the key", "tundravm.<namespaced name> (its namespace)"),
+        ("a tundravm.ValidationError raised", "tundravm.<namespaced name> (its namespace)"),
         ("from tundravm.image import Image", "tundravm.image (the public namespaces)"),
         (
             "tundravm.bake(image, lock=lock, backend=backend, build=out)",

@@ -16,14 +16,9 @@
 ## What an image looks like
 
 ```python
-from tundravm import File, Image, Service
-from tundravm.components import DevAccess
-from tundravm.ports import AttestedTLS
-from tundravm.secrets import Secret
-from tundravm.storage import OperatorKey, Volume
-from tundravm.systemd import TcpProbe
+from tundravm import AttestedTLS, DevAccess, File, Image, Secret, Service, TcpProbe, Volume
 
-data = Volume("data", unlock=OperatorKey())
+data = Volume.operator("data")
 token = Secret("api-token")
 
 app = Service(

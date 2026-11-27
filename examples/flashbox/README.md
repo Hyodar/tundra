@@ -8,11 +8,11 @@ Ports Flashbots' `flashbox-l1` searcher sandbox (BoB, commit `09c7576`) to one t
 |---|---|
 | podman, `init-container.sh` | `Searcher(...)` composing `Container("bob", ssh=, expose=, egress=, modes=, binds=)` |
 | `init-firewall.sh`, `toggle`, `firewall-config` | `Network(modes={"production": Mode(), "maintenance": Mode(ingress=[searcher.ssh])})` + `network.commands.switch` |
-| `searchersh.c`, `99-searcher`, dropbear | `Image(..., ssh=Login("searcher", owner=True, commands={...}))` with inline `CommandParam.int(...).arg()`, `.flag()`, and `dev=True` shell |
-| tdx-init, `persistent-mount.service` | `Volume("data", unlock=OperatorKey())` |
-| `lighthouse.service`, `lighthouse_logs` | `Lighthouse(disable_quic=, logs=, ...)`, `Generated("jwt")`, `Searcher(logs_from=)` |
+| `searchersh.c`, `99-searcher`, dropbear | `Image(..., ssh=Login("searcher", owner=True, commands={...}))` with `Command.tail`/`.reboot`/`.shell` |
+| tdx-init, `persistent-mount.service` | `Volume.operator("data")` |
+| `lighthouse.service`, `lighthouse_logs` | `Lighthouse(disable_quic=, logs=, ...)`, `Generated("jwt")`, `Searcher(logs_from=[lighthouse.logs])` |
 | Container execution client | `Nethermind(expose_p2p=True)` on the host, relayed via `Searcher(rpc=nethermind.rpc)` |
-| `recording_rules.yml`, SigV4, 443 proxy | `health_rules(searcher, data)` using `HostMetrics` & `.under()`/`.over()`, `SigV4`, `Proxy(passthrough=True)` |
+| `recording_rules.yml`, SigV4, 443 proxy | `health_rules(searcher, data)` using `HostMetrics` & `.under()`/`.over()`/`.and_()`, `SigV4`, `Proxy.passthrough(...)` |
 | Static hosts in `after-init`, tx-stream `DROP` | `Host(...)` pins & `Egress(deny=)` in [`components/orderflow.py`](components/orderflow.py) |
 | `delay-pipe`, `input-only-proxy` | [`channels/`](channels/) Go binaries run as sandboxed `Service`s in `container.group` |
 | `config.d/` kernel + BBR | `Kernel.build(..., base=DebianConfig(...))` + `KernelFragment` |

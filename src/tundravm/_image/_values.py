@@ -1105,18 +1105,21 @@ class Host(Keywords):
     """
 
     name: str
-    addresses: Sequence[str]
+    addresses: str | Sequence[str]
     _: KW_ONLY
     port: int | None = None
     aliases: Sequence[str] = ()
 
     def __post_init__(self) -> None:
-        example = 'Host("api.example", ["203.0.113.7"], port=443)'
+        example = 'Host("api.example", "203.0.113.7", port=443)'
         if not _is_name(self.name):
             raise _fail(self, f"{self.name!r} is not a host name.", hint=example)
-        if isinstance(self.addresses, str) or not isinstance(self.addresses, Sequence):
-            raise _fail(self, "addresses= takes a list of addresses.", hint=example)
-        object.__setattr__(self, "addresses", tuple(self.addresses))
+        if isinstance(self.addresses, str):
+            object.__setattr__(self, "addresses", (self.addresses,))
+        elif isinstance(self.addresses, Sequence) and not isinstance(self.addresses, bytes):
+            object.__setattr__(self, "addresses", tuple(self.addresses))
+        else:
+            raise _fail(self, "addresses= takes an IP address or list of addresses.", hint=example)
         if not self.addresses:
             raise _fail(
                 self,

@@ -18,7 +18,7 @@ from tundravm.builds import _container_roots
 from tundravm.components import Component, Endpoint
 from tundravm.components.access import Command, DevAccess, Login, SshAccess
 from tundravm.components.container import Bind, Container, ContainerSsh
-from tundravm.components.network import Egress, Firewall, Host, Mode, Network
+from tundravm.components.network import Egress, Host, Mode, Network
 from tundravm.declarative._network import HOSTS_HEADER
 from tundravm.errors import ValidationError
 from tundravm.models import ContainerSpec
@@ -40,7 +40,7 @@ RPC = Service(
 ROOT = "/usr/lib/tundravm/containers/web.raw"
 FEED = Secret("feed")
 JWT = Generated("jwt")
-WINDOW = Firewall(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(8082)])})
+WINDOW = Network(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(8082)])})
 
 
 def web(**changes: object) -> Container:
@@ -226,8 +226,8 @@ def networked() -> Image:
     return Image(
         "box",
         services=[RPC, consumer],
-        components=[container, WINDOW],
-        network=Network(egress=Egress()),
+        components=[container],
+        network=WINDOW,
     )
 
 
@@ -240,7 +240,7 @@ def test_a_containers_pinned_hosts_resolve_in_its_own_root(tmp_path: Path) -> No
         egress=Egress(hosts=[peer, "10.0.0.5:8545"]),
         modes={"maintenance": Egress(hosts=[windowed, peer])},
     )
-    image = Image("box", components=[container, WINDOW], network=Network(egress=Egress()))
+    image = Image("box", components=[container], network=WINDOW)
     out = tree(image, tmp_path / "tree")
     assert read(out, "mkosi.images/web/mkosi.extra/etc/hosts") == "".join(
         f"{line}\n" for line in HOSTS_HEADER
@@ -467,7 +467,7 @@ def neighbours() -> Any:
     container = web(state=data.directory("web"), expose=[])
     reader = Service(
         "reader",
-        ["/usr/bin/reader", data.directory("web") / "bot.log"],
+        ["/usr/bin/reader", data.directory("web").file("bot.log")],
         groups=[container.group],
         state=data.directory("out", group="tenant"),
     )
@@ -548,8 +548,8 @@ def test_a_containers_sshd_takes_the_owners_key(
 def test_a_mode_opens_a_containers_sshd_by_naming_it(ingress: list[Any], rule: str) -> None:
     assert Mode(ingress=ingress).ingress == (TCP(10022),)
     container = web(state=data.directory("web"), ssh=ContainerSsh(port=10022, owner=True))
-    window = Firewall(modes={"production": Mode(), "maintenance": Mode(ingress=[container.ssh])})
-    image = Image("box", components=[container, window, SshAccess(from_delivery=True)])
+    window = Network(modes={"production": Mode(), "maintenance": Mode(ingress=[container.ssh])})
+    image = Image("box", components=[container, SshAccess(from_delivery=True)], network=window)
     assert rule in plan(image, "production").file("/etc/nftables.conf").text
 
 
