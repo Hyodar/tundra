@@ -279,6 +279,9 @@ class _ComponentMeta(type):
             if isinstance(value, property) and value.fget is not None:
                 getter = _exported(attribute, value.fget)
                 namespace[attribute] = property(getter, value.fset, value.fdel, value.__doc__)
+            elif isinstance(value, functools.cached_property):
+                getter = _cached_export(attribute, _exported(attribute, value.func))
+                namespace[attribute] = property(getter, doc=value.__doc__)
         for attribute in namespace.get("__annotations__", {}):
             default = namespace.get(attribute)
             if isinstance(default, list):
@@ -325,6 +328,7 @@ class Component(Located, metaclass=_ComponentMeta):
                 yield Service("postgres", [...], readiness=TcpProbe(self.port))
     """
 
+    __slots__ = ("_cache",)
     __component_name__: str | None = None
     __component_requires__: tuple[str, ...] = ()
     __build_network__: bool = False
@@ -424,6 +428,23 @@ def _exported(attribute: str, getter: Callable[[Any], Any]) -> Callable[[Any], A
         if isinstance(found, Endpoint) and found.export is None:
             return replace(found, export=f"{self.name}-{attribute.replace('_', '-')}")
         return found
+
+    return get
+
+
+def _cached_export(attribute: str, getter: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """Wrap a ``@cached_property`` getter so it caches per-instance inside ``_cache`` even on
+    frozen, slotted :class:`Component` subclasses."""
+
+    @functools.wraps(getter)
+    def get(self: Component) -> Any:
+        cache: dict[str, Any] | None = getattr(self, "_cache", None)
+        if cache is None:
+            cache = {}
+            object.__setattr__(self, "_cache", cache)
+        if attribute not in cache:
+            cache[attribute] = getter(self)
+        return cache[attribute]
 
     return get
 

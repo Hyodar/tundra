@@ -8,9 +8,12 @@ it for the compiler. Discovery is :func:`tundravm._image._api.image_of`, the one
 
 from __future__ import annotations
 
+import difflib
 import hashlib
+import importlib
 import importlib.util
 import os
+import re
 import sys
 import traceback
 from collections.abc import Iterator, Mapping, Sequence
@@ -143,6 +146,35 @@ def _exec_source(image_path: Path, module: ModuleType) -> None:
 _PACKAGE_DIR = Path(__file__).resolve().parent
 
 
+_IMPORT_NAME = re.compile(r"cannot import name '([^']+)' from '([^']+)'")
+
+
+def _import_hint(exc: Exception) -> str | None:
+    """When *exc* is a failed import from ``tundravm.*``, point to the symbol's canonical home."""
+    if not isinstance(exc, ImportError):
+        return None
+    match = _IMPORT_NAME.search(str(exc))
+    if match is None:
+        return None
+    symbol, origin = match.group(1), match.group(2)
+    if origin != "tundravm" and not origin.startswith("tundravm."):
+        return None
+    from ._reference import MODULES
+
+    homes: dict[str, str] = {}
+    for module_name in MODULES:
+        module = importlib.import_module(module_name)
+        for exported in getattr(module, "__all__", ()):
+            homes.setdefault(exported, module_name)
+    if symbol in homes:
+        return f"Import it from its namespace: `from {homes[symbol]} import {symbol}`."
+    close = difflib.get_close_matches(symbol, list(homes), n=1)
+    if close:
+        suggestion = close[0]
+        return f"Did you mean `from {homes[suggestion]} import {suggestion}`?"
+    return None
+
+
 def recipe_load_error(exc: Exception, image_path: Path) -> ValidationError:
     """*exc*, raised while running the image file, as an ``E_VALIDATION`` error.
 
@@ -153,13 +185,13 @@ def recipe_load_error(exc: Exception, image_path: Path) -> ValidationError:
     location = _failure_location(exc, image_path)
     kind = "syntax error" if isinstance(exc, SyntaxError) else type(exc).__name__
     detail = exc.msg if isinstance(exc, SyntaxError) else str(exc)
+    hint = _import_hint(exc) or (
+        f"Run `python {display_path(image_path)}` to see the full traceback, or pass --traceback."
+    )
     return ValidationError(
         f"{image_path.name} failed to load: {kind} at {location}"
         + (f": {detail}" if detail else ""),
-        hint=(
-            f"Run `python {display_path(image_path)}` to see the full traceback, "
-            "or pass --traceback."
-        ),
+        hint=hint,
         context={
             "image": str(image_path),
             "location": location,

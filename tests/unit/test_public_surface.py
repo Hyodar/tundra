@@ -67,6 +67,7 @@ NETWORK = ["Egress", "Firewall", "Host", "Mode", "Network", "Open", "StaticAddre
 TEE = ["EVIDENCE", "Tdxs", "TeeBase"]
 CONTAINER = ["Bind", "Container", "ContainerSsh"]
 OBSERVABILITY = [
+    "HostMetrics",
     "JournalExport",
     "Observability",
     "PrometheusRemoteWrite",

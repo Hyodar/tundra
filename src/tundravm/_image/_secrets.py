@@ -26,6 +26,7 @@ __all__ = [
     "GENERATED_DIRECTORY",
     "RUNTIME_DIRECTORY",
     "BrokerKey",
+    "CredentialArg",
     "Generated",
     "InstanceKey",
     "Secret",
@@ -97,6 +98,35 @@ class BrokerKey(Located):
 
 
 @dataclass(frozen=True, slots=True)
+class CredentialArg:
+    """An argv word that embeds a bound secret's path after a prefix, such as
+    ``jwt.arg("--execution-jwt=")``, so a :class:`~tundravm.Service` renders the flag and
+    binds the credential automatically without repeating it in ``credentials=``."""
+
+    prefix: str
+    binding: Secret | Credential
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.prefix, str) or "\n" in self.prefix:
+            raise ValidationError(
+                f"CredentialArg: prefix {self.prefix!r} must be one line of text.",
+                hint='Pass a flag prefix such as secret.arg("--jwt-file=").',
+            )
+
+    @property
+    def word(self) -> str:
+        """The rendered argv word: ``<prefix>${CREDENTIALS_DIRECTORY}/<name>``."""
+        return f"{self.prefix}${{CREDENTIALS_DIRECTORY}}/{self.binding.name}"
+
+    def __str__(self) -> str:
+        return self.word
+
+
+def _credential_arg(binding: Secret | Credential, prefix: str) -> CredentialArg:
+    return CredentialArg(prefix, binding)
+
+
+@dataclass(frozen=True, slots=True)
 class Secret(Located):
     """A secret the image needs at run time and never contains: ``Secret("jwt")``.
 
@@ -146,6 +176,10 @@ class Secret(Located):
     def path(self) -> str:
         """Where a bound service reads it: ``${CREDENTIALS_DIRECTORY}/<name>``, an argv word."""
         return "${CREDENTIALS_DIRECTORY}/" + self.name
+
+    def arg(self, prefix: str) -> CredentialArg:
+        """``<prefix>${CREDENTIALS_DIRECTORY}/<name>`` as an argv word that binds this secret."""
+        return _credential_arg(self, prefix)
 
     @property
     def credential(self) -> Credential:
@@ -212,6 +246,10 @@ class Generated(Credential):
         """Where a bound service reads it: ``${CREDENTIALS_DIRECTORY}/<name>``, an argv word."""
         return "${CREDENTIALS_DIRECTORY}/" + self.name
 
+    def arg(self, prefix: str) -> CredentialArg:
+        """``<prefix>${CREDENTIALS_DIRECTORY}/<name>`` as an argv word that binds this secret."""
+        return _credential_arg(self, prefix)
+
     @property
     def ready(self) -> BootReady:
         """ "This boot's value exists": what a bound service requires."""
@@ -243,6 +281,10 @@ class InstanceKey(Credential):
     def path(self) -> str:
         """Where a bound service reads it: ``${CREDENTIALS_DIRECTORY}/instance-key``."""
         return "${CREDENTIALS_DIRECTORY}/" + self.name
+
+    def arg(self, prefix: str) -> CredentialArg:
+        """``<prefix>${CREDENTIALS_DIRECTORY}/instance-key`` as an argv word that binds it."""
+        return _credential_arg(self, prefix)
 
     @property
     def ready(self) -> BootReady:

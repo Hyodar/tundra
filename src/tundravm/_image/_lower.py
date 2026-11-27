@@ -226,7 +226,10 @@ class _Lowering:
             binds=container_binds(image),
             ssh=self.explicit(SshAccess),
             rootfs=image.rootfs.layout,
-            switchable=bool(getattr(self.explicit(Firewall), "modes", None)),
+            switchable=bool(
+                getattr(self.explicit(Firewall), "modes", None)
+                or getattr(image.network or self.explicit(Network), "modes", None)
+            ),
             azure="azure" in image.targets,
         )
         self.runtime.read = self.reads(BASE_PROFILE)
@@ -264,6 +267,10 @@ class _Lowering:
             for mode, value in firewall.modes.items():
                 if value.egress is not None:
                     found.append((f"Firewall mode {mode!r}", value.egress))
+        if network is not None:
+            for mode, value in network.modes.items():
+                if value.egress is not None:
+                    found.append((f"Network mode {mode!r}", value.egress))
         return found
 
     def egresses(self, items: Sequence[object]) -> Iterator[tuple[str, Egress]]:
@@ -442,14 +449,20 @@ class _Lowering:
                 "Image: the Network and the Firewall both set egress=.",
                 hint="Set it once: network=Network(egress=Egress(...)).",
             )
+        if firewall is not None and network.modes and firewall.modes:
+            raise ValidationError(
+                "Image: the Network and the Firewall both set modes=.",
+                hint="Set modes= once, on Network(modes=...) or Firewall(modes=...).",
+            )
         tee = self.explicit(TeeBase) or TeeBase()
         tdxs = self.explicit(Tdxs) or Tdxs()
         egress = network.egress if firewall is None or firewall.egress is None else firewall.egress
         egress = Egress() if egress is None else egress
+        modes = firewall.modes if firewall is not None and firewall.modes else network.modes
         if firewall is None:
-            firewall = Firewall(egress=egress)
-        elif firewall.egress is None:
-            firewall = Firewall(allow=firewall.allow, egress=egress, modes=firewall.modes)
+            firewall = Firewall(egress=egress, modes=modes)
+        elif firewall.egress is None or (modes and not firewall.modes):
+            firewall = Firewall(allow=firewall.allow, egress=egress, modes=modes)
         filtering = self.component(firewall)
         if isinstance(egress, Egress):
             sending = self.sending((tee, tdxs, network))

@@ -254,17 +254,17 @@ class Volume(Located):
         return VolumeMetrics(self.mount)
 
     def directory(
-        self, name: str, *, mode: int = 0o750, group: str | None = None
+        self, name: str, *, mode: int = 0o750, group: str | object | None = None
     ) -> VolumeDirectory:
         """The directory *name* on this volume, for a service's (or component's) state.
 
         One service owns it, with *mode*; *group* is who else reads it: the directory is
         ``<service>:<group>`` and setgid (``0o2750``), so what the service writes there
         belongs to *group* and is group-readable (``UMask=0027``). Several services share it
-        only through *group* (``root:<group>``, each joins it). A ``Login``'s own name is a
-        group *group* may name.
+        only through *group* (``root:<group>``, each joins it). *group* accepts a group name,
+        a ``Login`` (using its account group), or a ``Container`` (using its group).
         """
-        return VolumeDirectory(self, name, mode=mode, group=group)
+        return VolumeDirectory(self, name, mode=mode, group=_group_name(group))
 
     def manifest(self) -> dict[str, object]:
         """The volume as the runtime manifest records it."""
@@ -275,6 +275,22 @@ class Volume(Located):
             "filesystem": self.filesystem,
             "unlock": self.unlock.manifest(),
         }
+
+
+def _group_name(group: object) -> str | None:
+    """Resolve *group* for :meth:`Volume.directory`: a group name, a ``Login`` or a
+    ``Container`` (whose ``.group`` names its account group); anything else passes through
+    so :class:`VolumeDirectory` reports its standard validation error."""
+    if group is None or isinstance(group, str):
+        return group
+    from tundravm.components._container import Container
+    from tundravm.declarative.utils import Login
+
+    if isinstance(group, Login):
+        return group.name
+    if isinstance(group, Container):
+        return group.group
+    return group  # type: ignore[return-value]
 
 
 @dataclass(frozen=True, slots=True)

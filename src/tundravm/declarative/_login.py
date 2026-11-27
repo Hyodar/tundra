@@ -18,7 +18,7 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
 
 from tundravm.errors import ValidationError
 
@@ -153,6 +153,7 @@ class CommandParam:
     kind: str
     default: str | None
     help: str | None
+    emit: str | None = field(default=None, compare=False, repr=False)
 
     def __init__(
         self,
@@ -164,6 +165,7 @@ class CommandParam:
         max: int | None = None,  # noqa: A002 - add_argument's keyword
         default: object = None,
         help: str | None = None,  # noqa: A002 - add_argument's keyword
+        emit: str | None = None,
     ) -> None:
         self._check_name(name)
         object.__setattr__(self, "name", name)
@@ -177,6 +179,57 @@ class CommandParam:
                 hint=f'CommandParam("{name}", ..., help="lines from the end").',
             )
         object.__setattr__(self, "help", help)
+        if emit is not None:
+            if not isinstance(domain, _Flag):
+                raise ValidationError(
+                    f"CommandParam {name}: emit= applies to flags (type=bool) only.",
+                    hint=f'Use CommandParam.flag("{name}", {emit!r}).',
+                )
+            if not isinstance(emit, str) or not emit or any(c.isspace() for c in emit):
+                raise ValidationError(
+                    f"CommandParam {name}: emit={emit!r} must be one non-empty word.",
+                    hint=f'Pass one word such as CommandParam.flag("{name}", "-f").',
+                )
+        object.__setattr__(self, "emit", emit)
+
+    @classmethod
+    def int(
+        cls,
+        name: str,
+        *,
+        min: int,  # noqa: A002 - matches CommandParam
+        max: int,  # noqa: A002 - matches CommandParam
+        default: int | None = None,
+        help: str | None = None,  # noqa: A002 - matches CommandParam
+    ) -> CommandParam:
+        """A bounded whole-number parameter:
+        ``CommandParam.int("--lines", min=1, max=10000, default=200)``."""
+        return cls(name, type=int, min=min, max=max, default=default, help=help)
+
+    @classmethod
+    def choice(
+        cls,
+        name: str,
+        choices: Sequence[str],
+        *,
+        default: str | None = None,
+        help: str | None = None,  # noqa: A002 - matches CommandParam
+    ) -> CommandParam:
+        """A parameter restricted to fixed *choices*:
+        ``CommandParam.choice("mode", ["production", "maintenance"])``."""
+        return cls(name, type=str, choices=choices, default=default, help=help)
+
+    @classmethod
+    def flag(
+        cls,
+        name: str,
+        emit: str | None = None,
+        *,
+        help: str | None = None,  # noqa: A002 - matches CommandParam
+    ) -> CommandParam:
+        """A boolean option: ``CommandParam.flag("--follow", "-f")`` emits ``-f`` (or *name*
+        when *emit* is omitted) when placed inline in a :class:`Command`."""
+        return cls(name, type=bool, help=help, emit=emit)
 
     @staticmethod
     def _check_name(name: object) -> None:
@@ -353,7 +406,7 @@ class CommandParam:
         return self.name.startswith("--")
 
     @property
-    def flag(self) -> bool:
+    def is_flag(self) -> bool:
         """Whether it is a flag (``type=bool``)."""
         return isinstance(self.type, _Flag)
 
@@ -366,7 +419,7 @@ class CommandParam:
         """The param as the client types it: ``<mode>``, ``--lines N``, ``[--follow]``."""
         if not self.option:
             return f"<{self.dest}>"
-        if self.flag:
+        if self.is_flag:
             spelled = self.name
         elif re.fullmatch(r"[0-9]+-[0-9]+", self.type.usage()):
             spelled = f"{self.name} N"
@@ -514,16 +567,52 @@ class Command:
     help: str | None
     words: tuple[_Word, ...] = field(compare=False)
 
+    @overload
     def __init__(
         self,
         params: Sequence[CommandParam] = (),
-        runs: Sequence[str] | None = None,
+        runs: Sequence[str | CommandParam] | None = None,
+        *,
+        sudo: bool = False,
+        modes: Sequence[str] = (),
+        dev: bool = False,
+        help: str | None = None,  # noqa: A002 - argparse's keyword
+    ) -> None: ...
+
+    @overload
+    def __init__(
+        self,
+        params: list[str | CommandParam] | tuple[str | CommandParam, ...],
+        /,
+        *,
+        sudo: bool = False,
+        modes: Sequence[str] = (),
+        dev: bool = False,
+        help: str | None = None,  # noqa: A002 - argparse's keyword
+    ) -> None: ...
+
+    def __init__(
+        self,
+        params: Sequence[CommandParam]
+        | list[str | CommandParam]
+        | tuple[str | CommandParam, ...] = (),
+        runs: Sequence[str | CommandParam] | None = None,
         *,
         sudo: bool = False,
         modes: Sequence[str] = (),
         dev: bool = False,
         help: str | None = None,  # noqa: A002 - argparse's keyword
     ) -> None:
+        # Allow Command(["/usr/bin/systemctl", "reboot"], ...) as shorthand for runs=[...],
+        # while still refusing loose string args like Command("/usr/bin/x", "reboot").
+        if (
+            runs is None
+            and isinstance(params, Sequence)
+            and not isinstance(params, (str, bytes, CommandParam))
+            and params
+            and not all(isinstance(p, CommandParam) for p in params)
+        ):
+            runs, params = params, ()
         self._refuse_positional(params, runs, sudo)
         if isinstance(runs, str) or not isinstance(runs, Sequence):
             raise ValidationError(
@@ -535,8 +624,9 @@ class Command:
                 "Command: params= takes a list of CommandParam.",
                 hint='params=[CommandParam("mode", choices=["a", "b"])].',
             )
-        object.__setattr__(self, "params", tuple(params))
-        object.__setattr__(self, "runs", tuple(runs or ()))
+        collected_params, expanded_runs = self._expand_inline(params, runs)
+        object.__setattr__(self, "params", collected_params)
+        object.__setattr__(self, "runs", expanded_runs)
         object.__setattr__(self, "sudo", sudo)
         object.__setattr__(self, "modes", modes)
         object.__setattr__(self, "dev", dev)
@@ -557,6 +647,32 @@ class Command:
         self._check_words()
         if self.sudo:
             self._check_sudo()
+
+    @staticmethod
+    def _expand_inline(
+        params: Sequence[object], runs: Sequence[object]
+    ) -> tuple[tuple[object, ...], tuple[object, ...]]:
+        """Expand inline :class:`CommandParam` items inside *runs* into canonical ``params``
+        and ``{{name}}`` / ``{{#flag}}word{{/flag}}`` template words."""
+        declared: list[object] = list(params)
+        seen = {p.dest: p for p in declared if isinstance(p, CommandParam)}
+        words: list[object] = []
+        for item in runs:
+            if not isinstance(item, CommandParam):
+                words.append(item)
+                continue
+            existing = seen.get(item.dest)
+            if existing is None:
+                declared.append(item)
+                seen[item.dest] = item
+            elif existing != item:
+                declared.append(item)  # _check_params reports the duplicate cleanly
+            if item.is_flag:
+                emitted = item.emit if item.emit is not None else item.name
+                words.append(f"{{{{#{item.dest}}}}}{emitted}{{{{/{item.dest}}}}}")
+            else:
+                words.append(f"{{{{{item.dest}}}}}")
+        return tuple(declared), tuple(words)
 
     @staticmethod
     def _refuse_positional(params: object, runs: object, sudo: object) -> None:
@@ -649,13 +765,13 @@ class Command:
                         f"{', '.join(params) or 'its params'}.",
                         context={"rule": "login-param-unknown"},
                     )
-                if param.flag and word.flag is None:
+                if param.is_flag and word.flag is None:
                     raise ValidationError(
                         f"{where}: {param.name} is a flag, so it has no value for {{{{{name}}}}}.",
                         hint="Wrap the word it adds: "
                         f'"{{{{#{name}}}}}{param.name}{{{{/{name}}}}}".',
                     )
-                if not param.flag and word.flag is not None:
+                if not param.is_flag and word.flag is not None:
                     raise ValidationError(
                         f"{where}: {param.name} takes a value, so it is no flag to wrap a word.",
                         hint=f'Write its value: "{{{{{name}}}}}".',
@@ -666,7 +782,7 @@ class Command:
             param = unused[0]
             spelled = (
                 f'"{{{{#{param.dest}}}}}{param.name}{{{{/{param.dest}}}}}"'
-                if param.flag
+                if param.is_flag
                 else f'"{{{{{param.dest}}}}}"'
             )
             raise ValidationError(
@@ -833,7 +949,7 @@ class Command:
 def _spelled(param: CommandParam) -> tuple[bool, ...] | tuple[str, ...] | None:
     """What the sudoers lines spell *param* as, one line each: a flag given and not, each
     choice; ``None`` for a value its type's pattern admits."""
-    if param.flag:
+    if param.is_flag:
         return (True, False)
     return param.type.values if isinstance(param.type, _Choices) else None
 
@@ -1043,7 +1159,7 @@ def _param(param: CommandParam) -> tuple[str, str | None]:
     fields = [f"Name: {_go(param.dest)}"]
     if param.option:
         fields.append(f"Option: {_go(param.name)}")
-    if param.flag:
+    if param.is_flag:
         fields.append("Flag: true")
     elif param.type.usage():
         fields.append(f"Usage: {_go(param.type.usage())}")
@@ -1051,7 +1167,7 @@ def _param(param: CommandParam) -> tuple[str, str | None]:
         fields.append(f"Default: {_go(param.default)}")
     if param.help is not None:
         fields.append(f"Help: {_go(param.help)}")
-    return ", ".join(fields), None if param.flag else f"return {_checked(param)}"
+    return ", ".join(fields), None if param.is_flag else f"return {_checked(param)}"
 
 
 def _checked(param: CommandParam) -> str:

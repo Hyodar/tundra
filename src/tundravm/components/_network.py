@@ -63,6 +63,7 @@ class Network(Component):
     dhcp: bool = True
     static: StaticAddress | None = None
     egress: Egress | Open | None = None
+    modes: Mapping[str, Mode] = FrozenMap()
     interfaces: Sequence[str] = ("en*", "eth*")
     dns: Sequence[str] = du.TEE_RESOLVERS
 
@@ -83,6 +84,7 @@ class Network(Component):
                 hint="Pass egress=Egress(ports=[TCP(443)], hosts=[...]).",
             )
         _whole_image("Network", self.egress)
+        object.__setattr__(self, "modes", _validate_modes("Network", self.modes))
         if isinstance(self.interfaces, str):
             raise ValidationError(
                 "Network: interfaces= takes a list of names or globs.",
@@ -113,6 +115,12 @@ class Network(Component):
     def online(self) -> ServiceReady:
         """ "An interface is configured": ``systemd-networkd-wait-online``, bounded."""
         return ServiceReady("systemd-networkd-wait-online.service", Notify())
+
+    @property
+    def commands(self) -> FirewallCommands:
+        """Its :class:`~tundravm.components.access.Login` commands for ``modes=``, matching
+        :attr:`Firewall.commands`: ``network.commands.status`` and ``network.commands.switch``."""
+        return FirewallCommands(tuple(self.modes))
 
     def compose(self) -> Iterator[object]:
         network = du.Network(
@@ -271,30 +279,7 @@ class Firewall(Component):
                 hint="Pass egress=Egress(...), or set it on the Network.",
             )
         _whole_image("Firewall", self.egress)
-        if not isinstance(self.modes, Mapping):
-            raise ValidationError(
-                "Firewall: modes= maps each mode's name to a Mode.",
-                hint='modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(22)])}',
-            )
-        object.__setattr__(self, "modes", FrozenMap(dict(self.modes)))
-        for name, mode in self.modes.items():
-            if not isinstance(mode, Mode):
-                raise ValidationError(
-                    f"Firewall: modes[{name!r}] is not a Mode.",
-                    hint=f'"{name}": Mode(ingress=[TCP(22)])',
-                )
-        if self.modes and "production" not in self.modes:
-            raise ValidationError(
-                "Firewall: modes= has no production mode, the one the image boots into and "
-                "a verifier trusts.",
-                hint='Add "production": Mode() (what every mode opens stays open in it).',
-            )
-        if self.modes and self.modes["production"].lasts is not None:
-            raise ValidationError(
-                "Firewall: the production mode closes after lasts=, but the image boots into "
-                "it and returns to it.",
-                hint='Drop lasts= from "production".',
-            )
+        object.__setattr__(self, "modes", _validate_modes("Firewall", self.modes))
         self.lowered_modes()
 
     def lowered_modes(self) -> tuple[dm.FirewallMode, ...]:
@@ -523,6 +508,44 @@ def check_pinned(contributions: Iterable[tuple[str, Egress]]) -> None:
                 f"as {text!r}, which DNS would resolve at boot.",
                 hint=f"Use the Host everywhere: hosts=[Host({name!r}, [...], port=...)].",
             )
+
+
+def _validate_modes(owner: str, modes: object) -> FrozenMap[Mode]:
+    """Validate and freeze ``modes=`` for :class:`Network` and :class:`Firewall`."""
+    if not isinstance(modes, Mapping):
+        raise ValidationError(
+            f"{owner}: modes= maps each mode's name to a Mode.",
+            hint='modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(22)])}',
+        )
+    frozen = FrozenMap(dict(modes))
+    for name, mode in frozen.items():
+        if not isinstance(mode, Mode):
+            raise ValidationError(
+                f"{owner}: modes[{name!r}] is not a Mode.",
+                hint=f'"{name}": Mode(ingress=[TCP(22)])',
+            )
+    if frozen and "production" not in frozen:
+        raise ValidationError(
+            f"{owner}: modes= has no production mode, the one the image boots into and "
+            "a verifier trusts.",
+            hint='Add "production": Mode() (what every mode opens stays open in it).',
+        )
+    if frozen and frozen["production"].lasts is not None:
+        raise ValidationError(
+            f"{owner}: the production mode closes after lasts=, but the image boots into "
+            "it and returns to it.",
+            hint='Drop lasts= from "production".',
+        )
+    for name, mode in frozen.items():
+        dm.FirewallMode(
+            name,
+            ingress=tuple(dm.Port(p.port, p.protocol) for p in mode.ingress if p is not None),
+            egress_rules=()
+            if mode.egress is None
+            else egress_rules(((f"{name} mode", mode.egress),)),
+            lasts=0 if name == "production" else mode.seconds,
+        )
+    return frozen
 
 
 def _whole_image(owner: str, egress: Egress | Open | None) -> None:

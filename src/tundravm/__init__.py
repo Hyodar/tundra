@@ -68,3 +68,29 @@ __all__ = [
     "load",
     "lower",
 ]
+
+
+def _public_symbol_homes() -> dict[str, str]:
+    """Map every public symbol outside ``tundravm`` to its canonical namespace."""
+    import importlib
+
+    from ._reference import MODULES
+
+    homes: dict[str, str] = {}
+    for module_name in MODULES:
+        if module_name == "tundravm":
+            continue
+        module = importlib.import_module(module_name)
+        for symbol in getattr(module, "__all__", ()):
+            homes.setdefault(symbol, module_name)
+    return homes
+
+
+def __getattr__(name: str) -> object:
+    homes = _public_symbol_homes()
+    if name in homes:
+        raise AttributeError(
+            f"module 'tundravm' has no attribute {name!r}; "
+            f"import it with `from {homes[name]} import {name}`"
+        )
+    raise AttributeError(f"module 'tundravm' has no attribute {name!r}")

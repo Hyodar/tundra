@@ -34,7 +34,7 @@ from ._component import (
     readiness_of,
 )
 from ._metrics import UnitMetrics
-from ._secrets import CREDENTIAL_REFERENCE, Secret
+from ._secrets import CREDENTIAL_REFERENCE, CredentialArg, Secret
 from ._storage import VolumeDirectory
 from ._values import (
     TCP,
@@ -90,11 +90,11 @@ class Built(Protocol):
 type Binding = Credential | Secret
 """What ``credentials=`` takes: a delivered :class:`Secret`, or a fixed-path credential."""
 
-type Argument = str | int | Endpoint | Binding | Built
+type Argument = str | int | Endpoint | Binding | CredentialArg | Built
 """What an argv element may be: a word (``port.address`` and ``state / "file"`` are
 words), an ``int`` rendered in decimal, an :class:`Endpoint` rendered as its URL, a
-:class:`Secret` (or :class:`Credential`) rendered as the path the service reads it at,
-which binds it, or a built binary as the first element."""
+:class:`Secret` (or :class:`Credential`, or ``secret.arg("--flag=")``) rendered as the path
+the service reads it at, which binds it, or a built binary as the first element."""
 
 _WORDS = (
     ("a string", '"--flag"'),
@@ -351,7 +351,7 @@ class Service(Located):
                 )
         for argument in self.argv[1:]:
             if isinstance(argument, bool) or not isinstance(
-                argument, (str, int, Endpoint, Secret, Credential)
+                argument, (str, int, Endpoint, Secret, Credential, CredentialArg)
             ):
                 raise _fail(
                     self, f"argv= holds {argument!r}, which is not a word.", hint=_WORD_TABLE
@@ -673,8 +673,13 @@ class Service(Located):
 
     def _references(self) -> tuple[Binding, ...]:
         """The credentials argv and ``environment=`` name, in order."""
-        values = (*self.argv[1:], *self.environment.values())
-        return tuple(item for item in values if isinstance(item, (Secret, Credential)))
+        found: list[Binding] = []
+        for item in (*self.argv[1:], *self.environment.values()):
+            if isinstance(item, CredentialArg):
+                found.append(item.binding)
+            elif isinstance(item, (Secret, Credential)):
+                found.append(item)
+        return tuple(found)
 
     def _check_timer(self) -> None:
         """A timer starts a run that exits when done: what only a long-lived service has is
@@ -751,6 +756,8 @@ class Service(Located):
                 words.append(built)
             elif isinstance(item, Endpoint):
                 words.append(item.url)
+            elif isinstance(item, CredentialArg):
+                words.append(item.word)
             elif isinstance(item, (Secret, Credential)):
                 words.append("${CREDENTIALS_DIRECTORY}/" + item.name)
             else:

@@ -16,10 +16,11 @@ from tundravm.errors import ValidationError
 
 from .._keywords import Keywords
 
-__all__ = ["Selector", "UnitMetrics", "VolumeMetrics"]
+__all__ = ["HostMetrics", "Selector", "UnitMetrics", "VolumeMetrics"]
 
 _SIZE = re.compile(r"(0|[1-9][0-9]*)(Ki|Mi|Gi|Ti)B?")
 _FACTORS = {"Ki": 1024, "Mi": 1024**2, "Gi": 1024**3, "Ti": 1024**4}
+_WINDOW = re.compile(r"[1-9][0-9]*(?:ms|s|m|h|d|w|y)")
 
 
 def _label(value: str) -> str:
@@ -32,7 +33,9 @@ class Selector(str):
     ``tundravm_unit_active{unit="searcher.service"}``.
 
     A selector of bytes compares with a size in binary units: ``.over("128Gi")`` is
-    ``... > bool 137438953472``, 1 while more than that, else 0.
+    ``... > bool 137438953472``, ``.under("10Gi")`` is ``... < bool 10737418240`` (1 while
+    true, else 0). Any other selector compares with a number: ``.under(0.9)`` is
+    ``... < bool 0.9``, ``.over(0)`` is ``... > bool 0``.
     """
 
     in_bytes: bool
@@ -42,20 +45,58 @@ class Selector(str):
         self.in_bytes = in_bytes
         return self
 
-    def over(self, size: str) -> str:
-        """``SELECTOR > bool BYTES``, *size* written ``"128Gi"`` or ``"2048MiB"``."""
-        if not self.in_bytes:
+    def _compare(self, method: str, op: str, threshold: str | int | float) -> str:
+        if self.in_bytes:
+            found = _SIZE.fullmatch(threshold) if isinstance(threshold, str) else None
+            if found is None:
+                raise ValidationError(
+                    f"Selector.{method}: {threshold!r} is not a size in binary units.",
+                    hint='Write "128Gi" or "2048MiB": Ki, Mi, Gi or Ti, with or without B.',
+                )
+            return f"{self} {op} bool {int(found[1]) * _FACTORS[found[2]]}"
+        if isinstance(threshold, str):
             raise ValidationError(
-                f"{self} is not in bytes, so .over({size!r}) compares nothing it measures.",
-                hint=f'Write the comparison: f"{{selector}} > bool 0" for {self}.',
+                f"{self} is not in bytes, so .{method}({threshold!r}) compares nothing "
+                "it measures.",
+                hint=f'Write the comparison: f"{{selector}} {op} bool 0" for {self}.',
             )
-        found = _SIZE.fullmatch(size) if isinstance(size, str) else None
-        if found is None:
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
             raise ValidationError(
-                f"Selector.over: {size!r} is not a size in binary units.",
-                hint='Write "128Gi" or "2048MiB": Ki, Mi, Gi or Ti, with or without B.',
+                f"Selector.{method}: {threshold!r} is not a number.",
+                hint=f"Pass an int or float such as .{method}(0.9).",
             )
-        return f"{self} > bool {int(found[1]) * _FACTORS[found[2]]}"
+        return f"{self} {op} bool {threshold}"
+
+    def over(self, threshold: str | int | float) -> str:
+        """``SELECTOR > bool VALUE``: a binary size (``"128Gi"``) for bytes, else a number."""
+        return self._compare("over", ">", threshold)
+
+    def under(self, threshold: str | int | float) -> str:
+        """``SELECTOR < bool VALUE``: a binary size (``"10Gi"``) for bytes, else a number."""
+        return self._compare("under", "<", threshold)
+
+
+class HostMetrics:
+    """Host-level PromQL selectors and helpers from the node exporter, so recording rules do
+    not repeat raw Prometheus label filters."""
+
+    cpus: Selector = Selector('count(node_cpu_seconds_total{mode="idle"})')
+    """Number of VM CPUs: one idle series per CPU."""
+
+    @staticmethod
+    def network_up(window: str = "5m") -> str:
+        """1 when external network interfaces (excluding loopback and container veths) saw
+        RX or TX traffic over *window*, else 0."""
+        if not isinstance(window, str) or not _WINDOW.fullmatch(window):
+            raise ValidationError(
+                f"HostMetrics.network_up: {window!r} is not a PromQL duration.",
+                hint='Pass a duration such as "5m" or "15m".',
+            )
+        return (
+            f'(sum(rate(node_network_receive_bytes_total{{device!~"lo|ve-.*"}}[{window}]))'
+            f' + sum(rate(node_network_transmit_bytes_total{{device!~"lo|ve-.*"}}[{window}])))'
+            " > bool 0"
+        )
 
 
 @dataclass(frozen=True, slots=True)

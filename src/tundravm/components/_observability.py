@@ -27,7 +27,7 @@ from dataclasses import KW_ONLY, dataclass, field, replace
 from urllib.parse import urlsplit
 
 from tundravm._image._component import Component
-from tundravm._image._metrics import Selector, UnitMetrics, VolumeMetrics
+from tundravm._image._metrics import HostMetrics, Selector, UnitMetrics, VolumeMetrics
 from tundravm._image._secrets import Secret
 from tundravm._image._service import Service
 from tundravm._image._values import Egress, File, Package, TcpProbe, egress_host
@@ -44,6 +44,7 @@ from .._keywords import Keywords
 
 __all__ = [
     "EXPORT_PRESETS",
+    "HostMetrics",
     "JournalExport",
     "Observability",
     "PrometheusRemoteWrite",

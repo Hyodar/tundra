@@ -7,6 +7,7 @@ through a service's or a container's :class:`UnitMetrics` and a volume's
 from __future__ import annotations
 
 from ._observability import (
+    HostMetrics,
     JournalExport,
     Observability,
     PrometheusRemoteWrite,
@@ -19,6 +20,7 @@ from ._observability import (
 )
 
 __all__ = [
+    "HostMetrics",
     "JournalExport",
     "Observability",
     "PrometheusRemoteWrite",

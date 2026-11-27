@@ -1036,6 +1036,7 @@ Network(
     dhcp: bool = True,
     static: StaticAddress | None = None,
     egress: Egress | Open | None = None,
+    modes: Mapping[str, Mode] = {},
     interfaces: Sequence[str] = ('en*', 'eth*'),
     dns: Sequence[str] = ('1.1.1.1#cloudflare-dns.com', '1.0.0.1#cloudflare-dns.com'),
 )
@@ -1046,6 +1047,7 @@ How the image reaches the network: `Network()` is DHCP on `en*`/`eth*`.
 | Member | Does |
 |---|---|
 | `Network.check(resolved: Resolved) -> tuple[Diagnostic, ...]` | `network-no-route`: a static address without a gateway reaches its subnet only. |
+| `Network.commands` | Its `Login` commands for `modes=`, matching `commands`: `network.commands.status` and `network.commands.switch`. |
 | `Network.online` | "An interface is configured": `systemd-networkd-wait-online`, bounded. |
 | `Network.outbound() -> Egress` | DNS over TLS (TCP 853) to each of *dns*. |
 | `Network.senders() -> tuple[str, ...]` | `systemd-resolved`'s user, which asks the resolvers. |
@@ -1084,8 +1086,8 @@ The ways in for people: `SshAccess` (root, and each non-root `Login` with its `C
 
 ```python
 Command(
-    params: Sequence[CommandParam] = (),
-    runs: Sequence[str] | None = None,
+    params: Sequence[CommandParam] | list[str | CommandParam] | tuple[str | CommandParam, ...] = (),
+    runs: Sequence[str | CommandParam] | None = None,
     *,
     sudo: bool = False,
     modes: Sequence[str] = (),
@@ -1118,6 +1120,7 @@ CommandParam(
     max: int | None = None,
     default: object = None,
     help: str | None = None,
+    emit: str | None = None,
 )
 ```
 
@@ -1125,8 +1128,11 @@ A param of a `Command`, as `add_argument` takes it: `CommandParam("--lines", typ
 
 | Member | Does |
 |---|---|
+| `CommandParam.choice(name: str, choices: Sequence[str], *, default: str \| None = None, help: str \| None = None) -> CommandParam` | A parameter restricted to fixed *choices*: `CommandParam.choice("mode", ["production", "maintenance"])`. |
 | `CommandParam.dest` | Its name in `runs` and the program: without the dashes, `-` as `_`. |
-| `CommandParam.flag` | Whether it is a flag (`type=bool`). |
+| `CommandParam.flag(name: str, emit: str \| None = None, *, help: str \| None = None) -> CommandParam` | A boolean option: `CommandParam.flag("--follow", "-f")` emits `-f` (or *name* when *emit* is omitted) when placed inline in a `Command`. |
+| `CommandParam.int(name: str, *, min: int, max: int, default: int \| None = None, help: str \| None = None) -> CommandParam` | A bounded whole-number parameter: `CommandParam.int("--lines", min=1, max=10000, default=200)`. |
+| `CommandParam.is_flag` | Whether it is a flag (`type=bool`). |
 | `CommandParam.option` | Whether it is an option (`--name`) rather than positional. |
 | `CommandParam.payload() -> dict[str, object]` | What `show --json` says of it. |
 | `CommandParam.usage(bracketed: bool) -> str` | The param as the client types it: `<mode>`, `--lines N`, `[--follow]`. |
@@ -1315,6 +1321,20 @@ The container's own sshd on *port*, letting its user in by key and with nothing 
 
 The export path (`image.observability`): `Observability` with `JournalExport`, `PrometheusRemoteWrite` (its `RecordingRule` values, a `SigV4` credential) and `Proxy`; the `Selector` values a rule reads through a service's or a container's `UnitMetrics` and a volume's `VolumeMetrics`.
 
+### `HostMetrics`
+
+*class*
+
+```python
+HostMetrics()
+```
+
+Host-level PromQL selectors and helpers from the node exporter, so recording rules do not repeat raw Prometheus label filters.
+
+| Member | Does |
+|---|---|
+| `HostMetrics.network_up(window: str = '5m') -> str` | 1 when external network interfaces (excluding loopback and container veths) saw RX or TX traffic over *window*, else 0. |
+
 ### `JournalExport`
 
 *dataclass*
@@ -1423,7 +1443,8 @@ A PromQL selector, as the text a rule's expression holds: `tundravm_unit_active{
 
 | Member | Does |
 |---|---|
-| `Selector.over(size: str) -> str` | `SELECTOR > bool BYTES`, *size* written `"128Gi"` or `"2048MiB"`. |
+| `Selector.over(threshold: str \| int \| float) -> str` | `SELECTOR > bool VALUE`: a binary size (`"128Gi"`) for bytes, else a number. |
+| `Selector.under(threshold: str \| int \| float) -> str` | `SELECTOR < bool VALUE`: a binary size (`"10Gi"`) for bytes, else a number. |
 
 ### `SigV4`
 
@@ -1539,7 +1560,7 @@ A persistent, encrypted volume: `Volume("data", unlock=...)`.
 | Member | Does |
 |---|---|
 | `Volume.device` | The `/dev/disk/by-id/` glob that finds the attachment on every target. |
-| `Volume.directory(name: str, *, mode: int = 0o750, group: str \| None = None) -> VolumeDirectory` | The directory *name* on this volume, for a service's (or component's) state. |
+| `Volume.directory(name: str, *, mode: int = 0o750, group: str \| object \| None = None) -> VolumeDirectory` | The directory *name* on this volume, for a service's (or component's) state. |
 | `Volume.manifest() -> dict[str, object]` | The volume as the runtime manifest records it. |
 | `Volume.metrics` | Its filesystem's series as PromQL selectors, for a `RecordingRule`: `data.metrics.available.over("128Gi")`. |
 | `Volume.pipe` | The FIFO an operator (or a broker client) writes the passphrase into. |
@@ -1594,6 +1615,7 @@ A secret the image makes at boot instead of having it delivered: `Generated("jwt
 
 | Member | Does |
 |---|---|
+| `Generated.arg(prefix: str) -> CredentialArg` | `<prefix>${CREDENTIALS_DIRECTORY}/<name>` as an argv word that binds this secret. |
 | `Generated.path` | Where a bound service reads it: `${CREDENTIALS_DIRECTORY}/<name>`, an argv word. |
 | `Generated.ready` | "This boot's value exists": what a bound service requires. |
 | `Generated.unit` | The oneshot that writes it. |
@@ -1610,6 +1632,7 @@ This boot's instance key, for a service that signs with it: `InstanceKey()`.
 
 | Member | Does |
 |---|---|
+| `InstanceKey.arg(prefix: str) -> CredentialArg` | `<prefix>${CREDENTIALS_DIRECTORY}/instance-key` as an argv word that binds it. |
 | `InstanceKey.path` | Where a bound service reads it: `${CREDENTIALS_DIRECTORY}/instance-key`. |
 | `InstanceKey.ready` | "This boot's key exists": what a bound service requires. |
 
@@ -1625,6 +1648,7 @@ A secret the image needs at run time and never contains: `Secret("jwt")`.
 
 | Member | Does |
 |---|---|
+| `Secret.arg(prefix: str) -> CredentialArg` | `<prefix>${CREDENTIALS_DIRECTORY}/<name>` as an argv word that binds this secret. |
 | `Secret.credential` | The `LoadCredential=` binding a service gets. |
 | `Secret.location` | Where the delivered value lands: `/run/tundravm/credentials/<name>`. |
 | `Secret.path` | Where a bound service reads it: `${CREDENTIALS_DIRECTORY}/<name>`, an argv word. |
@@ -2517,10 +2541,10 @@ AddressFamilies = Literal['inet', 'inet+netlink', 'unix', 'none', 'any']
 *alias*
 
 ```python
-Argument = str | int | Endpoint | Binding | Built
+Argument = str | int | Endpoint | Binding | CredentialArg | Built
 ```
 
-What an argv element may be: a word (`port.address` and `state / "file"` are words), an `int` rendered in decimal, an `Endpoint` rendered as its URL, a `Secret` (or `Credential`) rendered as the path the service reads it at, which binds it, or a built binary as the first element.
+What an argv element may be: a word (`port.address` and `state / "file"` are words), an `int` rendered in decimal, an `Endpoint` rendered as its URL, a `Secret` (or `Credential`, or `secret.arg("--flag=")`) rendered as the path the service reads it at, which binds it, or a built binary as the first element.
 
 ### `Binding`
 
