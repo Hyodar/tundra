@@ -1,9 +1,7 @@
 package verifier
 
 import (
-	"bytes"
 	"context"
-	"fmt"
 
 	"github.com/Hyodar/tundra/tools/pkg/attestation"
 )
@@ -42,36 +40,5 @@ func (v *AzureTDXVerifier) Platform() string { return platformAzureTDX }
 //  2. Validates report data matches SHA-256(userData || nonce)
 //  3. Optionally checks measurements
 func (v *AzureTDXVerifier) Verify(_ context.Context, doc *attestation.AttestationDocument, nonce []byte) (*attestation.VerificationResult, error) {
-	if doc == nil {
-		return failResult(fmt.Errorf("azure-tdx: attestation document is nil")), nil
-	}
-	if doc.Platform != platformAzureTDX {
-		return failResult(fmt.Errorf("azure-tdx: unexpected platform %q", doc.Platform)), nil
-	}
-
-	q4, err := verifiedQuote(platformAzureTDX, doc.RawQuote, v.opts.CheckRevocations, v.opts.GetCollateral)
-	if err != nil {
-		return failResult(err), nil
-	}
-	body := q4.GetTdQuoteBody()
-
-	// Check report data binding.
-	expectedReportData := buildExpectedReportData(doc.UserData, nonce)
-	if !bytes.Equal(body.GetReportData()[:32], expectedReportData[:32]) {
-		return failResult(fmt.Errorf("azure-tdx: report data mismatch")), nil
-	}
-
-	measurements := extractMeasurements(q4)
-
-	if v.opts.ExpectedMeasurements != nil {
-		if err := compareMeasurements(measurements, v.opts.ExpectedMeasurements); err != nil {
-			return failResult(err), nil
-		}
-	}
-
-	return &attestation.VerificationResult{
-		Valid:        true,
-		UserData:     doc.UserData,
-		Measurements: measurements,
-	}, nil
+	return verifyTDXDocument(platformAzureTDX, doc, nonce, v.opts.ExpectedMeasurements, v.opts.CheckRevocations, v.opts.GetCollateral), nil
 }

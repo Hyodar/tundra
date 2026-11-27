@@ -3,7 +3,6 @@ package simulator
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 
 	"github.com/Hyodar/tundra/tools/pkg/modes"
 
@@ -37,15 +36,7 @@ func (i *SimulatorIssuer) Start(_ context.Context) error {
 }
 
 func (i *SimulatorIssuer) Issue(ctx context.Context, req *api.IssueRequest) *api.IssueResponse {
-	doc, err := i.backend.Issue(ctx, req.UserData, req.Nonce)
-	if err != nil {
-		return &api.IssueResponse{Error: err}
-	}
-	docBytes, err := json.Marshal(doc)
-	if err != nil {
-		return &api.IssueResponse{Error: err}
-	}
-	return &api.IssueResponse{Document: docBytes}
+	return issuer.IssueWith(ctx, i.backend, req)
 }
 
 func (i *SimulatorIssuer) Metadata(ctx context.Context, req *api.MetadataRequest) *api.MetadataResponse {

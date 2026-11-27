@@ -7,9 +7,6 @@ import (
 	"net/http"
 
 	"github.com/Hyodar/tundra/tools/pkg/attestation"
-	tdxabi "github.com/google/go-tdx-guest/abi"
-	tdxclient "github.com/google/go-tdx-guest/client"
-	pb "github.com/google/go-tdx-guest/proto/tdx"
 )
 
 const (
@@ -66,13 +63,11 @@ func NewGCPTDXIssuer(opts ...GCPTDXIssuerOption) (*GCPTDXIssuer, error) {
 	for _, o := range opts {
 		o(issuer)
 	}
-	if issuer.provider == nil {
-		p, err := tdxclient.GetQuoteProvider()
-		if err != nil {
-			return nil, fmt.Errorf("gcp-tdx: failed to get quote provider: %w", err)
-		}
-		issuer.provider = p
+	p, err := resolveQuoteProvider(platformGCPTDX, issuer.provider)
+	if err != nil {
+		return nil, err
 	}
+	issuer.provider = p
 	return issuer, nil
 }
 
@@ -82,11 +77,9 @@ func (g *GCPTDXIssuer) Platform() string { return platformGCPTDX }
 // Issue produces an AttestationDocument that contains both a TDX quote and
 // the GCP instance identity token in the Extra field.
 func (g *GCPTDXIssuer) Issue(ctx context.Context, userData, nonce []byte) (*attestation.AttestationDocument, error) {
-	reportData := buildReportData(userData, nonce)
-
-	rawQuote, err := tdxclient.GetRawQuote(g.provider, reportData)
+	rawQuote, err := issueTDXQuote(platformGCPTDX, g.provider, userData, nonce)
 	if err != nil {
-		return nil, fmt.Errorf("gcp-tdx: failed to get raw quote: %w", err)
+		return nil, err
 	}
 
 	token, err := g.fetchInstanceIdentityToken(ctx)
@@ -112,23 +105,7 @@ func (g *GCPTDXIssuer) Issue(ctx context.Context, userData, nonce []byte) (*atte
 
 // Measurements extracts TDX measurements from a quote with zeroed report data.
 func (g *GCPTDXIssuer) Measurements(_ context.Context) (*attestation.TDXMeasurements, error) {
-	var reportData [64]byte
-	rawQuote, err := tdxclient.GetRawQuote(g.provider, reportData)
-	if err != nil {
-		return nil, fmt.Errorf("gcp-tdx: failed to get quote for measurements: %w", err)
-	}
-
-	quoteAny, err := tdxabi.QuoteToProto(rawQuote)
-	if err != nil {
-		return nil, fmt.Errorf("gcp-tdx: failed to parse quote: %w", err)
-	}
-
-	q4, ok := quoteAny.(*pb.QuoteV4)
-	if !ok {
-		return nil, fmt.Errorf("gcp-tdx: unexpected quote type %T", quoteAny)
-	}
-
-	return extractMeasurements(q4), nil
+	return tdxMeasurements(platformGCPTDX, g.provider)
 }
 
 // fetchInstanceIdentityToken retrieves an identity token from the GCP metadata server.

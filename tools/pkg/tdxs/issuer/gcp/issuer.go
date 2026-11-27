@@ -2,7 +2,6 @@ package gcp
 
 import (
 	"context"
-	"encoding/json"
 
 	tundraissuer "github.com/Hyodar/tundra/tools/pkg/attestation/issuer"
 
@@ -34,15 +33,7 @@ func (i *GCPIssuer) Start(_ context.Context) error {
 }
 
 func (i *GCPIssuer) Issue(ctx context.Context, req *api.IssueRequest) *api.IssueResponse {
-	doc, err := i.backend.Issue(ctx, req.UserData, req.Nonce)
-	if err != nil {
-		return &api.IssueResponse{Error: err}
-	}
-	docBytes, err := json.Marshal(doc)
-	if err != nil {
-		return &api.IssueResponse{Error: err}
-	}
-	return &api.IssueResponse{Document: docBytes}
+	return issuer.IssueWith(ctx, i.backend, req)
 }
 
 func (i *GCPIssuer) Metadata(ctx context.Context, req *api.MetadataRequest) *api.MetadataResponse {

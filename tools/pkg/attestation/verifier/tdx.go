@@ -50,32 +50,40 @@ func (v *TDXVerifier) Platform() string { return platformTDX }
 //  3. Checks that ReportData matches SHA-256(userData || nonce)
 //  4. Optionally checks measurements against expected values
 func (v *TDXVerifier) Verify(_ context.Context, doc *attestation.AttestationDocument, nonce []byte) (*attestation.VerificationResult, error) {
+	return verifyTDXDocument(platformTDX, doc, nonce, v.opts.ExpectedMeasurements, v.opts.CheckRevocations, v.opts.GetCollateral), nil
+}
+
+// verifyTDXDocument runs the shared TDX quote verification path for bare TDX, Azure TDX,
+// and GCP TDX documents, scoping every error message to platform.
+func verifyTDXDocument(
+	platform string,
+	doc *attestation.AttestationDocument,
+	nonce []byte,
+	expected *attestation.TDXMeasurements,
+	checkRevocations, getCollateral bool,
+) *attestation.VerificationResult {
 	if doc == nil {
-		return failResult(fmt.Errorf("tdx: attestation document is nil")), nil
+		return failResult(fmt.Errorf("%s: attestation document is nil", platform))
 	}
-	if doc.Platform != platformTDX {
-		return failResult(fmt.Errorf("tdx: unexpected platform %q", doc.Platform)), nil
+	if doc.Platform != platform {
+		return failResult(fmt.Errorf("%s: unexpected platform %q", platform, doc.Platform))
 	}
 
-	q4, err := verifiedQuote(platformTDX, doc.RawQuote, v.opts.CheckRevocations, v.opts.GetCollateral)
+	q4, err := verifiedQuote(platform, doc.RawQuote, checkRevocations, getCollateral)
 	if err != nil {
-		return failResult(err), nil
+		return failResult(err)
 	}
 	body := q4.GetTdQuoteBody()
 
-	// Step 3: Check report data binding.
 	expectedReportData := buildExpectedReportData(doc.UserData, nonce)
 	if !bytes.Equal(body.GetReportData()[:32], expectedReportData[:32]) {
-		return failResult(fmt.Errorf("tdx: report data mismatch")), nil
+		return failResult(fmt.Errorf("%s: report data mismatch", platform))
 	}
 
-	// Step 4: Extract measurements.
 	measurements := extractMeasurements(q4)
-
-	// Step 5: Optionally verify measurements.
-	if v.opts.ExpectedMeasurements != nil {
-		if err := compareMeasurements(measurements, v.opts.ExpectedMeasurements); err != nil {
-			return failResult(err), nil
+	if expected != nil {
+		if err := compareMeasurements(measurements, expected); err != nil {
+			return failResult(err)
 		}
 	}
 
@@ -83,7 +91,7 @@ func (v *TDXVerifier) Verify(_ context.Context, doc *attestation.AttestationDocu
 		Valid:        true,
 		UserData:     doc.UserData,
 		Measurements: measurements,
-	}, nil
+	}
 }
 
 // tdDebug is bit 0 of a TD's ATTRIBUTES, TUD.DEBUG in the Intel TDX Module ABI: the host

@@ -7,9 +7,6 @@ import (
 	"net/http"
 
 	"github.com/Hyodar/tundra/tools/pkg/attestation"
-	tdxabi "github.com/google/go-tdx-guest/abi"
-	tdxclient "github.com/google/go-tdx-guest/client"
-	pb "github.com/google/go-tdx-guest/proto/tdx"
 )
 
 const (
@@ -72,13 +69,11 @@ func NewAzureTDXIssuer(opts ...AzureTDXIssuerOption) (*AzureTDXIssuer, error) {
 	for _, o := range opts {
 		o(issuer)
 	}
-	if issuer.provider == nil {
-		p, err := tdxclient.GetQuoteProvider()
-		if err != nil {
-			return nil, fmt.Errorf("azure-tdx: failed to get quote provider: %w", err)
-		}
-		issuer.provider = p
+	p, err := resolveQuoteProvider(platformAzureTDX, issuer.provider)
+	if err != nil {
+		return nil, err
 	}
+	issuer.provider = p
 	return issuer, nil
 }
 
@@ -88,11 +83,9 @@ func (a *AzureTDXIssuer) Platform() string { return platformAzureTDX }
 // Issue produces an AttestationDocument that contains both a TDX quote and
 // the Azure IMDS attestation token in the Extra field.
 func (a *AzureTDXIssuer) Issue(ctx context.Context, userData, nonce []byte) (*attestation.AttestationDocument, error) {
-	reportData := buildReportData(userData, nonce)
-
-	rawQuote, err := tdxclient.GetRawQuote(a.provider, reportData)
+	rawQuote, err := issueTDXQuote(platformAzureTDX, a.provider, userData, nonce)
 	if err != nil {
-		return nil, fmt.Errorf("azure-tdx: failed to get raw quote: %w", err)
+		return nil, err
 	}
 
 	imdsData, err := a.fetchIMDSAttestation(ctx)
@@ -118,23 +111,7 @@ func (a *AzureTDXIssuer) Issue(ctx context.Context, userData, nonce []byte) (*at
 
 // Measurements extracts TDX measurements from a quote with zeroed report data.
 func (a *AzureTDXIssuer) Measurements(_ context.Context) (*attestation.TDXMeasurements, error) {
-	var reportData [64]byte
-	rawQuote, err := tdxclient.GetRawQuote(a.provider, reportData)
-	if err != nil {
-		return nil, fmt.Errorf("azure-tdx: failed to get quote for measurements: %w", err)
-	}
-
-	quoteAny, err := tdxabi.QuoteToProto(rawQuote)
-	if err != nil {
-		return nil, fmt.Errorf("azure-tdx: failed to parse quote: %w", err)
-	}
-
-	q4, ok := quoteAny.(*pb.QuoteV4)
-	if !ok {
-		return nil, fmt.Errorf("azure-tdx: unexpected quote type %T", quoteAny)
-	}
-
-	return extractMeasurements(q4), nil
+	return tdxMeasurements(platformAzureTDX, a.provider)
 }
 
 // fetchIMDSAttestation retrieves the attestation document from Azure's IMDS.

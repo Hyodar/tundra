@@ -43,13 +43,11 @@ func NewTDXIssuer(opts ...TDXIssuerOption) (*TDXIssuer, error) {
 	for _, o := range opts {
 		o(issuer)
 	}
-	if issuer.provider == nil {
-		p, err := tdxclient.GetQuoteProvider()
-		if err != nil {
-			return nil, fmt.Errorf("tdx: failed to get quote provider: %w", err)
-		}
-		issuer.provider = p
+	p, err := resolveQuoteProvider(platformTDX, issuer.provider)
+	if err != nil {
+		return nil, err
 	}
+	issuer.provider = p
 	return issuer, nil
 }
 
@@ -59,13 +57,10 @@ func (t *TDXIssuer) Platform() string { return platformTDX }
 // Issue produces an AttestationDocument by requesting a TDX quote whose
 // report data is SHA-256(userData || nonce) zero-padded to 64 bytes.
 func (t *TDXIssuer) Issue(_ context.Context, userData, nonce []byte) (*attestation.AttestationDocument, error) {
-	reportData := buildReportData(userData, nonce)
-
-	rawQuote, err := tdxclient.GetRawQuote(t.provider, reportData)
+	rawQuote, err := issueTDXQuote(platformTDX, t.provider, userData, nonce)
 	if err != nil {
-		return nil, fmt.Errorf("tdx: failed to get raw quote: %w", err)
+		return nil, err
 	}
-
 	return &attestation.AttestationDocument{
 		RawQuote: rawQuote,
 		UserData: userData,
@@ -77,22 +72,42 @@ func (t *TDXIssuer) Issue(_ context.Context, userData, nonce []byte) (*attestati
 // Measurements requests a TDX quote with zeroed report data and extracts the
 // measurement registers from the TD quote body.
 func (t *TDXIssuer) Measurements(_ context.Context) (*attestation.TDXMeasurements, error) {
-	var reportData [64]byte
-	rawQuote, err := tdxclient.GetRawQuote(t.provider, reportData)
-	if err != nil {
-		return nil, fmt.Errorf("tdx: failed to get quote for measurements: %w", err)
-	}
+	return tdxMeasurements(platformTDX, t.provider)
+}
 
+func resolveQuoteProvider(platform string, p QuoteProvider) (QuoteProvider, error) {
+	if p != nil {
+		return p, nil
+	}
+	found, err := tdxclient.GetQuoteProvider()
+	if err != nil {
+		return nil, fmt.Errorf("%s: failed to get quote provider: %w", platform, err)
+	}
+	return found, nil
+}
+
+func issueTDXQuote(platform string, provider QuoteProvider, userData, nonce []byte) ([]byte, error) {
+	rawQuote, err := tdxclient.GetRawQuote(provider, buildReportData(userData, nonce))
+	if err != nil {
+		return nil, fmt.Errorf("%s: failed to get raw quote: %w", platform, err)
+	}
+	return rawQuote, nil
+}
+
+func tdxMeasurements(platform string, provider QuoteProvider) (*attestation.TDXMeasurements, error) {
+	var reportData [64]byte
+	rawQuote, err := tdxclient.GetRawQuote(provider, reportData)
+	if err != nil {
+		return nil, fmt.Errorf("%s: failed to get quote for measurements: %w", platform, err)
+	}
 	quoteAny, err := tdxabi.QuoteToProto(rawQuote)
 	if err != nil {
-		return nil, fmt.Errorf("tdx: failed to parse quote: %w", err)
+		return nil, fmt.Errorf("%s: failed to parse quote: %w", platform, err)
 	}
-
 	q4, ok := quoteAny.(*pb.QuoteV4)
 	if !ok {
-		return nil, fmt.Errorf("tdx: unexpected quote type %T", quoteAny)
+		return nil, fmt.Errorf("%s: unexpected quote type %T", platform, quoteAny)
 	}
-
 	return extractMeasurements(q4), nil
 }
 

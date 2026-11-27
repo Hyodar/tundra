@@ -1,9 +1,7 @@
 package verifier
 
 import (
-	"bytes"
 	"context"
-	"fmt"
 
 	"github.com/Hyodar/tundra/tools/pkg/attestation"
 )
@@ -42,36 +40,5 @@ func (v *GCPTDXVerifier) Platform() string { return platformGCPTDX }
 //  2. Validates report data matches SHA-256(userData || nonce)
 //  3. Optionally checks measurements
 func (v *GCPTDXVerifier) Verify(_ context.Context, doc *attestation.AttestationDocument, nonce []byte) (*attestation.VerificationResult, error) {
-	if doc == nil {
-		return failResult(fmt.Errorf("gcp-tdx: attestation document is nil")), nil
-	}
-	if doc.Platform != platformGCPTDX {
-		return failResult(fmt.Errorf("gcp-tdx: unexpected platform %q", doc.Platform)), nil
-	}
-
-	q4, err := verifiedQuote(platformGCPTDX, doc.RawQuote, v.opts.CheckRevocations, v.opts.GetCollateral)
-	if err != nil {
-		return failResult(err), nil
-	}
-	body := q4.GetTdQuoteBody()
-
-	// Check report data binding.
-	expectedReportData := buildExpectedReportData(doc.UserData, nonce)
-	if !bytes.Equal(body.GetReportData()[:32], expectedReportData[:32]) {
-		return failResult(fmt.Errorf("gcp-tdx: report data mismatch")), nil
-	}
-
-	measurements := extractMeasurements(q4)
-
-	if v.opts.ExpectedMeasurements != nil {
-		if err := compareMeasurements(measurements, v.opts.ExpectedMeasurements); err != nil {
-			return failResult(err), nil
-		}
-	}
-
-	return &attestation.VerificationResult{
-		Valid:        true,
-		UserData:     doc.UserData,
-		Measurements: measurements,
-	}, nil
+	return verifyTDXDocument(platformGCPTDX, doc, nonce, v.opts.ExpectedMeasurements, v.opts.CheckRevocations, v.opts.GetCollateral), nil
 }

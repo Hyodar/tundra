@@ -2,8 +2,6 @@ package tdx
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 
 	"github.com/Hyodar/tundra/tools/pkg/attestation"
 	tundraverifier "github.com/Hyodar/tundra/tools/pkg/attestation/verifier"
@@ -44,21 +42,5 @@ func (v *TDXValidator) Start(_ context.Context) error {
 }
 
 func (v *TDXValidator) Validate(ctx context.Context, req *api.ValidateRequest) *api.ValidateResponse {
-	if v.backend == nil {
-		return &api.ValidateResponse{Error: fmt.Errorf("backend not initialized")}
-	}
-
-	var doc attestation.AttestationDocument
-	if err := json.Unmarshal(req.Document, &doc); err != nil {
-		return &api.ValidateResponse{Error: fmt.Errorf("unmarshal attestation document: %w", err)}
-	}
-
-	result, err := v.backend.Verify(ctx, &doc, req.Nonce)
-	if err != nil {
-		return &api.ValidateResponse{Error: err}
-	}
-	if !result.Valid {
-		return &api.ValidateResponse{Error: result.Error}
-	}
-	return &api.ValidateResponse{UserData: doc.UserData, Valid: true}
+	return validator.ValidateWith(ctx, v.backend, req)
 }
