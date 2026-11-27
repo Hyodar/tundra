@@ -185,17 +185,19 @@ def fetch_go(name: str, *, fetcher: Fetcher | None = None) -> Path:
 
 
 def _toolchains() -> Path:
-    """:func:`toolchains_dir`, created, once it is this user's and no one else can write it.
+    """:func:`toolchains_dir`, created, once it is a real directory of this user's that no one
+    else can write.
 
-    Another user's directory there (a shared ``XDG_CACHE_HOME``) could hold a release with
-    its marker that this user would run.
+    A symlink or another user's directory there (a shared ``XDG_CACHE_HOME``) could hold a
+    release with its marker that this user would run.
     """
     directory = toolchains_dir()
     directory.mkdir(parents=True, exist_ok=True)
-    if not _owned(directory.stat()):
+    st = directory.lstat()
+    if not stat.S_ISDIR(st.st_mode) or not _owned(st):
         raise SourceError(
-            f"{directory} belongs to another user or others can write it, so a Go toolchain "
-            "in it cannot be trusted.",
+            f"{directory} is not a directory of this user's or others can write it, so a Go "
+            "toolchain in it cannot be trusted.",
             source=GO_TOOLCHAIN_MODULE,
             reason=f"{directory} is not this user's alone",
             hint=f"Remove {directory} (or set XDG_CACHE_HOME to a directory of your own).",
@@ -204,7 +206,9 @@ def _toolchains() -> Path:
 
 
 def _owned(st: os.stat_result) -> bool:
-    return st.st_uid == os.geteuid() and not st.st_mode & stat.S_IWOTH
+    if st.st_uid != os.geteuid() or st.st_mode & stat.S_IWOTH:
+        return False
+    return not (st.st_mode & stat.S_IWGRP and st.st_gid != os.getegid())
 
 
 def _verified(root: Path, module: str) -> bool:
@@ -348,12 +352,16 @@ def zip_hash(archive: zipfile.ZipFile) -> str:
 
 def _dirhash(archive: zipfile.ZipFile, members: Members) -> str:
     """``dirhash.Hash1`` of *members*: the sha256 of ``<sha256 hex>  <name>\\n`` per file,
-    in name order, each file read in chunks."""
+    in name order, each file read in chunks within :data:`_UNZIPPED_LIMIT` actual bytes."""
     summary = hashlib.sha256()
+    total = 0
     for raw, info in members:
         digest = hashlib.sha256()
         with archive.open(info) as member:
-            while chunk := member.read(_CHUNK):
+            while chunk := member.read(min(_CHUNK, _UNZIPPED_LIMIT - total + 1)):
+                total += len(chunk)
+                if total > _UNZIPPED_LIMIT:
+                    raise _Refused(f"the zip unpacks to more than {_UNZIPPED_LIMIT >> 20} MiB")
                 digest.update(chunk)
         summary.update(digest.hexdigest().encode() + b"  " + raw + b"\n")
     return "h1:" + base64.b64encode(summary.digest()).decode()
@@ -375,6 +383,7 @@ def _unpack(
     try:
         staged = scratch / "root"
         staged.mkdir()
+        total = 0
         for raw, info in members:
             parts = raw.removeprefix(prefix).split(b"/")
             if not raw.startswith(prefix) or any(p in (b"", b".", b"..") for p in parts):
@@ -385,7 +394,11 @@ def _unpack(
             mode = 0o755 if command else 0o644
             fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
             with os.fdopen(fd, "wb") as out, archive.open(info) as member:
-                shutil.copyfileobj(member, out, _CHUNK)
+                while chunk := member.read(min(_CHUNK, _UNZIPPED_LIMIT - total + 1)):
+                    total += len(chunk)
+                    if total > _UNZIPPED_LIMIT:
+                        raise _Refused(f"the zip unpacks to more than {_UNZIPPED_LIMIT >> 20} MiB")
+                    out.write(chunk)
                 os.fchmod(out.fileno(), mode)
         if not (staged / "bin" / "go").is_file():
             raise _Refused("the zip holds no bin/go")

@@ -611,6 +611,31 @@ def test_a_toolchains_directory_others_can_write_is_refused(
     assert f"Remove {directory}" in str(failed.value.hint)
 
 
+def test_a_symlinked_toolchains_directory_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    directory = go.toolchains_dir()
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    directory.symlink_to(target)
+    with pytest.raises(SourceError, match="not a directory of this user"):
+        go.fetch_go(NAME, fetcher=_fetcher({}))
+
+
+def test_dirhash_enforces_actual_decompressed_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(go, "_UNZIPPED_LIMIT", 64)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(f"{MODULE}/bin/go", b"A" * 256)
+    buf.seek(0)
+    with zipfile.ZipFile(buf, "r") as zf:
+        members = [(f"{MODULE}/bin/go".encode(), zf.infolist()[0])]
+        with pytest.raises(go._Refused, match="unpacks to more than"):
+            go._dirhash(zf, members)
+
+
 class _Socket:
     """What ``http.client.HTTPResponse`` reads a raw answer from."""
 
