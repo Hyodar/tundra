@@ -70,6 +70,8 @@ DEFAULT_IDENTITY = Path("~/.ssh/id_ed25519")
 SIGNATURE_NAMESPACE = "tundravm-endpoint"
 """The SSH signature namespace of a write to an endpoint that pins its operator."""
 TIMEOUT_S = 60.0
+MAX_REPLY = 4 << 20
+"""Maximum bytes read from one attested-endpoint HTTP response (4 MiB)."""
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _HOST_KEY = re.compile(r"(?:ssh-ed25519|ecdsa-sha2-[a-z0-9]+|ssh-rsa) [A-Za-z0-9+/]+={0,2}")
 
@@ -132,28 +134,40 @@ Presented = Callable[[str, int], bytes]
 """Returns the DER certificate the TLS listener at ``host:port`` presents (tests replace it)."""
 
 
-def _tlv(data: bytes, offset: int) -> tuple[int, int, int]:
-    """``(tag, content start, end)`` of the DER element at *offset*."""
+def _tlv(data: bytes, offset: int, *, expected_tag: int | None = None) -> tuple[int, int, int]:
+    """``(tag, content start, end)`` of the DER element at *offset*, bounds-checked."""
+    if offset < 0 or offset + 2 > len(data):
+        raise ValueError("truncated DER header")
     tag, length = data[offset], data[offset + 1]
+    if expected_tag is not None and tag != expected_tag:
+        raise ValueError(f"unexpected DER tag {tag:#x}, want {expected_tag:#x}")
     start = offset + 2
     if length & 0x80:
         count = length & 0x7F
+        if count == 0 or start + count > len(data):
+            raise ValueError("invalid DER length")
         length = int.from_bytes(data[start : start + count], "big")
         start += count
-    return tag, start, start + length
+    end = start + length
+    if end > len(data):
+        raise ValueError("DER element extends past input")
+    return tag, start, end
 
 
 def certificate_key(der: bytes) -> bytes:
     """The DER SubjectPublicKeyInfo of an X.509 certificate *der*."""
     try:
-        _, body, _ = _tlv(der, 0)
-        _, position, _ = _tlv(der, body)
+        _, body, _ = _tlv(der, 0, expected_tag=0x30)
+        _, position, tbs_end = _tlv(der, body, expected_tag=0x30)
         if _tlv(der, position)[0] == 0xA0:  # explicit version
             position = _tlv(der, position)[2]
         for _ in range(5):  # serial, signature, issuer, validity, subject
             position = _tlv(der, position)[2]
-        return der[position : _tlv(der, position)[2]]
-    except IndexError as exc:
+        _, _, spki_end = _tlv(der, position, expected_tag=0x30)
+        if spki_end > tbs_end:
+            raise ValueError("SubjectPublicKeyInfo extends past TBSCertificate")
+        return der[position:spki_end]
+    except (IndexError, ValueError) as exc:
         raise AttestationError(
             "The endpoint's TLS certificate is not DER.", hint="Is :8745 the attested endpoint?"
         ) from exc
@@ -170,6 +184,15 @@ class TlsChannel:
         context.minimum_version = ssl.TLSVersion.TLSv1_3
         self.where = f"{host}:{port}"
         self.connection = http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
+
+    def close(self) -> None:
+        self.connection.close()
+
+    def __enter__(self) -> TlsChannel:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     def _socket(self) -> ssl.SSLSocket:
         try:
@@ -197,7 +220,15 @@ class TlsChannel:
             headers = {"Content-Type": "application/json"} if body is not None else {}
             self.connection.request(method, path, body=body, headers=headers)
             reply = self.connection.getresponse()
-            return reply.status, reply.read()
+            data = reply.read(MAX_REPLY + 1)
+            if len(data) > MAX_REPLY:
+                self.close()
+                raise AttestationError(
+                    f"The attested endpoint at {self.where} answered more than "
+                    f"{MAX_REPLY >> 20} MiB.",
+                    hint="Is :8745 the attested endpoint?",
+                )
+            return reply.status, data
         except (OSError, http.client.HTTPException) as exc:
             raise AttestationError(
                 f"The attested endpoint at {self.where} dropped the session: {exc}.",
