@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,9 +73,12 @@ type Options struct {
 	// are matched against. Empty matches none, so a TDX quote is partial at best.
 	Policy string
 	// Development says the instance runs a development build under QEMU: simulated
-	// evidence passes, and a TD with the DEBUG attribute is reported rather than refused.
-	// A production relying party leaves it false.
+	// evidence passes, collateral/revocation checks are skipped, and a TD with the DEBUG
+	// attribute is reported rather than refused. A production relying party leaves it false.
 	Development bool
+	// Port is the attested TLS port the URL reaches in the guest, whose key the
+	// certificate must carry; zero is the URL's port (a host forward names the guest's).
+	Port int
 	// Timeout bounds each connection; zero is 30 seconds.
 	Timeout time.Duration
 	// Now is the time the quote's certificate chain is checked at; zero is the wall clock.
@@ -110,6 +114,10 @@ type Result struct {
 	Passed bool
 	// Evidence is the endpoint's answer, as received.
 	Evidence endpoint.Evidence
+	// TLSConfig pins the key the quote binds for the port: the caller's own connection
+	// with it is refused unless the server presents that key, so the check holds for the
+	// session the answer comes on, not only for the one AttestedTLS made.
+	TLSConfig *tls.Config
 }
 
 // AttestedTLS checks the attested TLS port at rawURL (https://HOST:PORT). An error is a
@@ -174,6 +182,15 @@ func AttestedTLS(ctx context.Context, rawURL string, opts Options) (*Result, err
 			"terminates TLS, or the port is not an AttestedTLS ingress of this image",
 			address, fingerprint(digest[:]), keyName(spki), boundKeys(listeners, keys))
 	}
+	want := opts.Port
+	if want == 0 {
+		want, _ = strconv.Atoi(port)
+	}
+	if boundPort != want {
+		return nil, fmt.Errorf("refused: the certificate %s presents carries the key the quote "+
+			"binds for :%d, not :%d: another ingress answers there; a forward from this host "+
+			"names the guest's port with Options.Port (--port)", address, boundPort, want)
+	}
 
 	judged, err := judge(evidence, attestation.EndpointCaller, userData, nonce, opts)
 	if err != nil {
@@ -189,6 +206,7 @@ func AttestedTLS(ctx context.Context, rawURL string, opts Options) (*Result, err
 		Debug:       judged.debug,
 		Signature:   judged.signature,
 		Evidence:    evidence,
+		TLSConfig:   pinned(spki),
 	}
 	expected := sha256.Sum256(append(append([]byte{}, judged.userData...), nonce...))
 	nonceMatches := bytes.Equal(judged.reportData[:32], expected[:]) &&
@@ -393,6 +411,8 @@ func judge(evidence endpoint.Evidence, caller string, userData, nonce []byte, op
 	}
 	attributes := body.GetTdAttributes()
 	options := tdxverify.DefaultOptions()
+	options.GetCollateral = !opts.Development
+	options.CheckRevocations = !opts.Development
 	if !opts.Now.IsZero() {
 		options.Now = opts.Now
 	}
@@ -482,6 +502,24 @@ func verdict(found judged, nonceMatches bool, matched map[string]string, mode st
 		return Trusted, reasons
 	}
 	return MeasurementsMatch, reasons
+}
+
+// pinned accepts a server only when its leaf carries the key spki (DER SubjectPublicKeyInfo).
+func pinned(spki []byte) *tls.Config {
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true, //nolint:gosec // the quote, checked by AttestedTLS, vouches for the key
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 {
+				return errors.New("the attested TLS port presented no certificate")
+			}
+			key, err := x509.MarshalPKIXPublicKey(state.PeerCertificates[0].PublicKey)
+			if err != nil || !bytes.Equal(key, spki) {
+				return fmt.Errorf("refused: the attested TLS port presents %s, not the key the quote binds", keyName(key))
+			}
+			return nil
+		},
+	}
 }
 
 func fingerprint(digest []byte) string { return "sha256:" + hex.EncodeToString(digest) }

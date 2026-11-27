@@ -59,6 +59,7 @@ func main() {
 	root.Flags().StringVar(&opts.Policy, "policy", "", "a tundravm.policy/2 file: the registers the quote may hold")
 	root.Flags().StringVar(&opts.Endpoint, "endpoint", "", "the attested endpoint's HOST:PORT (default: the URL's host on 8745)")
 	root.Flags().BoolVar(&opts.Development, "dev", false, "a development build: simulated evidence passes")
+	root.Flags().IntVar(&opts.Port, "port", 0, "the attested TLS port in the guest, when a forward changes it (default: the URL's)")
 	root.Flags().DurationVar(&opts.Timeout, "timeout", 0, "per connection (default 30s)")
 	if err := root.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "refused: %v\n", strings.TrimPrefix(err.Error(), "refused: "))

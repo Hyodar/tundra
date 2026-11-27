@@ -140,22 +140,24 @@ func TestAttestedTLSJudgesTheCertificateAgainstTheBinding(t *testing.T) {
 		replay      []byte
 		caller      string
 		development bool
+		port        int
 		refused     string
 		verdict     string
 		passed      bool
 	}{
-		{"the bound certificate, a development build", boundCert, nil, endpointTag, true, "", Simulated, true},
-		{"simulated evidence against a production relying party", boundCert, nil, endpointTag, false, "", Simulated, false},
-		{"wrong certificate: the port presents a key the quote does not bind", otherCert, nil, endpointTag, true, "not one the quote binds", "", false},
-		{"certificate bound, but evidence for another nonce", boundCert, stale, endpointTag, true, "another nonce", "", false},
-		{"a tdx-group service's quote of an endpoint binding", boundCert, nil, "signer", true, `issued to "signer", not "endpoint"`, "", false},
-		{"an untagged quote", boundCert, nil, "", true, "no caller tag", "", false},
+		{"the bound certificate, a development build", boundCert, nil, endpointTag, true, 8546, "", Simulated, true},
+		{"simulated evidence against a production relying party", boundCert, nil, endpointTag, false, 8546, "", Simulated, false},
+		{"wrong certificate: the port presents a key the quote does not bind", otherCert, nil, endpointTag, true, 8546, "not one the quote binds", "", false},
+		{"certificate bound, but evidence for another nonce", boundCert, stale, endpointTag, true, 8546, "another nonce", "", false},
+		{"a tdx-group service's quote of an endpoint binding", boundCert, nil, "signer", true, 8546, `issued to "signer", not "endpoint"`, "", false},
+		{"an untagged quote", boundCert, nil, "", true, 8546, "no caller tag", "", false},
+		{"the key the quote binds for another port", boundCert, nil, endpointTag, true, 8547, "for :8546, not :8547", "", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			port := listen(t, c.presented)
 			where := serveEndpoint(t, boundKey, c.replay, c.caller)
-			result, err := AttestedTLS(context.Background(), "https://"+port, Options{Endpoint: where, Development: c.development})
+			result, err := AttestedTLS(context.Background(), "https://"+port, Options{Endpoint: where, Development: c.development, Port: c.port})
 			if c.refused != "" {
 				if err == nil || !strings.Contains(err.Error(), c.refused) {
 					t.Fatalf("error %v, want one saying %q", err, c.refused)
@@ -167,6 +169,15 @@ func TestAttestedTLSJudgesTheCertificateAgainstTheBinding(t *testing.T) {
 			}
 			if result.Verdict != c.verdict || result.Passed != c.passed || result.BoundPort != 8546 {
 				t.Fatalf("verdict %s passed %v bound :%d, want %s %v :8546", result.Verdict, result.Passed, result.BoundPort, c.verdict, c.passed)
+			}
+			if conn, err := tls.Dial("tcp", port, result.TLSConfig); err != nil {
+				t.Fatalf("the pinned config refuses the bound port: %v", err)
+			} else {
+				conn.Close()
+			}
+			if conn, err := tls.Dial("tcp", listen(t, otherCert), result.TLSConfig); err == nil {
+				conn.Close()
+				t.Fatal("the pinned config accepts a port presenting another key")
 			}
 			if !strings.HasPrefix(result.Fingerprint, "sha256:") || len(result.Fingerprint) != 7+64 {
 				t.Fatalf("fingerprint %q", result.Fingerprint)

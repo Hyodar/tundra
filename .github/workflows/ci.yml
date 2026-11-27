@@ -321,7 +321,7 @@ jobs:
             .tundravm/instances/fixture-1/probe.json
           tls=$(jq -r '.ports["8443"]' "$receipt")
           management=$(jq -r '.ports["8745"]' "$receipt")
-          (cd tools && go run ./cmd/attested-client --dev --endpoint "127.0.0.1:$management" \
+          (cd tools && go run ./cmd/attested-client --dev --port 8443 --endpoint "127.0.0.1:$management" \
             "https://127.0.0.1:$tls" | tee "$RUNNER_TEMP/attested-client.txt")
           grep -E '^certificate  127.0.0.1:[0-9]+  sha256:[0-9a-f]{64}  \(bound to the quote for :8443\)$' \
             "$RUNNER_TEMP/attested-client.txt"
