@@ -74,6 +74,22 @@ def test_every_row_has_one_option_a_value_and_a_reason() -> None:
     }
 
 
+def test_hardening_survives_python_dash_oo() -> None:
+    import subprocess
+    import sys
+
+    out = subprocess.check_output(
+        [
+            sys.executable,
+            "-OO",
+            "-c",
+            "from tundravm.declarative._kernel_hardening import HARDENING; print(len(HARDENING))",
+        ],
+        text=True,
+    )
+    assert int(out.strip()) == len(HARDENING) > 150
+
+
 def test_a_debian_config_names_the_release_it_compiles() -> None:
     kernel = Kernel.build(base=BASE)
     assert kernel.version == "6.12.113"
