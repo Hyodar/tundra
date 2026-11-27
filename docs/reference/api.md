@@ -46,13 +46,6 @@ AptRepository(
 
 A second apt archive, pinned and signed: `Debian(repositories=[AptRepository(...)])`.
 
-| Member | Does |
-|---|---|
-| `AptRepository.address(snapshot: str) -> str` | The URL apt reads, dated by *snapshot* (the base's) when nothing else dates it. |
-| `AptRepository.keyring` | The keyring's path in the image and the build's apt sandbox. |
-| `AptRepository.name` | The name its apt source and keyring are written under. |
-| `AptRepository.release_url` | The signed `InRelease` file *sha256* pins. |
-
 ### `build`
 
 *function*
@@ -103,10 +96,6 @@ Debian(
 
 The distribution an image is built from: `Debian("trixie")`, the tested baseline.
 
-| Member | Does |
-|---|---|
-| `Debian.archive` | The snapshot the image reads: *snapshot*, else `LOCKED_SNAPSHOT`. |
-
 ### `DebianConfig`
 
 *dataclass*
@@ -123,13 +112,6 @@ DebianConfig(
 ```
 
 `Kernel.build(base=DebianConfig("6.12.113-1"))`: the config Debian ships for that kernel.
-
-| Member | Does |
-|---|---|
-| `DebianConfig.member` | The compressed config inside the package. |
-| `DebianConfig.security_url(archive: str) -> str` | The package in the pool of the snapshot security *archive* (an archive URL). |
-| `DebianConfig.series` | `6.12` of `6.12.48-1`: the `linux-config-<series>` package. |
-| `DebianConfig.url(archive: str) -> str` | The package in the main pool of the snapshot *archive* (an archive URL). |
 
 ### `doctor`
 
@@ -225,9 +207,7 @@ The kernel: `Kernel.default()` (the distribution's, tested) or `Kernel.build(...
 | Member | Does |
 |---|---|
 | `Kernel.build(version: str \| None = None, source: Git \| Http \| None = None, *, base: DebianConfig \| None = None, config: Path \| None = None, fragments: Sequence[Path \| KernelFragment] = (), patches: Sequence[Path \| KernelPatch] = (), hardening: bool = True, modules: bool = False, cmdline: Sequence[str] = ()) -> Kernel` | Compile a kernel: from *base* or *config*, hardened, then *fragments*, in order. |
-| `Kernel.built` | Whether the build compiles this kernel. |
 | `Kernel.default(*, modules: Sequence[str] = (), cmdline: Sequence[str] = ()) -> Kernel` | Debian's kernel with the curated module set plus *modules*, booted with *cmdline* after the image's own parameters. |
-| `Kernel.loadable` | Whether a built kernel builds and installs loadable modules. |
 
 ### `KernelFragment`
 
@@ -383,21 +363,11 @@ A program the image runs, as its own user, in a tested sandbox.
 
 | Member | Does |
 |---|---|
-| `Service.binaries() -> tuple[Any, ...]` | The built binary declarations this service's argv pulls in. |
-| `Service.bindings` | Every credential this service binds: `credentials=`, then each one its argv or `environment=` names. |
-| `Service.command() -> tuple[str, ...]` | The argv as words: a built first element becomes its installed path, an `Endpoint` its URL, a credential `${CREDENTIALS_DIRECTORY}/<name>`. |
 | `Service.endpoint(port: int, *, path: str = '/', scheme: str = 'http') -> Endpoint` | Where this service answers on the loopback, with its readiness: what an ingress fronts (`upstream=app.endpoint(8080)`) or a dependent requires. It opens no port and changes no listen address. |
 | `Service.metrics` | Its unit's series as PromQL selectors, for a `RecordingRule`: `f"max({app.metrics.active})"`. |
 | `Service.packaged(name: str, *, package: str \| None = None, hardening: Sandbox = 'static', requires: Sequence[Requirement] = (), readiness: TcpProbe \| HttpProbe \| None = None, expose: Sequence[PortValue] = (), unit: DropIn \| None = None) -> Service` | The unit *name* the Debian *package* ships (default: the unit's stem), enabled and run under `hardening=`, which replaces the package's own sandbox. |
-| `Service.probe_unit` | The bounded probe unit a dependent waits for, when readiness needs one. |
 | `Service.ready` | "This service is ready": what another service's `requires=` takes. |
 | `Service.ref` | What a `Profile` change targets. |
-| `Service.secrets` | The delivered secrets this service binds. |
-| `Service.state_directory` | The working directory a `state=` implies. |
-| `Service.stem` | The unit name without its suffix: the generated user's name. |
-| `Service.unit_name` | The `.service` unit this lowers to. |
-| `Service.variables() -> dict[str, str]` | `environment=` as text: a credential becomes `%d/<name>`, systemd's specifier for the directory the service reads it in, an endpoint its URL. |
-| `Service.volume_directories` | *state* and *logs*, those on a volume: what the image makes for it at boot. |
 
 ### `Tree`
 
@@ -454,7 +424,6 @@ The confidential ingress: TLS on *port*, relayed to *upstream* on the loopback.
 
 | Member | Does |
 |---|---|
-| `AttestedTLS.manifest() -> dict[str, object]` | The ingress as the runtime manifest records it. |
 | `AttestedTLS.unit` | The relay's unit. |
 
 ### `TCP`
@@ -483,7 +452,6 @@ Ordinary HTTPS on *port*, relayed to *upstream*, with a *certificate* you delive
 
 | Member | Does |
 |---|---|
-| `TLS.manifest() -> dict[str, object]` | The ingress as the runtime manifest records it. |
 | `TLS.unit` | The relay's unit. |
 
 ### `UDP`
@@ -513,10 +481,6 @@ Calendar(spec: str, *, persistent: bool = True, jitter: str | None = None)
 ```
 
 `Service(timer=Calendar("daily"))`: run at calendar times (`OnCalendar=`, a shorthand such as `daily` or `*-*-* 03:00:00`). *persistent* catches up on a run missed while the machine was off (`Persistent=yes`); *jitter* spreads the start.
-
-| Member | Does |
-|---|---|
-| `Calendar.entries() -> Pairs` | The `[Timer]` directives. |
 
 ### `DropIn`
 
@@ -576,10 +540,6 @@ Every(interval: str, *, first: str | None = None, jitter: str | None = None)
 
 `Service(timer=Every("1h"))`: run *first* after boot (default: *interval*), then *interval* after each start (`OnBootSec=` + `OnUnitActiveSec=`); *jitter* spreads the start (`RandomizedDelaySec=`).
 
-| Member | Does |
-|---|---|
-| `Every.entries() -> Pairs` | The `[Timer]` directives. |
-
 ### `Hardening`
 
 *dataclass*
@@ -607,7 +567,6 @@ The sandbox a generated unit runs in: one field per knob, and reviewed presets. 
 
 | Member | Does |
 |---|---|
-| `Hardening.entries() -> tuple[tuple[str, str], ...]` | The `[Service]` directives, in the canonical hardening order. |
 | `Hardening.none() -> Hardening` | No sandbox at all: renders nothing in a unit (a drop-in turns every knob off). |
 | `Hardening.patch_entries() -> tuple[tuple[str, str], ...]` | The directives a drop-in writes to make the `explicit` fields hold over whatever the unit it extends sets: switches render `yes` or `no`, and each list starts with its empty reset (`SystemCallFilter=`, `DeviceAllow=`...), so the patch replaces it instead of adding to it. Unset fields render nothing. |
 | `Hardening.preset(name: PresetName, **deviations: Any) -> Hardening` | The sandbox for a runtime class (`PRESETS`), with explicit *deviations*. |
@@ -623,10 +582,6 @@ HttpProbe(url: str, *, timeout: str = '90s', interval: str = '500ms')
 ```
 
 Readiness: the service answers *url* with a 2xx, polled every *interval* until *timeout*, both systemd time spans.
-
-| Member | Does |
-|---|---|
-| `HttpProbe.command() -> tuple[str, ...]` | The argv of the probe unit: curl follows no redirect, so a 3xx is not ready. |
 
 ### `Listen`
 
@@ -645,11 +600,6 @@ Listen(
 ```
 
 `Service(socket=Listen(...))`: systemd listens and starts the service on demand.
-
-| Member | Does |
-|---|---|
-| `Listen.entries() -> Pairs` | The `[Socket]` directives. |
-| `Listen.is_path` | Whether the socket is a file in the filesystem. |
 
 ### `Notify`
 
@@ -679,10 +629,6 @@ Resources(
 
 What a service may use: `Resources(memory_max="8G", tasks_max=4096)`.
 
-| Member | Does |
-|---|---|
-| `Resources.entries() -> tuple[tuple[str, str], ...]` | The `[Service]` directives this value renders. |
-
 ### `Shutdown`
 
 *dataclass*
@@ -699,10 +645,6 @@ Shutdown(
 
 How a service is stopped: `Shutdown(timeout="120s", signal="SIGINT")`.
 
-| Member | Does |
-|---|---|
-| `Shutdown.entries() -> tuple[tuple[str, str], ...]` | The `[Service]` directives beyond `TimeoutStopSec=` and `KillMode=`. |
-
 ### `TcpProbe`
 
 *dataclass*
@@ -718,10 +660,6 @@ TcpProbe(
 ```
 
 Readiness: *host* accepts a TCP connection on *port*, polled every *interval* until *timeout*, both systemd time spans.
-
-| Member | Does |
-|---|---|
-| `TcpProbe.command() -> tuple[str, ...]` | The argv of the probe unit. |
 
 ## tundravm.components
 
@@ -761,7 +699,6 @@ ComponentReady(component: Component)
 
 | Member | Does |
 |---|---|
-| `ComponentReady.handles() -> tuple[Readied, ...]` | What proves the component ready, one handle per unit. |
 | `ComponentReady.name` | The component's name. |
 
 ### `Diagnostic`
@@ -782,10 +719,6 @@ Diagnostic(
 ```
 
 One finding: a lint *code*, its *severity* and a one-line *message*.
-
-| Member | Does |
-|---|---|
-| `Diagnostic.to_dict() -> dict[str, object]` | The JSON form `check --json` prints: every field, *context* as an object. |
 
 ### `Endpoint`
 
@@ -850,10 +783,6 @@ Rule(
 
 One code `tundravm check` reports: its severity, what it checks and how to fix it.
 
-| Member | Does |
-|---|---|
-| `Rule.severity_text` | The severity as the lint reference and `--explain` print it: `error (warning in a development profile)`. |
-
 ### `ServiceReady`
 
 *dataclass*
@@ -911,10 +840,8 @@ The evidence service: `tdxs` from `tools/` of tundravm's repository, socket-acti
 
 | Member | Does |
 |---|---|
-| `Tdxs.check(resolved: Resolved) -> tuple[Diagnostic, ...]` | `tdxs-validator-unchecked`: a validator with nothing to compare a quote to. |
 | `Tdxs.from_policy(policy: str \| Path \| Mapping[str, object], *, validator: TdxsType = 'tdx', allow_placeholder: bool = False, **kwargs: Any) -> Tdxs` | A verifier whose `expected_measurements` are *policy*'s registers. |
 | `Tdxs.group` | The group whose members may ask for quotes. |
-| `Tdxs.outbound() -> Egress` | Intel's PCS over HTTPS with *get_collateral* or *check_revocations*, and the root CA's CRL with *check_revocations*; nothing otherwise (quotes are made in the guest). |
 | `Tdxs.socket` | Where a service asks for quotes (its `tdx` group may connect). |
 
 ### `TeeBase`
@@ -936,13 +863,6 @@ TeeBase(
 
 The confidential-VM baseline: authenticated time, a volatile journal, sysctl hardening, DNS over TLS, no apt timers or console getty, and the CPU mitigations the kernel boots with.
 
-| Member | Does |
-|---|---|
-| `TeeBase.check(resolved: Resolved) -> tuple[Diagnostic, ...]` | `tee-base-clock`: an image without authenticated time trusts the host's clock. |
-| `TeeBase.kernel_cmdline` | `mitigations=auto,nosmt spec_store_bypass_disable=on`: every CPU vulnerability mitigated, SMT off where that needs it, Speculative Store Bypass off for every process (`TEE_KERNEL_CMDLINE` says why each). |
-| `TeeBase.outbound() -> Egress` | With *time*, NTS key exchange (TCP 4460) to each of *nts_servers*. NTP on UDP 123 goes where the key exchange says (RFC 8915 4.1.7), so the firewall accepts it to any address for chrony's user alone (`CHRONY_NTP`). The `Network` names where DNS goes. |
-| `TeeBase.senders() -> tuple[str, ...]` | chrony's user, whose daemon makes the key exchange. |
-
 ## tundravm.components.network
 
 The network baseline every image implies: `Network` (also `image.network`, configured with `StaticAddress` and `Egress`, whose peers a `Host` pins, or `Open`, which leaves egress unfiltered) and `Firewall` (switchable with `Mode`). Passing one in `components=` replaces the default.
@@ -962,10 +882,6 @@ Egress(
 
 Outbound traffic the image, or one service, may send; everything else is dropped.
 
-| Member | Does |
-|---|---|
-| `Egress.pinned` | The `Host` entries of *hosts*, then of *deny*, in order. |
-
 ### `Firewall`
 
 *dataclass*
@@ -983,9 +899,7 @@ The inbound and outbound packet filter, nftables in the image.
 
 | Member | Does |
 |---|---|
-| `Firewall.check(resolved: Resolved) -> tuple[Diagnostic, ...]` | `firewall-ssh-open`: port 22 opened by hand instead of by `SshAccess`; `egress-unfiltered`: a production profile that sends anywhere; `firewall-modes-kernel`: modes on a kernel whose TDX switches are all refused. |
 | `Firewall.commands` | Its `Login` commands, both run as root and refused without *modes*: `firewall.commands.status` runs `/usr/bin/mode-switch status`, which prints the mode in force, the switches since boot and whether RTMR3 replays them, and `firewall.commands.switch` runs `/usr/bin/mode-switch to {{mode}}`, its `mode` param one of *modes*, which switches to that mode and extends RTMR3 with it. |
-| `Firewall.lowered_modes() -> tuple[FirewallMode, ...]` | *modes* as the ruleset takes them, production first. |
 
 ### `Host`
 
@@ -1005,7 +919,6 @@ A peer pinned to its addresses, in `Egress(hosts=)`: `Host("api.example", ["203.
 
 | Member | Does |
 |---|---|
-| `Host.entries` | One `"ADDRESS"` or `"ADDRESS:PORT"` (`"[IPv6]:PORT"`) per address: what the firewall accepts, as the string entries of `Egress(hosts=)` spell it. |
 | `Host.names` | *name*, then *aliases*: what resolves to *addresses*. |
 
 ### `Mode`
@@ -1046,11 +959,8 @@ How the image reaches the network: `Network()` is DHCP on `en*`/`eth*`.
 
 | Member | Does |
 |---|---|
-| `Network.check(resolved: Resolved) -> tuple[Diagnostic, ...]` | `network-no-route`: a static address without a gateway reaches its subnet only. |
 | `Network.commands` | Its `Login` commands for `modes=`, matching `commands`: `network.commands.status` and `network.commands.switch`. |
 | `Network.online` | "An interface is configured": `systemd-networkd-wait-online`, bounded. |
-| `Network.outbound() -> Egress` | DNS over TLS (TCP 853) to each of *dns*. |
-| `Network.senders() -> tuple[str, ...]` | `systemd-resolved`'s user, which asks the resolvers. |
 
 ### `Open`
 
@@ -1098,14 +1008,6 @@ Command(
 
 A command of a `Login`, as an argparse subparser: `Command(params=[CommandParam("mode", choices=["a", "b"])], runs=["/usr/bin/switch", "{{mode}}"], sudo=True, help="switch the mode")`.
 
-| Member | Does |
-|---|---|
-| `Command.notes(root: bool) -> list[str]` | What the listing says beside its help: `as root`, `maintenance only`. |
-| `Command.payload(name: str, profiles: Sequence[str]) -> dict[str, object]` | What `show --json` says of it, *profiles* the ones it exists in. |
-| `Command.shown() -> str` | The argv as the help's `runs:` line prints it: `<lines>` for a value, `[-f]` for a flag's word, `(as root)` after a root command's. |
-| `Command.sudoers() -> list[str]` | The sudoers commands admitting every argv it can produce: each flag given and not, one line per choice value, a param one value in every word that names it, a type's pattern where it has one (then the line is one anchored regular expression over the arguments). |
-| `Command.usage(name: str) -> str` | The command as the client types it: `logs [--lines N] [--follow]`. |
-
 ### `CommandParam`
 
 *dataclass*
@@ -1129,13 +1031,8 @@ A param of a `Command`, as `add_argument` takes it: `CommandParam("--lines", typ
 | Member | Does |
 |---|---|
 | `CommandParam.choice(name: str, choices: Sequence[str], *, default: str \| None = None, help: str \| None = None) -> CommandParam` | A parameter restricted to fixed *choices*: `CommandParam.choice("mode", ["production", "maintenance"])`. |
-| `CommandParam.dest` | Its name in `runs` and the program: without the dashes, `-` as `_`. |
 | `CommandParam.flag(name: str, emit: str \| None = None, *, help: str \| None = None) -> CommandParam` | A boolean option: `CommandParam.flag("--follow", "-f")` emits `-f` (or *name* when *emit* is omitted) when placed inline in a `Command`. |
 | `CommandParam.int(name: str, *, min: int, max: int, default: int \| None = None, help: str \| None = None) -> CommandParam` | A bounded whole-number parameter: `CommandParam.int("--lines", min=1, max=10000, default=200)`. |
-| `CommandParam.is_flag` | Whether it is a flag (`type=bool`). |
-| `CommandParam.option` | Whether it is an option (`--name`) rather than positional. |
-| `CommandParam.payload() -> dict[str, object]` | What `show --json` says of it. |
-| `CommandParam.usage(bracketed: bool) -> str` | The param as the client types it: `<mode>`, `--lines N`, `[--follow]`. |
 
 ### `DevAccess`
 
@@ -1146,12 +1043,6 @@ DevAccess(*, ssh_keys: Sequence[str] = (), password: str | None = None)
 ```
 
 Debug access to a development build: `dev=DevAccess(ssh_keys=["~/.ssh/id.pub"])`.
-
-| Member | Does |
-|---|---|
-| `DevAccess.check(resolved: Resolved) -> tuple[Diagnostic, ...]` | `dev-access-rsa-key`: an RSA key where every current client makes ed25519. |
-| `DevAccess.public_keys() -> tuple[str, ...]` | The public key lines, reading every entry that names a `.pub` file. |
-| `DevAccess.tools() -> tuple[object, ...]` | The debugging tools and, with *password*, the console login. |
 
 ### `Login`
 
@@ -1171,25 +1062,6 @@ Login(
 
 An account other than root that logs in over SSH into its commands: `Login("tenant", keys=[...], help="run the app", commands={"status": Command(runs=["/usr/bin/app-status"])})`.
 
-| Member | Does |
-|---|---|
-| `Login.account_shell` | The login shell: its program, else *shell*. |
-| `Login.built_in(development: Sequence[str]) -> Login` | The login in an image whose *development* profiles compile its `dev=True` commands. |
-| `Login.config() -> str` | The `sshd_config.d` file: its own keys only, no forwarding, its program if any, with a terminal only in a development build (`terminal`). |
-| `Login.declarations() -> Iterator[Declaration]` | The account, its sshd block, its keys, its program and its sudo lines. |
-| `Login.delivered` | Whether the keys arrive after attestation (a `Secret`, or the owner's). |
-| `Login.developed` | Whether a development build holds more of it: a command says `dev=True`. |
-| `Login.development() -> Login` | The login as a development build holds it: its `dev=True` commands' sudoers lines too, and a terminal for whichever command the client asks one for (`ssh -t`). Its program is the same; the build compiles `dev.go` in. |
-| `Login.entries` | The commands this build holds, sorted by name: every command but a `dev=True` one, which `development` holds too. |
-| `Login.key_file` | Where its keys are read: `/etc/ssh/authorized_keys.d/<name>`. |
-| `Login.listing() -> list[str]` | What its program prints for an empty request, every command of this build. |
-| `Login.options` | The `authorized_keys` options every baked key carries: the program's allow a terminal (`pty`) only with `terminal`. |
-| `Login.program() -> dict[str, str]` | The files of its program, by name: `main.go`, `dev.go` with `dev=True` commands, `cli.go` (the runtime, `tools/logincli/cli.go`, which the package ships) and `go.mod` (no dependency, the tools' `go` line). |
-| `Login.program_path` | `/usr/libexec/tundravm/cli/<name>`, or `None` for a shell login. |
-| `Login.sudo_rules() -> tuple[str, ...]` | The `sudoers` lines: every argv each root command of this build can produce. |
-| `Login.sudoers() -> str` | The `sudoers.d` file: exactly `sudo_rules`. |
-| `Login.sudoers_file` | `/etc/sudoers.d/<name>`, or `None` without a root command. |
-
 ### `ParamType`
 
 *class*
@@ -1204,7 +1076,6 @@ The domain of a `CommandParam`: how the generated program checks a value, what a
 |---|---|
 | `ParamType.check() -> str` | A Go expression over the string `value` yielding an `error`: `Match(value, "^[0-9a-f]{64}$")`. |
 | `ParamType.pattern() -> str \| None` | The anchored regular expression a root command's sudoers line admits the value with (`^[0-9a-f]{64}$`), or `None` for a type sudo cannot take. |
-| `ParamType.usage() -> str` | The domain as the help prints it: `1-10000`, `production\|maintenance`. |
 
 ### `SshAccess`
 
@@ -1224,9 +1095,6 @@ Root logs in over SSH with a public key, and with nothing else.
 
 | Member | Does |
 |---|---|
-| `SshAccess.built_in(development: Sequence[str]) -> SshAccess` | The access in an image whose *development* profiles compile each login's `dev=True` commands into its program. |
-| `SshAccess.check(resolved: Resolved) -> tuple[Diagnostic, ...]` | `ssh-keys-baked`: keys baked into a cloud image let in whoever holds them; `ssh-login-shell`: a production login with a shell and no commands; `login-mode-undeclared`: a command offered in a mode the firewall lacks. |
-| `SshAccess.development() -> SshAccess` | What a development build holds: each login's `dev=True` commands too. |
 | `SshAccess.logins` | Every `Login`, in the order given. |
 | `SshAccess.port` | The port `sshd` listens on. |
 
@@ -1286,18 +1154,15 @@ Container(
 | Member | Does |
 |---|---|
 | `Container.authorized_keys` | The file of the keys its sshd lets in, which the attested endpoint writes: the owner's with `ContainerSsh(owner=True)`. |
-| `Container.check(resolved: Resolved) -> tuple[Diagnostic, ...]` | `container-shell`: a production container whose program is a shell. |
 | `Container.endpoint(port: int, *, path: str = '/', scheme: str = 'http') -> Endpoint` | Where the container answers the host on *port*, a port of *serves*: its veth address, which nothing outside the host reaches, ready once *probe* connects (`lighthouse = Lighthouse(execution=searcher.endpoint(8551))`). |
 | `Container.exposed` | The ports DNATed to it: *expose*'s, and its sshd's. |
 | `Container.group` | The group a host service joins to read what the container writes (`Service(..., groups=[searcher.group])`): its account's own, whose gid `uid` pins. The container writes group-readable files (`UMask=0027`), so a service in it reads them without running as the container's uid. |
 | `Container.host_key` | This boot's sshd host key, which every quote binds, as the credential a host service binds to answer as the container: `[proxy, "-key", bob.host_key]`. |
 | `Container.image` | Where the payload ships its root image. |
-| `Container.kernel() -> tuple[KernelFragment, ...]` | With a veth, what a built kernel needs for it: veth and the firewall's nat. |
 | `Container.loader` | The root oneshot that loads `loop` before the unit attaches its root image, unless `/dev/loop-control` is already there; `None` on a built kernel, which has it built in. |
 | `Container.metrics` | Its unit's series as PromQL selectors, for a `RecordingRule`: `f"max({searcher.metrics.active})"`. |
 | `Container.namespace` | The `<name>-net.service` that makes its namespace, `None` when it holds `lo` only (`PrivateNetwork=yes`). |
 | `Container.network() -> ContainerNetwork \| None` | Its veth: `ve-<name>` (`ve-<first 7>-<4 hex>` past 12 characters) and a /30 of 169.254.0.0/16 the name's sha256 picks, outside third octets 0, 169 and 255. |
-| `Container.relay(endpoint: Endpoint) -> str` | The socket in its namespace that relays *endpoint*, named after the export (`bob-nethermind-rpc.socket` for `nethermind.rpc`), else its port. |
 | `Container.run_user` | The account the program runs as: *user*, else the container's name. |
 | `Container.sshd_unit` | The unit running sshd: the container's own without *argv*, `<name>-ssh` beside it with one; `None` without *ssh*. |
 | `Container.unit` | The container's `.service`. |
@@ -1312,10 +1177,6 @@ ContainerSsh(port: int, keys: Secret | Sequence[str] = (), owner: bool = False)
 ```
 
 The container's own sshd on *port*, letting its user in by key and with nothing else: `Container("bob", ssh=ContainerSsh(port=10022, owner=True))`.
-
-| Member | Does |
-|---|---|
-| `ContainerSsh.delivered` | Whether the keys arrive after attestation (a `Secret`, or the owner's) rather than baked in. |
 
 ## tundravm.components.observability
 
@@ -1367,10 +1228,7 @@ The export path for logs and metrics: `image.observability` takes it.
 
 | Member | Does |
 |---|---|
-| `Observability.check(resolved: Resolved) -> tuple[Diagnostic, ...]` | `observability-plaintext`: an http:// sink sees what the TD logs in the clear; `observability-sink-unset`: a production profile's logs or metrics never leave the VM; `observability-export-unset`: the metrics name no keep-list and no rules, an error where a production profile writes them to *url*. |
-| `Observability.development() -> Observability` | What a development profile builds: each sink whose *url* is outside the guest goes to its in-guest receiver, and its credential stays unbound. The proxy goes too when no sink outside the guest is left. A sink on the loopback stays as it is. |
 | `Observability.for_image(name: str) -> Observability` | This export as the image *name* builds it: the rules group carries its name. |
-| `Observability.outbound() -> Egress` | *proxy*, or each sink's `HOST:PORT` without one; nothing when every sink is in the guest. |
 
 ### `PrometheusRemoteWrite`
 
@@ -1391,7 +1249,6 @@ Send node metrics to *url*, a Prometheus remote-write receiver.
 
 | Member | Does |
 |---|---|
-| `PrometheusRemoteWrite.config(proxy: Proxy \| None = None) -> dict[str, object]` | The agent's configuration: scrape the node exporter, keep `kept`, write to *url*, through *proxy* when given; without *url*, to the in-guest `sink`. |
 | `PrometheusRemoteWrite.identity() -> tuple[Build, tundravm.declarative.model.Service]` | `image-metrics` from `tools/` and its service: as root without capabilities (the event log and the TDX device are root's), with the TDX device and AF_UNIX alone, rewriting its file in `IMAGE_METRICS_DIRECTORY` every *interval*. |
 | `PrometheusRemoteWrite.kept() -> tuple[str, ...]` | The series names that leave, in order, once each: the records of the rules with `export=True`, then *export* with its presets expanded, then `IDENTITY_SERIES`. Without *export*, `health` leaves when there are no rules. A rule's record in *export* is refused: the rule says that itself. |
 | `PrometheusRemoteWrite.rules_file(group: str) -> dict[str, object]` | `METRICS_RULES`: *rules* as one group named *group*, the image's name, in their order. |
@@ -1503,10 +1360,6 @@ BrokerKey(url: str, *, audience: str)
 
 A key broker that releases a value after it has verified this image's attestation, to the *audience* its policy names, over the protocol `tundravm secrets deliver` speaks (plan section 6.3). The image's half is a pull client, which gate 3 builds in tools/, so today the image records *url* and *audience* in its runtime manifest and waits for the value exactly as it waits for an operator's delivery. Until the client lands the value never arrives unattended, but an operator can stand in for the broker over the attested endpoint.
 
-| Member | Does |
-|---|---|
-| `BrokerKey.manifest() -> dict[str, object]` | The broker as the runtime manifest records it. |
-
 ### `OperatorKey`
 
 *dataclass*
@@ -1516,10 +1369,6 @@ OperatorKey()
 ```
 
 Unlock with a passphrase an operator supplies on every boot (flashbots' model).
-
-| Member | Does |
-|---|---|
-| `OperatorKey.manifest() -> dict[str, object]` | The unlock as the runtime manifest records it. |
 
 ### `TpmSeal`
 
@@ -1538,7 +1387,6 @@ Unlock with a random key sealed to a vTPM the operator trusts, so the platform, 
 
 | Member | Does |
 |---|---|
-| `TpmSeal.manifest() -> dict[str, object]` | The unlock as the runtime manifest records it. |
 | `TpmSeal.refusal(targets: Sequence[str]) -> str \| None` | Why *targets* cannot boot a volume sealed this way, or `None` when they can. |
 
 ### `Volume`
@@ -1559,14 +1407,9 @@ A persistent, encrypted volume: `Volume("data", unlock=...)`.
 
 | Member | Does |
 |---|---|
-| `Volume.device` | The `/dev/disk/by-id/` glob that finds the attachment on every target. |
 | `Volume.directory(name: str, *, mode: int = 0o750, group: str \| object \| None = None) -> VolumeDirectory` | The directory *name* on this volume, for a service's (or component's) state. |
-| `Volume.manifest() -> dict[str, object]` | The volume as the runtime manifest records it. |
 | `Volume.metrics` | Its filesystem's series as PromQL selectors, for a `RecordingRule`: `data.metrics.available.over("128Gi")`. |
-| `Volume.pipe` | The FIFO an operator (or a broker client) writes the passphrase into. |
 | `Volume.ready` | "It is open, mounted, and its directories exist". |
-| `Volume.serial` | The attachment name: QEMU's `serial=`, GCP's device name, Azure's LUN link. |
-| `Volume.step` | The runtime-init step that prepares the volume's directories once it is open. |
 
 ### `VolumeDirectory`
 
@@ -1649,8 +1492,6 @@ A secret the image needs at run time and never contains: `Secret("jwt")`.
 | Member | Does |
 |---|---|
 | `Secret.arg(prefix: str) -> CredentialArg` | `<prefix>${CREDENTIALS_DIRECTORY}/<name>` as an argv word that binds this secret. |
-| `Secret.credential` | The `LoadCredential=` binding a service gets. |
-| `Secret.location` | Where the delivered value lands: `/run/tundravm/credentials/<name>`. |
 | `Secret.path` | Where a bound service reads it: `${CREDENTIALS_DIRECTORY}/<name>`, an argv word. |
 | `Secret.ready` | "It has been delivered": what `requires=` takes for a required secret. An optional one has no wait, so nothing can wait for it. |
 
@@ -1700,7 +1541,6 @@ Cargo(
 | Member | Does |
 |---|---|
 | `Cargo.artifact` | `target/<profile>/<bin>`: the built binary, relative to the source tree. |
-| `Cargo.command(workdir: str) -> str` | The build's shell command in *workdir*, the checkout's copy inside the sandbox. |
 
 ### `CargoBinary`
 
@@ -1751,7 +1591,6 @@ Deterministic self-contained `dotnet publish` of *project* into `publish/`.
 | Member | Does |
 |---|---|
 | `Dotnet.artifact` | `publish/<output>`: the published program, relative to the source tree. |
-| `Dotnet.command(workdir: str) -> str` | The build's shell command in *workdir*, the checkout's copy inside the sandbox. |
 
 ### `Git`
 
@@ -1794,7 +1633,6 @@ Go(
 | Member | Does |
 |---|---|
 | `Go.artifact` | `<output_dir>/<output>`: the built binary, relative to the source tree. |
-| `Go.command(workdir: str) -> str` | The build's shell command in *workdir*, the checkout's copy inside the sandbox. |
 
 ### `GoBinary`
 
@@ -2135,7 +1973,6 @@ One boot: the console, what it reached, what failed, how long it took.
 |---|---|
 | `BootResult.assert_booted() -> None` | Raise `AssertionError` with `summary` unless the boot is `ok`. |
 | `BootResult.http_get(url: str) -> str` | The body *url* (a `wait_http` URL) answered with; `AssertionError` when it never answered with a 2xx. |
-| `BootResult.kernel_cmdline` | The command line the kernel printed (`kernel_cmdline`). |
 | `BootResult.ok` | Every marker and expected unit seen and still running, no unit failed, nothing fatal, in time, and QEMU did not exit with an error. |
 | `BootResult.summary(tail: int = 60) -> str` | A failure report: what went wrong, QEMU's stderr, the console's last lines. |
 
@@ -2186,8 +2023,6 @@ One recorded `invoke`: mkosi's *argv*, the directory it ran in and its log.
 
 | Member | Does |
 |---|---|
-| `FakeCall.option(name: str) -> str \| None` | The value of the last `--name=value` in `argv`. |
-| `FakeCall.options(name: str) -> list[str]` | Every `--name=value` value in `argv`, in order. |
 | `FakeCall.verb` | The mkosi verb (`build`, `summary`…): the last non-option before `--json`. |
 
 ### `FakeEndpoint`
@@ -2432,7 +2267,6 @@ What the probe printed: each check's last line, and its `done` counts (`None` un
 | `ProbeReport.missing` | Expected checks that printed no line. |
 | `ProbeReport.ok` | It finished, nothing failed and every expected check printed. |
 | `ProbeReport.table() -> str` | The results as a table: check, verdict, detail; then the counts. |
-| `ProbeReport.to_dict() -> dict[str, object]` | The report as JSON: `ok`, the `done` counts, each result, the missing checks. |
 
 ### `Profiles`
 
@@ -2682,16 +2516,6 @@ Misbehaviour = Literal['relay', 'replay', 'wrong-key', 'wrong-certificate', 'mod
 ```
 
 `relay`: the session's TLS key changes after the evidence (the delivery would land on another session); `replay`: the evidence answers the first nonce it ever saw; `wrong-key`: the evidence binds a TLS key that is not the session's; `wrong-certificate`: an attested TLS listener presents a certificate whose key the evidence does not bind; `mode-log`: the evidence's firewall events leave out the last switch RTMR3 holds; `service-quote`: tdxs issued the quote to a `tdx`-group service (tag `signer`), not to the endpoint.
-
-### `Pairs`
-
-*alias*
-
-```python
-Pairs = tuple[tuple[str, str], ...]
-```
-
-Unit directives as `(key, value)` pairs, in the order a unit file lists them.
 
 ### `PortValue`
 

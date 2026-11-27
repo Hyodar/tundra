@@ -1,96 +1,61 @@
-# Terms
+# Glossary
 
-This page defines the words the [guide](guide.md) and the [how-to](howto.md) rely on, in the
-order the guide meets them. Start here if mkosi or TDX are new to you.
+Quick lookup for tundravm, mkosi, and Intel TDX terms. You don't need to read this upfront—jump back here whenever a term in the [guide](guide.md) or [manual](manual.md) is unfamiliar.
 
-## The two tools underneath
+## Foundations
 
-**mkosi** is systemd's image builder, which turns a directory of `mkosi.conf` files into a
-bootable OS image. tundravm writes that directory for you, and mkosi alone can still build
-it.
+**mkosi.** systemd's OS image builder. tundravm compiles your Python `Image` into a standard `mkosi/` directory that `mkosi` alone can build.
 
-**Intel TDX** runs a VM as a *trust domain* (TD), whose memory the host can neither read nor
-change. The CPU signs a *quote*, a report of what booted, which a remote party checks before
-it trusts the VM.
+**Intel TDX.** Hardware isolation that runs a VM as a *trust domain* (TD) whose memory the host cannot read or tamper with. The CPU signs a *quote* of what booted so clients can verify the VM before trusting it.
 
-## Stage 1
+## Authoring
 
-**Image.** An `Image(...)` value describes a whole OS: its base, packages, services, ports
-and disks. An *image file* is a Python file that binds one to the name `image`.
+**Image.** A frozen Python `Image(...)` value describing an entire OS: packages, services, components, firewall, storage, and profiles. An *image file* binds one to `image`.
 
-**Implied.** What every image gets without asking, such as Debian trixie, systemd, a
-firewall, a measured kernel and the *evidence service* `tdxs`, which issues quotes. The
-[manual](manual.md#what-is-implied) lists each piece with its escape hatch.
+**Implied.** Everything every image gets automatically: pinned Debian trixie, systemd, default-deny firewall, NTS time, DNS-over-TLS, measured UKI, and the `tdxs` evidence service. See [What is implied](manual.md#what-is-implied).
 
-**Profile.** A variant of the image, which is itself the `production` profile. Passing
-`dev=DevAccess(...)` adds a `dev` profile with a console, debugging tools and a root
-password.
+**Component.** A reusable Python class (`Component`) bundling packages, builds, services, egress rules, and lint checks, exposing typed exports like `.rpc` or `.ready`.
 
-**Development and production.** Any profile other than production, such as `dev`, makes a
-development build. Only a production build is meant to hold real secrets.
+**Service.** A program run as a sandboxed systemd unit under its own system user.
 
-**Security mode.** A build runs in `simulated` mode under plain QEMU, or in `tdx` mode inside
-a real TD. A production build that finds no TDX *fails closed* and starts none of its
-services, while a development build runs in either mode.
+**Container.** A program running in its own immutable, measured Debian root image with isolated PID and network namespaces.
 
-**Boot probe.** A checklist a development build runs inside the guest at boot, confirming
-that each service is up, each port is bound and egress is refused. It shows that the image
-works, not that it can be trusted.
+**Profile.** A named variation on the base `production` image. `dev=DevAccess(...)` adds a non-production `dev` profile with debugging tools, serial console, and a boot probe.
 
-## Stages 2 to 6
+**Development and production.** Non-production profiles (`dev`, `Profile(production=False)`) produce development builds for local testing; only production builds should hold real secrets.
 
-**Component.** A Python class that groups related declarations, such as a build and the
-service that runs it. Your application becomes one, and it exports typed values, such as an
-endpoint, that the rest of the image connects to.
+## Storage, secrets & network
 
-**Service.** A program the image runs as a systemd unit, under its own user and inside a
-sandbox.
+**Volume.** A persistent LUKS2-encrypted ext4 disk that survives reboots and must be *unlocked* at each boot (`OperatorKey()`, `TpmSeal(...)`, or `BrokerKey(...)`).
 
-**Volume.** An encrypted disk that keeps data across boots. Because it is encrypted,
-something must *unlock* it at each boot, such as an operator who sends its passphrase.
+**Owner.** The single SSH key authorized to sign writes on an image with an `OperatorKey()` volume. Pinned in the volume header on first signed write.
 
-**Owner.** The one SSH key an instance takes writes from, in an image with an
-`OperatorKey()` volume. The first signed write pins it in the volume's header.
+**Secret.** A runtime credential never baked into the image. Delivered over attested TLS (`Secret`) or generated fresh on tmpfs at boot (`Generated`).
 
-**Secret.** A value the image needs but never contains, which an operator *delivers* after
-checking the quote. A *generated* secret is made in the guest at each boot instead.
+**Instance key.** A fresh secp256k1 key pair generated on tmpfs at every boot and bound into the attestation quote.
 
-**Control plane.** The *attested endpoint* on port 8745, which serves quotes and takes
-deliveries, together with SSH on port 22. An image runs it as soon as it has something to
-receive, such as a volume to unlock or a secret to deliver.
+**Control plane.** The attested endpoint (`:8745`) plus SSH (`:22`). Automatically enabled whenever an image has secrets, volumes to unlock, firewall modes, or `AttestedTLS`.
 
-**Instance key.** A key pair each boot generates. The quote covers its public key, so a
-client can tell that a signature came from this TD.
+**Ingress.** A public TLS listener (`AttestedTLS` or `TLS`) that terminates outside connections and proxies to a loopback service.
 
-**Ingress.** A port that takes requests from outside and relays them to a service on the
-loopback.
+**Firewall mode.** A named set of firewall rules (e.g. `production`, `maintenance`). Images boot into `production`; every switch extends RTMR3.
 
-**Keep-list.** The metric series that may leave the guest. Every other series stays inside.
+**Keep-list.** The exact Prometheus metric series allowed to leave the VM. Everything else stays inside the guest.
 
-## After the stages
+## Build, run & verify
 
-**Lock.** The file `build/tundravm.lock`, which pins every input: the Debian snapshot, each
-source's commit or digest, and the toolchain. A production build refuses a missing or stale
-lock.
+**Lock.** `build/tundravm.lock`: pins the Debian snapshot, all source commits/digests, and toolchain versions. Required for production builds.
 
-**Tree.** The mkosi directory an image compiles to. A project commits it in `mkosi/`, so a
-review shows what changed in the OS.
+**Tree.** The generated `mkosi/` project directory. Commit it so code reviews show OS-level diffs.
 
-**Build directory.** Where a build lands, `build/<image>/production/<id>/`, and nothing
-writes to it again. It holds the disk images and a *manifest*, a JSON record of every file's
-digest, whose own digest is the id.
+**Build directory.** An immutable output directory (`build/<image>/production/<id>/`) containing disk images, `manifest.json`, `measurements.json`, and SBOM.
 
-**Measurements.** The register values a TD of this build should report, MRTD and the RTMRs
-(runtime measurement registers), which tundravm predicts at build time. A *policy* is the
-set of values you approve.
+**Measurements.** Predicted TDX registers (MRTD, RTMR0–2) computed at build time. A *policy* is the approved set of measurements a verifier accepts.
 
-**Instance.** One running copy of a build, under QEMU on your machine or as a cloud VM.
+**Security mode.** How an instance runs: `simulated` (local QEMU, no TDX) or `tdx` (real Intel TDX). Production builds *fail closed* without TDX and start no services.
 
-**Attest.** To ask an instance for a quote, check it against a policy and print a *verdict*.
-Only the verdict `trusted` releases secrets to a production build.
+**Boot probe.** An in-guest self-check run only in development builds (`tundravm dev` / `run --probe`) verifying services, ports, egress, and hardening.
 
-**Firewall mode.** A named set of open ports, such as `maintenance`, which opens SSH. The
-image boots into `production`, and `attest` shows every switch an operator made since boot.
+**Instance.** One local QEMU or cloud VM launched from a build, tracked under `.tundravm/instances/<image>-<n>/`.
 
-**Container.** A program that runs in a Debian root of its own, built with the image from
-the same snapshot. It declares the ports it exposes and where it may send traffic.
+**Attest.** Requesting a fresh quote from an instance, checking it against a policy, and printing a verdict (`trusted` is required for production secrets).

@@ -3,8 +3,8 @@
 This tutorial builds an Ethereum node on the Hoodi testnet that signs its answers inside an
 Intel TDX trust domain. Each of its six stages is a complete image file under
 [`examples/attested-node/stages/`](../examples/attested-node/stages/), adding one idea to
-the stage before. Words in bold are defined in [Terms](terms.md), and the README's [first
-run](../README.md#first-run) comes first.
+the stage before. Words in bold are defined in the [Glossary](terms.md), and the README's
+[quickstart](../README.md#quickstart) comes first.
 
 ## Before you start
 

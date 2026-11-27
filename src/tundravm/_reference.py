@@ -476,17 +476,97 @@ def _defaults(cls: type, names: _Names) -> dict[str, str]:
     return shown
 
 
-def _members(cls: type, names: _Names, exported: str | None = None) -> list[tuple[str, str]]:
-    """``(signature, paragraph)`` of the public methods and properties *cls* itself defines,
-    qualified by *exported*, the name the namespace exports it under (default: its own).
+_COMPONENT_HOOKS = frozenset({"check", "compose", "kernel", "outbound", "readiness", "senders"})
+"""Component authoring hooks documented on ``Component`` itself, omitted from shipped subclasses."""
 
-    An undocumented override of a base class's method (a shipped component's
-    ``compose()``) is the base's contract, which the base's entry lists.
+_INTERNAL_MEMBERS = frozenset(
+    {
+        "account_shell",
+        "archive",
+        "binaries",
+        "bindings",
+        "built",
+        "built_in",
+        "command",
+        "config",
+        "credential",
+        "declarations",
+        "delivered",
+        "dest",
+        "developed",
+        "development",
+        "device",
+        "entries",
+        "handles",
+        "is_flag",
+        "is_path",
+        "kernel_cmdline",
+        "key_file",
+        "keyring",
+        "listing",
+        "loadable",
+        "local",
+        "location",
+        "loop_unit",
+        "lowered_modes",
+        "manifest",
+        "member",
+        "net_unit",
+        "network_file",
+        "notes",
+        "option",
+        "options",
+        "payload",
+        "pinned",
+        "pipe",
+        "probe_unit",
+        "program",
+        "program_path",
+        "public_keys",
+        "relay",
+        "release_url",
+        "secrets",
+        "security_url",
+        "serial",
+        "series",
+        "severity_text",
+        "shown",
+        "state_directory",
+        "stem",
+        "step",
+        "sudo_rules",
+        "sudoers",
+        "sudoers_file",
+        "to_dict",
+        "tools",
+        "unit_name",
+        "usage",
+        "variables",
+        "volume_directories",
+    }
+)
+"""Compiler/lowering helpers omitted from ``api.md`` so member tables list user-facing API only."""
+
+
+def _is_internal_member(cls: type, name: str, value: object) -> bool:
+    if name in _INTERNAL_MEMBERS or name.startswith("render_"):
+        return True
+    if name in _COMPONENT_HOOKS and cls.__name__ != "Component":
+        if any(base.__name__ == "Component" for base in cls.__mro__[1:]):
+            return True
+    if cls.__name__ in ("AptRepository", "DebianConfig") and name in ("address", "name", "url"):
+        return True
+    return _undocumented_override(cls, name, value)
+
+
+def _members(cls: type, names: _Names, exported: str | None = None) -> list[tuple[str, str]]:
+    """``(signature, paragraph)`` of the user-facing methods and properties *cls* itself defines,
+    qualified by *exported*, the name the namespace exports it under (default: its own).
     """
     found: list[tuple[str, str]] = []
     for name, value in sorted(vars(cls).items()):
         qualified = f"{exported or cls.__name__}.{name}"
-        if name.startswith("_") or _undocumented_override(cls, name, value):
+        if name.startswith("_") or _is_internal_member(cls, name, value):
             continue
         if isinstance(value, property):
             found.append((qualified, _paragraph(value.fget)))

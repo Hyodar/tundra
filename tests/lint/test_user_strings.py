@@ -252,7 +252,7 @@ write them (a fix it cannot express says tundravm sets it)."""
 PUBLIC_RULES = sorted(RULES)
 """The codes an image file can hit: every rule of the registry."""
 DOCS = [REPO_ROOT / "README.md", *sorted((REPO_ROOT / "docs").glob("*.md"))]
-"""The current docs; ``docs/design`` keeps the dated design records as written."""
+"""The user-facing markdown docs."""
 CLI_DOCS = [
     REPO_ROOT / "README.md",
     REPO_ROOT / "docs" / "guide.md",

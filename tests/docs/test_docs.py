@@ -276,12 +276,12 @@ def test_slugs_follow_github() -> None:
 @pytest.mark.parametrize(
     ("page", "limit"),
     [
-        ("README.md", 250),
-        ("docs/terms.md", 800),
+        ("README.md", 360),
+        ("docs/terms.md", 600),
         ("docs/guide.md", 1750),
-        ("docs/howto.md", 1200),
-        ("docs/manual.md", 7890),
-        ("docs/trust.md", 2950),
+        ("docs/howto.md", 1000),
+        ("docs/manual.md", 3200),
+        ("docs/trust.md", 1600),
         ("docs/release.md", 600),
     ],
 )
@@ -291,11 +291,11 @@ def test_pages_stay_short(page: str, limit: int) -> None:
 
 def test_the_guide_pages_share_one_budget() -> None:
     words = {page: len(_text(page).split()) for page in GUIDE_PAGES}
-    assert sum(words.values()) <= 11763, words
+    assert sum(words.values()) <= 6600, words
 
 
 def test_each_task_stays_under_100_words() -> None:
-    sections = re.split(r"^## ", _text("docs/howto.md"), flags=re.M)[1:]
+    sections = re.split(r"^### ", _text("docs/howto.md"), flags=re.M)[1:]
     long = {s.splitlines()[0]: len(s.split()) for s in sections if len(s.split()) > 100}
     assert long == {}
 
