@@ -214,3 +214,9 @@ __marimo__/
 
 # Written by hatch_build.py when tundravm is built
 /src/tundravm/_version.py
+
+# Claude worktrees / local agent state
+.claude/
+
+# Compiled example Go binaries (built inside the image by mkosi, never tracked)
+/examples/attested-node/signer/signer
