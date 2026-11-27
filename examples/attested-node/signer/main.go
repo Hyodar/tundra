@@ -41,6 +41,7 @@ const (
 	nonceHeader     = "X-Tundra-Nonce"
 	maxRequest      = 1 << 20
 	maxResponse     = 64 << 20
+	maxQuoting      = 4
 )
 
 var signed = map[string]bool{
@@ -78,7 +79,16 @@ func main() {
 		log.Printf("the evidence service at %s quotes the key", *socket)
 	}
 	log.Printf("signing as %s, forwarding to %s", p.signer, *upstream)
-	log.Fatal(http.ListenAndServe(*listen, p))
+	server := &http.Server{
+		Addr:              *listen,
+		Handler:           p,
+		MaxHeaderBytes:    16 << 10,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      90 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	log.Fatal(server.ListenAndServe())
 }
 
 // loadKey reads the SEC1 PEM secp256k1 key at path, or at $CREDENTIALS_DIRECTORY/instance-key
@@ -121,6 +131,7 @@ type proxy struct {
 	signer   string
 	client   *http.Client
 	evidence *evidence
+	quoting  chan struct{}
 }
 
 func newProxy(upstream string, key *secp256k1.PrivateKey) *proxy {
@@ -129,6 +140,7 @@ func newProxy(upstream string, key *secp256k1.PrivateKey) *proxy {
 		key:      key,
 		signer:   hex.EncodeToString(key.PubKey().SerializeCompressed()),
 		client:   &http.Client{Timeout: 60 * time.Second},
+		quoting:  make(chan struct{}, maxQuoting),
 	}
 }
 
@@ -151,6 +163,13 @@ func (p *proxy) quote(w http.ResponseWriter, r *http.Request) {
 	nonce, ok := parseNonce(r.URL.Query().Get("nonce"))
 	if !ok {
 		http.Error(w, "pass nonce= 16 to 64 random bytes in hex", http.StatusBadRequest)
+		return
+	}
+	select {
+	case p.quoting <- struct{}{}:
+		defer func() { <-p.quoting }()
+	default:
+		http.Error(w, "the signer is quoting for too many clients: retry in a second", http.StatusServiceUnavailable)
 		return
 	}
 	document, err := p.evidence.issue(nonce)
@@ -195,9 +214,13 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer upstream.Body.Close()
-	response, err := io.ReadAll(io.LimitReader(upstream.Body, maxResponse))
+	response, err := io.ReadAll(io.LimitReader(upstream.Body, maxResponse+1))
 	if err != nil {
 		http.Error(w, "nethermind: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	if len(response) > maxResponse {
+		http.Error(w, "nethermind: response exceeds maximum size", http.StatusBadGateway)
 		return
 	}
 	if sign && upstream.StatusCode == http.StatusOK {
@@ -217,8 +240,12 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request) {
 func (p *proxy) signExchange(method string, params, response, nonce []byte) ([]byte, bool) {
 	var envelope struct {
 		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
 	}
 	if json.Unmarshal(response, &envelope) != nil || len(envelope.Result) == 0 {
+		return nil, false
+	}
+	if errField := bytes.TrimSpace(envelope.Error); len(errField) > 0 && !bytes.Equal(errField, []byte("null")) {
 		return nil, false
 	}
 	message, err := exchange(method, params, envelope.Result, nonce)
@@ -253,13 +280,18 @@ func exchange(method string, params, result, nonce []byte) ([]byte, error) {
 	return bytes.TrimSuffix(out.Bytes(), []byte("\n")), nil
 }
 
-// decodeJSON decodes raw keeping numbers as written, so the message re-encodes them so.
+// decodeJSON decodes raw keeping numbers as written, so the message re-encodes them so,
+// and refuses trailing data after the first JSON value.
 func decodeJSON(raw []byte) (any, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var value any
 	if err := decoder.Decode(&value); err != nil {
 		return nil, err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return nil, errors.New("trailing JSON data")
 	}
 	return value, nil
 }

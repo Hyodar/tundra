@@ -220,3 +220,40 @@ func TestQuote(t *testing.T) {
 		})
 	}
 }
+
+func TestSignExchangeRefusesErrorAndTrailingData(t *testing.T) {
+	key, _ := secp256k1.GeneratePrivateKey()
+	p := newProxy("http://127.0.0.1:1/", key)
+	nonce := make([]byte, 32)
+	if _, ok := p.signExchange("eth_blockNumber", nil,
+		[]byte(`{"jsonrpc":"2.0","id":1,"result":null,"error":{"code":-32601,"message":"nope"}}`), nonce); ok {
+		t.Fatal("signed a response carrying an error field alongside null result")
+	}
+	if _, err := decodeJSON([]byte(`{"a":1}{"b":2}`)); err == nil {
+		t.Fatal("accepted trailing JSON tokens")
+	}
+}
+
+func TestQuoteConcurrencyCap(t *testing.T) {
+	key, _ := secp256k1.GeneratePrivateKey()
+	p := newProxy("http://127.0.0.1:1/", key)
+	p.evidence = &evidence{socket: "/nonexistent", signer: key.PubKey().SerializeCompressed()}
+	for range maxQuoting {
+		p.quoting <- struct{}{}
+	}
+	defer func() {
+		for range maxQuoting {
+			<-p.quoting
+		}
+	}()
+	srv := httptest.NewServer(p)
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/quote?nonce=" + strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503 when quoting slots are full", resp.StatusCode)
+	}
+}

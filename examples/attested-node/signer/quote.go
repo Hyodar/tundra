@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"time"
 )
+
+const maxEvidenceReply = 1 << 20
 
 // evidence asks the image's evidence service (tdxs, on a unix socket) for quotes over the
 // signer's compressed public key, so a client can check that the key signing its responses
@@ -52,7 +55,7 @@ func (e *evidence) issue(nonce []byte) (json.RawMessage, error) {
 		return nil, fmt.Errorf("ask %s for a quote: %w", e.socket, err)
 	}
 	var response issueResponse
-	if err := json.NewDecoder(conn).Decode(&response); err != nil {
+	if err := json.NewDecoder(io.LimitReader(conn, maxEvidenceReply)).Decode(&response); err != nil {
 		return nil, fmt.Errorf("read the quote from %s: %w", e.socket, err)
 	}
 	if response.Error != nil {
