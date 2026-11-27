@@ -124,6 +124,8 @@ class _ImageLike(Protocol):
     @property
     def components(self) -> Sequence[Component]: ...
     @property
+    def ssh(self) -> object: ...
+    @property
     def observability(self) -> object: ...
     @property
     def profiles(self) -> Mapping[str, _ProfileLike]: ...
@@ -140,6 +142,8 @@ def _image_items(image: object) -> tuple[object, ...]:
 
     img = cast(_ImageLike, image)
     items: list[object] = [*img.services, *img.components]
+    if img.ssh is not None:
+        items.append(img.ssh)
     if img.observability is not None:
         items.append(img.observability)
     for profile in img.profiles.values():

@@ -67,7 +67,6 @@ class AttestedTLS(Located):
     """
 
     port: int
-    _: KW_ONLY
     upstream: Endpoint
 
     def __post_init__(self) -> None:
@@ -100,8 +99,8 @@ class TLS(Located):
     """
 
     port: int
-    _: KW_ONLY
     upstream: Endpoint
+    _: KW_ONLY
     certificate: Secret
 
     def __post_init__(self) -> None:

@@ -37,6 +37,7 @@ from ._component import (
     Component,
     ComponentReady,
     Endpoint,
+    EndpointArg,
     Readied,
     ServiceReady,
     ServiceRef,
@@ -191,7 +192,6 @@ class _Lowering:
     """The units of every service the image, its profiles and ``dev=`` declare."""
 
     def __post_init__(self) -> None:
-        from tundravm.components.access import SshAccess
         from tundravm.components.network import Firewall, Network
         from tundravm.components.tee import Tdxs, TeeBase
 
@@ -224,7 +224,7 @@ class _Lowering:
             containers=container_ports(image),
             container_owners=container_owners(image),
             binds=container_binds(image),
-            ssh=self.explicit(SshAccess),
+            ssh=self.ssh_access(),
             rootfs=image.rootfs.layout,
             switchable=bool(
                 getattr(self.explicit(Firewall), "modes", None)
@@ -298,10 +298,20 @@ class _Lowering:
         entries = pinned_hosts((w, e) for w, e in found if not w.startswith("Container("))
         return None if not entries else dm.Hosts(name, entries)
 
+    def ssh_access(self) -> Component | None:
+        """The image's own ``SshAccess``, from ``ssh=`` or ``components=``."""
+        from tundravm.components.access import SshAccess
+
+        if isinstance(self.image.ssh, SshAccess):
+            return self.image.ssh
+        return self.explicit(SshAccess)
+
     def workload(self) -> tuple[object, ...]:
-        """What the image runs beyond its baseline: services, components, observability."""
+        """What the image runs beyond its baseline: services, components, ssh, observability."""
         image = self.image
         found: list[object] = [*image.services, *image.components]
+        if image.ssh is not None:
+            found.append(image.ssh)
         if image.observability is not None:
             found.append(image.observability)
         return tuple(found)
@@ -401,6 +411,8 @@ class _Lowering:
                 continue  # the control plane runs it, accepting the operator's key too
             if not isinstance(component, self.baseline_types):
                 body.extend(self.content(component))
+        if image.ssh is not None and not self.runtime.control_plane:
+            body.extend(self.content(image.ssh))
         if image.observability is not None:
             body.extend(self.content(image.observability))
         for service in image.services:
@@ -745,7 +757,10 @@ class _Lowering:
     def developed(self) -> list[object]:
         """The image's own components a development build holds otherwise: each
         ``SshAccess`` whose logins have ``dev=True`` commands."""
-        return [item for item in self.image.components if _development(item) != item]
+        items: list[object] = list(self.image.components)
+        if self.image.ssh is not None:
+            items.append(self.image.ssh)
+        return [item for item in items if _development(item) != item]
 
     def developed_somewhere(self, variants: Sequence[dm.Variant]) -> None:
         """Refuse a ``dev=True`` command in an image without a development profile."""
@@ -1337,7 +1352,8 @@ class _Lowering:
         }
         values = [("argv", word) for word in item.argv[1:]]
         values += [(f"environment {key}", value) for key, value in item.environment.items()]
-        for where, value in values:
+        for where, raw in values:
+            value = raw.endpoint if isinstance(raw, EndpointArg) else raw
             if not isinstance(value, Endpoint) or value.ready is None:
                 continue
             (handle,) = _handles(value, self.world)

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import KW_ONLY, dataclass, field
-from typing import TYPE_CHECKING
+from dataclasses import KW_ONLY, dataclass, field, replace
+from typing import TYPE_CHECKING, Any
 
 from tundravm._keywords import shown, subject
 from tundravm._location import Located
@@ -24,7 +24,7 @@ from ._storage import TpmSeal, Volume
 from ._values import MANAGEMENT_PORT, Debian, File, Kernel, Mkosi, Package, Tree
 
 if TYPE_CHECKING:
-    from tundravm.components.access import DevAccess
+    from tundravm.components.access import DevAccess, Login, SshAccess
     from tundravm.components.network import Network
     from tundravm.components.observability import Observability
 
@@ -220,6 +220,9 @@ class Image(Located):
     components: Sequence[Component] = ()
     ingress: Sequence[Ingress] = ()
     network: Network | None = None
+    ssh: SshAccess | Login | Sequence[Login] | None = None
+    """SSH access for operators or tenants: a :class:`~tundravm.components.access.Login` (or
+    list of logins) or an :class:`~tundravm.components.access.SshAccess`."""
     users: Sequence[User] = ()
     groups: Sequence[Group] = ()
     kernel: Kernel = field(default_factory=Kernel.default)
@@ -299,7 +302,7 @@ class Image(Located):
                 f"kernel= holds {shown(self.kernel)}, not a Kernel.",
                 hint="kernel=Kernel.default(modules=[...]) or Kernel.build(...)",
             )
-        from tundravm.components.access import DevAccess
+        from tundravm.components.access import DevAccess, Login, SshAccess
         from tundravm.components.network import Network
         from tundravm.components.observability import Observability
 
@@ -309,6 +312,25 @@ class Image(Located):
                 f"network= holds {shown(self.network)}, not a Network.",
                 hint="network=Network(...), from tundravm.components.network",
             )
+        if self.ssh is not None:
+            if isinstance(self.ssh, SshAccess):
+                pass
+            elif isinstance(self.ssh, Login):
+                object.__setattr__(self, "ssh", SshAccess(login=self.ssh))
+            elif (
+                not isinstance(self.ssh, (str, bytes))
+                and isinstance(self.ssh, Sequence)
+                and self.ssh
+                and all(isinstance(item, Login) for item in self.ssh)
+            ):
+                object.__setattr__(self, "ssh", SshAccess(login=tuple(self.ssh)))
+            else:
+                raise _fail(
+                    self,
+                    f"ssh= holds {shown(self.ssh)}, not SshAccess or Login.",
+                    hint='ssh=Login("operator", owner=True, commands={...}) or '
+                    "ssh=SshAccess(keys=[...])",
+                )
         if self.dev is not None and not isinstance(self.dev, DevAccess):
             raise _fail(
                 self,
@@ -425,7 +447,7 @@ class Image(Located):
 
     def _check_runtime(self) -> None:
         """Volumes, secrets and ingress: types, unique names, and what the targets allow."""
-        from tundravm.components.access import DevAccess
+        from tundravm.components.access import DevAccess, SshAccess
 
         for entry in self.components:
             if isinstance(entry, DevAccess):
@@ -434,6 +456,13 @@ class Image(Located):
                     "components= holds DevAccess, which would put debug access in production.",
                     hint="Pass it as dev=DevAccess(...): it then lives in the non-production "
                     "'dev' profile.",
+                )
+            if isinstance(entry, SshAccess) and self.ssh is not None:
+                raise _fail(
+                    self,
+                    "ssh= and components= both declare SSH access.",
+                    hint="Keep ssh=Login(...) or ssh=SshAccess(...), and drop SshAccess from "
+                    "components=.",
                 )
         mounts: dict[str, str] = {}
         for volume in self.volumes:
@@ -539,6 +568,10 @@ class Image(Located):
                 f"dev=DevAccess(...) and a {DEV_PROFILE!r} profile both declare one.",
                 hint="Keep dev=, or write the profile yourself.",
             )
+
+    def with_(self, **changes: Any) -> Image:
+        """Return a copy of this image with *changes* replaced and re-validated."""
+        return replace(self, **changes)
 
 
 BASE_PROFILE = "production"

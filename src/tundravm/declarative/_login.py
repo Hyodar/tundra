@@ -231,6 +231,29 @@ class CommandParam:
         when *emit* is omitted) when placed inline in a :class:`Command`."""
         return cls(name, type=bool, help=help, emit=emit)
 
+    def arg(self, flag: str | None = None) -> CommandParamArg:
+        """Emit this value parameter with *flag* (default: its own name) inline in a
+        :class:`Command` (``["--lines", "{{lines}}"]``, or one word ``"--lines={{lines}}"``
+        when *flag* ends with ``=``)."""
+        if self.is_flag:
+            raise ValidationError(
+                f"CommandParam {self.name}: .arg() is for value params, not boolean flags.",
+                hint=f'Use CommandParam.flag("{self.name}", "-f") directly in Command([...]).',
+            )
+        chosen = self.name if flag is None else flag
+        if flag is None and not self.option:
+            raise ValidationError(
+                f"CommandParam {self.name}: positional params have no option flag; pass the flag "
+                "to .arg(), or place the param bare in Command([...]).",
+                hint=f'Use .arg("--{self.name}") or place the param directly in Command([...]).',
+            )
+        if not isinstance(chosen, str) or not chosen or any(c.isspace() for c in chosen):
+            raise ValidationError(
+                f"CommandParam {self.name}: arg flag {chosen!r} must be one non-empty word.",
+                hint='Pass a flag such as .arg("--lines"), .arg("-n") or .arg("--lines=").',
+            )
+        return CommandParamArg(self, chosen)
+
     @staticmethod
     def _check_name(name: object) -> None:
         if isinstance(name, str) and name.lstrip("-") in _HELP_WORDS:
@@ -460,6 +483,20 @@ class CommandParam:
 
 
 @dataclass(frozen=True, slots=True)
+class CommandParamArg:
+    """An inline :class:`CommandParam` prefixed with its flag for :class:`Command`."""
+
+    param: CommandParam
+    flag: str
+
+    def words(self) -> tuple[str, ...]:
+        hole = f"{{{{{self.param.dest}}}}}"
+        if self.flag.endswith("="):
+            return (f"{self.flag}{hole}",)
+        return (self.flag, hole)
+
+
+@dataclass(frozen=True, slots=True)
 class _Word:
     """A word of ``runs``: literal text and ``{{name}}`` holes, or a flag's word."""
 
@@ -571,7 +608,7 @@ class Command:
     def __init__(
         self,
         params: Sequence[CommandParam] = (),
-        runs: Sequence[str | CommandParam] | None = None,
+        runs: Sequence[str | CommandParam | CommandParamArg] | None = None,
         *,
         sudo: bool = False,
         modes: Sequence[str] = (),
@@ -582,7 +619,8 @@ class Command:
     @overload
     def __init__(
         self,
-        params: list[str | CommandParam] | tuple[str | CommandParam, ...],
+        params: list[str | CommandParam | CommandParamArg]
+        | tuple[str | CommandParam | CommandParamArg, ...],
         /,
         *,
         sudo: bool = False,
@@ -594,9 +632,9 @@ class Command:
     def __init__(
         self,
         params: Sequence[CommandParam]
-        | list[str | CommandParam]
-        | tuple[str | CommandParam, ...] = (),
-        runs: Sequence[str | CommandParam] | None = None,
+        | list[str | CommandParam | CommandParamArg]
+        | tuple[str | CommandParam | CommandParamArg, ...] = (),
+        runs: Sequence[str | CommandParam | CommandParamArg] | None = None,
         *,
         sudo: bool = False,
         modes: Sequence[str] = (),
@@ -658,6 +696,16 @@ class Command:
         seen = {p.dest: p for p in declared if isinstance(p, CommandParam)}
         words: list[object] = []
         for item in runs:
+            if isinstance(item, CommandParamArg):
+                param = item.param
+                existing = seen.get(param.dest)
+                if existing is None:
+                    declared.append(param)
+                    seen[param.dest] = param
+                elif existing != param:
+                    declared.append(param)
+                words.extend(item.words())
+                continue
             if not isinstance(item, CommandParam):
                 words.append(item)
                 continue

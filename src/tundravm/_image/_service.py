@@ -29,6 +29,7 @@ from ._component import (
     Component,
     ComponentReady,
     Endpoint,
+    EndpointArg,
     ServiceReady,
     ServiceRef,
     readiness_of,
@@ -90,11 +91,12 @@ class Built(Protocol):
 type Binding = Credential | Secret
 """What ``credentials=`` takes: a delivered :class:`Secret`, or a fixed-path credential."""
 
-type Argument = str | int | Endpoint | Binding | CredentialArg | Built
+type Argument = str | int | Endpoint | EndpointArg | Binding | CredentialArg | Built
 """What an argv element may be: a word (``port.address`` and ``state / "file"`` are
-words), an ``int`` rendered in decimal, an :class:`Endpoint` rendered as its URL, a
-:class:`Secret` (or :class:`Credential`, or ``secret.arg("--flag=")``) rendered as the path
-the service reads it at, which binds it, or a built binary as the first element."""
+words), an ``int`` rendered in decimal, an :class:`Endpoint` (or ``endpoint.arg("--flag=")``)
+rendered as its URL, a :class:`Secret` (or :class:`Credential`, or ``secret.arg("--flag=")``)
+rendered as the path the service reads it at, which binds it, or a built binary as the first
+element."""
 
 _WORDS = (
     ("a string", '"--flag"'),
@@ -351,7 +353,7 @@ class Service(Located):
                 )
         for argument in self.argv[1:]:
             if isinstance(argument, bool) or not isinstance(
-                argument, (str, int, Endpoint, Secret, Credential, CredentialArg)
+                argument, (str, int, Endpoint, EndpointArg, Secret, Credential, CredentialArg)
             ):
                 raise _fail(
                     self, f"argv= holds {argument!r}, which is not a word.", hint=_WORD_TABLE
@@ -756,6 +758,8 @@ class Service(Located):
                 words.append(built)
             elif isinstance(item, Endpoint):
                 words.append(item.url)
+            elif isinstance(item, EndpointArg):
+                words.append(item.word)
             elif isinstance(item, CredentialArg):
                 words.append(item.word)
             elif isinstance(item, (Secret, Credential)):

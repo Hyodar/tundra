@@ -491,6 +491,12 @@ class RecordingRule(Keywords):
                 hint="Pass export=False to keep the series in the guest.",
             )
 
+    @property
+    def selector(self) -> Selector:
+        """This recorded series as a :class:`Selector`, so later rules reference it by
+        object rather than repeating its name."""
+        return Selector(self.record)
+
 
 @dataclass(frozen=True, slots=True)
 class PrometheusRemoteWrite(Keywords):

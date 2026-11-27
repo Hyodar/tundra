@@ -122,8 +122,12 @@ def probe_units(image: Image) -> frozenset[str]:
 
 
 def _written_components(image: Image) -> list[Component]:
+    from ._image import Component
+
     found: list[Component] = [*image.components]
-    found += [c for c in (image.network, image.observability) if c is not None]
+    found += [
+        c for c in (image.network, image.ssh, image.observability) if isinstance(c, Component)
+    ]
     return found
 
 
@@ -323,7 +327,8 @@ def _logins(image: Image) -> list[dict[str, object]]:
         return found
 
     held: list[tuple[SshAccess, str | None]] = [
-        (item, None) for item in image.components if isinstance(item, SshAccess)
+        *([(image.ssh, None)] if isinstance(image.ssh, SshAccess) else []),
+        *((item, None) for item in image.components if isinstance(item, SshAccess)),
     ]
     for name, profile in image.profiles.items():
         held += [(item, name) for item in profile.add if isinstance(item, SshAccess)]

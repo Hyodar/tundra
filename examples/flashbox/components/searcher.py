@@ -15,9 +15,7 @@ from collections.abc import Iterator, Sequence
 from functools import cached_property
 
 from tundravm import Service
-from tundravm.components import Component, Endpoint
-from tundravm.components.container import Bind, Container, ContainerSsh
-from tundravm.components.observability import UnitMetrics
+from tundravm.components import Bind, Component, Container, ContainerSsh, Endpoint, UnitMetrics
 from tundravm.ports import TCP, UDP
 from tundravm.sources import GoBinary, Local
 from tundravm.storage import VolumeDirectory

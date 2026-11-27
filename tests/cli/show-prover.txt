@@ -19,7 +19,7 @@ Services (2):
     probe      no, a development boot checks container:box
 
 Ingress (1):
-  AttestedTLS(443, upstream=app.endpoint(8080))
+  AttestedTLS(443, app.endpoint(8080))
 
 Content (2):
   Package("busybox")

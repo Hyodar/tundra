@@ -10,8 +10,7 @@ from collections.abc import Iterator
 from urllib.parse import urlsplit
 
 from tundravm import Package, Service
-from tundravm.components import Component, Diagnostic, Endpoint, Resolved, Rule
-from tundravm.components.network import Egress
+from tundravm.components import Component, Diagnostic, Egress, Endpoint, Resolved, Rule
 from tundravm.errors import ValidationError
 from tundravm.ports import TCP, UDP
 from tundravm.secrets import Generated, Secret
@@ -114,7 +113,7 @@ class Lighthouse(Component):
                 "bn",
                 f"--network={self.network}",
                 f"--datadir={datadir}",
-                f"--execution-endpoint={self.execution.url}",
+                self.execution.arg("--execution-endpoint="),
                 self.jwt.arg("--execution-jwt="),
                 "--http",
                 "--http-address=127.0.0.1",

@@ -28,10 +28,12 @@ from tundravm.components import (
     SshAccess,
 )
 from tundravm.errors import ValidationError
-from tundravm.ports import TCP
+from tundravm.ports import TCP, TLS, AttestedTLS
 from tundravm.recipe import load_file
 from tundravm.secrets import Generated, InstanceKey, Secret
 from tundravm.storage import OperatorKey, Volume
+from tundravm.systemd import TcpProbe
+from tundravm.testing import plan
 
 
 def test_components_reexports_match_canonical_submodules() -> None:
@@ -189,3 +191,120 @@ def test_component_supports_cached_property_on_frozen_slotted_subclasses() -> No
     assert comp.heavy == (9000, 1)
     assert calls == 1
     assert SshAccess(login=Login("op", owner=True, commands={"ok": Command(["/usr/bin/true"])}))
+
+
+def test_image_ssh_slot_accepts_login_sequence_or_ssh_access() -> None:
+    data = Volume("data", unlock=OperatorKey())
+    app = Service("app", ["/usr/bin/app"], state=data.directory("app"))
+    login = Login(
+        "op",
+        owner=True,
+        commands={
+            "ok": Command(["/usr/bin/true"]),
+            "sh": Command(["/usr/bin/bash"], dev=True),
+        },
+    )
+    via_components = Image(
+        "demo", services=[app], components=[SshAccess(login=login)], dev=DevAccess(password="x")
+    )
+    via_login = Image("demo", services=[app], ssh=login, dev=DevAccess(password="x"))
+    via_list = Image("demo", services=[app], ssh=[login], dev=DevAccess(password="x"))
+    via_access = Image(
+        "demo", services=[app], ssh=SshAccess(login=login), dev=DevAccess(password="x")
+    )
+
+    expected = {e.path: e.content for e in compile(via_components).entries}
+    for candidate in (via_login, via_list, via_access):
+        assert {e.path: e.content for e in compile(candidate).entries} == expected
+
+    with pytest.raises(ValidationError, match="ssh= and components= both declare SSH access"):
+        Image("both", services=[app], components=[SshAccess(login=login)], ssh=login)
+
+    with pytest.raises(ValidationError, match="ssh= holds"):
+        Image("bad", ssh="op")  # type: ignore[arg-type]
+
+
+def test_image_with_replaces_fields_and_revalidates() -> None:
+    base = Image("demo", packages=["curl"])
+    derived = base.with_(name="staging", dev=DevAccess(password="tdx"))
+    assert derived.name == "staging"
+    assert derived.packages == ("curl",)
+    assert derived.dev == DevAccess(password="tdx")
+    with pytest.raises(ValidationError):
+        base.with_(name="bad/name")
+
+
+def test_endpoint_at_and_arg_preserve_implied_readiness() -> None:
+    api = Service("api", ["/usr/bin/api"], readiness=TcpProbe(8080))
+    ep = api.endpoint(8080)
+    sync_ep = ep.at("/eth/v1/node/syncing")
+    assert sync_ep.url == "http://127.0.0.1:8080/eth/v1/node/syncing"
+    assert sync_ep.ready == ep.ready
+
+    client = Service(
+        "client",
+        ["/usr/bin/client", ep.arg("--upstream="), sync_ep],
+    )
+    assert client.command() == (
+        "/usr/bin/client",
+        "--upstream=http://127.0.0.1:8080/",
+        "http://127.0.0.1:8080/eth/v1/node/syncing",
+    )
+    unit = plan(Image("demo", services=[api, client])).service("client")
+    assert unit.requires("api-ready.service")
+    arg_only = Service("arg-only", ["/usr/bin/client", ep.arg("--upstream=")])
+    assert (
+        plan(Image("demo", services=[api, arg_only]))
+        .service("arg-only")
+        .requires("api-ready.service")
+    )
+
+
+def test_command_param_arg_expands_option_pair_and_joined_flag() -> None:
+    lines = CommandParam.int("--lines", min=1, max=10000, default=200, help="tail lines")
+    pair = Command(["/usr/bin/tail", lines.arg(), "/var/log/a"])
+    explicit = Command(params=[lines], runs=["/usr/bin/tail", "--lines", "{{lines}}", "/var/log/a"])
+    assert pair == explicit
+
+    short = Command(["/usr/bin/tail", lines.arg("-n"), "/var/log/a"])
+    assert short.runs == ("/usr/bin/tail", "-n", "{{lines}}", "/var/log/a")
+
+    joined = Command(["/usr/bin/tail", lines.arg("--lines="), "/var/log/a"])
+    assert joined.runs == ("/usr/bin/tail", "--lines={{lines}}", "/var/log/a")
+
+    with pytest.raises(ValidationError, match="not boolean flags"):
+        CommandParam.flag("--follow").arg()
+
+    with pytest.raises(ValidationError, match="positional params have no option flag"):
+        CommandParam.choice("mode", ["a", "b"]).arg()
+
+
+def test_recording_rule_selector_and_promql_combinators() -> None:
+    app = Service("app", ["/usr/bin/app"])
+    cpu_ratio = RecordingRule(
+        "app:cpu_ratio",
+        f"{app.metrics.cpu_seconds.rate('5m').sum()} / {HostMetrics.cpus}",
+        export=False,
+    )
+    assert cpu_ratio.expr == (
+        'sum(rate(tundravm_unit_cpu_seconds_total{unit="app.service"}[5m]))'
+        ' / count(node_cpu_seconds_total{mode="idle"})'
+    )
+    assert app.metrics.active.max() == 'max(tundravm_unit_active{unit="app.service"})'
+    assert cpu_ratio.selector.avg_over("15m").under(0.8) == (
+        "avg_over_time(app:cpu_ratio[15m]) < bool 0.8"
+    )
+    assert cpu_ratio.selector.max_over("10m", offset="5m").under(0.7) == (
+        "max_over_time(app:cpu_ratio[10m] offset 5m) < bool 0.7"
+    )
+    with pytest.raises(ValidationError, match="PromQL duration"):
+        cpu_ratio.selector.avg_over("bad")
+
+
+def test_ingress_accepts_positional_or_keyword_upstream() -> None:
+    app = Service("app", ["/usr/bin/app"], readiness=TcpProbe(8080))
+    cert = Secret("tls")
+    assert AttestedTLS(443, app.endpoint(8080)) == AttestedTLS(443, upstream=app.endpoint(8080))
+    assert TLS(443, app.endpoint(8080), certificate=cert) == TLS(
+        443, upstream=app.endpoint(8080), certificate=cert
+    )

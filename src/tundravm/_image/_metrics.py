@@ -28,6 +28,15 @@ def _label(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _check_window(where: str, value: object, *, label: str = "window") -> str:
+    if not isinstance(value, str) or not _WINDOW.fullmatch(value):
+        raise ValidationError(
+            f"{where}: {label}={value!r} is not a PromQL duration.",
+            hint='Pass a duration such as "5m" or "15m".',
+        )
+    return value
+
+
 class Selector(str):
     """A PromQL selector, as the text a rule's expression holds:
     ``tundravm_unit_active{unit="searcher.service"}``.
@@ -35,7 +44,9 @@ class Selector(str):
     A selector of bytes compares with a size in binary units: ``.over("128Gi")`` is
     ``... > bool 137438953472``, ``.under("10Gi")`` is ``... < bool 10737418240`` (1 while
     true, else 0). Any other selector compares with a number: ``.under(0.9)`` is
-    ``... < bool 0.9``, ``.over(0)`` is ``... > bool 0``.
+    ``... < bool 0.9``, ``.over(0)`` is ``... > bool 0``. Composable helpers such as
+    ``.max()``, ``.sum()``, ``.rate("5m")``, ``.avg_over("15m")`` and
+    ``.max_over("10m", offset="5m")`` return a :class:`Selector` so comparisons chain.
     """
 
     in_bytes: bool
@@ -45,7 +56,7 @@ class Selector(str):
         self.in_bytes = in_bytes
         return self
 
-    def _compare(self, method: str, op: str, threshold: str | int | float) -> str:
+    def _compare(self, method: str, op: str, threshold: str | int | float) -> Selector:
         if self.in_bytes:
             found = _SIZE.fullmatch(threshold) if isinstance(threshold, str) else None
             if found is None:
@@ -53,7 +64,7 @@ class Selector(str):
                     f"Selector.{method}: {threshold!r} is not a size in binary units.",
                     hint='Write "128Gi" or "2048MiB": Ki, Mi, Gi or Ti, with or without B.',
                 )
-            return f"{self} {op} bool {int(found[1]) * _FACTORS[found[2]]}"
+            return Selector(f"{self} {op} bool {int(found[1]) * _FACTORS[found[2]]}")
         if isinstance(threshold, str):
             raise ValidationError(
                 f"{self} is not in bytes, so .{method}({threshold!r}) compares nothing "
@@ -65,15 +76,48 @@ class Selector(str):
                 f"Selector.{method}: {threshold!r} is not a number.",
                 hint=f"Pass an int or float such as .{method}(0.9).",
             )
-        return f"{self} {op} bool {threshold}"
+        return Selector(f"{self} {op} bool {threshold}")
 
-    def over(self, threshold: str | int | float) -> str:
+    def over(self, threshold: str | int | float) -> Selector:
         """``SELECTOR > bool VALUE``: a binary size (``"128Gi"``) for bytes, else a number."""
         return self._compare("over", ">", threshold)
 
-    def under(self, threshold: str | int | float) -> str:
+    def under(self, threshold: str | int | float) -> Selector:
         """``SELECTOR < bool VALUE``: a binary size (``"10Gi"``) for bytes, else a number."""
         return self._compare("under", "<", threshold)
+
+    def max(self) -> Selector:
+        """``max(SELECTOR)``."""
+        return Selector(f"max({self})", in_bytes=self.in_bytes)
+
+    def sum(self) -> Selector:
+        """``sum(SELECTOR)``."""
+        return Selector(f"sum({self})", in_bytes=self.in_bytes)
+
+    def rate(self, window: str) -> Selector:
+        """``rate(SELECTOR[window])``."""
+        checked = _check_window("Selector.rate", window)
+        return Selector(f"rate({self}[{checked}])")
+
+    def avg_over(self, window: str, *, offset: str | None = None) -> Selector:
+        """``avg_over_time(SELECTOR[window])`` (with optional ``offset``)."""
+        checked = _check_window("Selector.avg_over", window)
+        tail = (
+            ""
+            if offset is None
+            else f" offset {_check_window('Selector.avg_over', offset, label='offset')}"
+        )
+        return Selector(f"avg_over_time({self}[{checked}]{tail})", in_bytes=self.in_bytes)
+
+    def max_over(self, window: str, *, offset: str | None = None) -> Selector:
+        """``max_over_time(SELECTOR[window])`` (with optional ``offset``)."""
+        checked = _check_window("Selector.max_over", window)
+        tail = (
+            ""
+            if offset is None
+            else f" offset {_check_window('Selector.max_over', offset, label='offset')}"
+        )
+        return Selector(f"max_over_time({self}[{checked}]{tail})", in_bytes=self.in_bytes)
 
 
 class HostMetrics:

@@ -169,6 +169,7 @@ Image(
     components: Sequence[Component] = (),
     ingress: Sequence[Ingress] = (),
     network: Network | None = None,
+    ssh: SshAccess | Login | Sequence[Login] | None = None,
     users: Sequence[User] = (),
     groups: Sequence[Group] = (),
     kernel: Kernel = Kernel.default(),
@@ -182,6 +183,10 @@ Image(
 ```
 
 A confidential VM image: what it runs, and nothing about how it is built.
+
+| Member | Does |
+|---|---|
+| `Image.with_(**changes: Any) -> Image` | Return a copy of this image with *changes* replaced and re-validated. |
 
 ### `Kernel`
 
@@ -417,7 +422,7 @@ Ports: what a service exposes and how traffic reaches it.
 *dataclass*
 
 ```python
-AttestedTLS(port: int, *, upstream: Endpoint)
+AttestedTLS(port: int, upstream: Endpoint)
 ```
 
 The confidential ingress: TLS on *port*, relayed to *upstream* on the loopback.
@@ -445,7 +450,7 @@ An inbound TCP port: `Service(expose=[TCP(8080)])` opens it in the firewall.
 *dataclass*
 
 ```python
-TLS(port: int, *, upstream: Endpoint, certificate: Secret)
+TLS(port: int, upstream: Endpoint, *, certificate: Secret)
 ```
 
 Ordinary HTTPS on *port*, relayed to *upstream*, with a *certificate* you deliver.
@@ -741,6 +746,8 @@ Where a component answers, with its readiness: an export a caller can wire.
 | Member | Does |
 |---|---|
 | `Endpoint.address` | `host:port`, with an IPv6 host in brackets. |
+| `Endpoint.arg(prefix: str) -> EndpointArg` | `<prefix><url>` as an argv word (`execution.arg("--execution-endpoint=")`) that keeps this endpoint's implied readiness dependency. |
+| `Endpoint.at(path: str) -> Endpoint` | The same address at *path* (`lighthouse.http.at("/eth/v1/node/syncing")`), preserving its readiness and provider. |
 | `Endpoint.loopback` | Whether only the image itself can reach it (`127.0.0.0/8`, `::1`, `localhost`). |
 | `Endpoint.url` | `scheme://host:port/path`. |
 | `Endpoint.with_scheme(scheme: str) -> Endpoint` | The same address under *scheme* (`ws` for a JSON-RPC server's WebSocket). |
@@ -996,8 +1003,8 @@ The ways in for people: `SshAccess` (root, and each non-root `Login` with its `C
 
 ```python
 Command(
-    params: Sequence[CommandParam] | list[str | CommandParam] | tuple[str | CommandParam, ...] = (),
-    runs: Sequence[str | CommandParam] | None = None,
+    params: Sequence[CommandParam] | list[str | CommandParam | CommandParamArg] | tuple[str | CommandParam | CommandParamArg, ...] = (),
+    runs: Sequence[str | CommandParam | CommandParamArg] | None = None,
     *,
     sudo: bool = False,
     modes: Sequence[str] = (),
@@ -1030,6 +1037,7 @@ A param of a `Command`, as `add_argument` takes it: `CommandParam("--lines", typ
 
 | Member | Does |
 |---|---|
+| `CommandParam.arg(flag: str \| None = None) -> CommandParamArg` | Emit this value parameter with *flag* (default: its own name) inline in a `Command` (`["--lines", "{{lines}}"]`, or one word `"--lines={{lines}}"` when *flag* ends with `=`). |
 | `CommandParam.choice(name: str, choices: Sequence[str], *, default: str \| None = None, help: str \| None = None) -> CommandParam` | A parameter restricted to fixed *choices*: `CommandParam.choice("mode", ["production", "maintenance"])`. |
 | `CommandParam.flag(name: str, emit: str \| None = None, *, help: str \| None = None) -> CommandParam` | A boolean option: `CommandParam.flag("--follow", "-f")` emits `-f` (or *name* when *emit* is omitted) when placed inline in a `Command`. |
 | `CommandParam.int(name: str, *, min: int, max: int, default: int \| None = None, help: str \| None = None) -> CommandParam` | A bounded whole-number parameter: `CommandParam.int("--lines", min=1, max=10000, default=200)`. |
@@ -1288,6 +1296,10 @@ RecordingRule(record: str, expr: str, *, export: bool = True)
 
 A series the guest computes from others: `RecordingRule("node:up", "min(up)")`.
 
+| Member | Does |
+|---|---|
+| `RecordingRule.selector` | This recorded series as a `Selector`, so later rules reference it by object rather than repeating its name. |
+
 ### `Selector`
 
 *class*
@@ -1300,8 +1312,13 @@ A PromQL selector, as the text a rule's expression holds: `tundravm_unit_active{
 
 | Member | Does |
 |---|---|
-| `Selector.over(threshold: str \| int \| float) -> str` | `SELECTOR > bool VALUE`: a binary size (`"128Gi"`) for bytes, else a number. |
-| `Selector.under(threshold: str \| int \| float) -> str` | `SELECTOR < bool VALUE`: a binary size (`"10Gi"`) for bytes, else a number. |
+| `Selector.avg_over(window: str, *, offset: str \| None = None) -> Selector` | `avg_over_time(SELECTOR[window])` (with optional `offset`). |
+| `Selector.max() -> Selector` | `max(SELECTOR)`. |
+| `Selector.max_over(window: str, *, offset: str \| None = None) -> Selector` | `max_over_time(SELECTOR[window])` (with optional `offset`). |
+| `Selector.over(threshold: str \| int \| float) -> Selector` | `SELECTOR > bool VALUE`: a binary size (`"128Gi"`) for bytes, else a number. |
+| `Selector.rate(window: str) -> Selector` | `rate(SELECTOR[window])`. |
+| `Selector.sum() -> Selector` | `sum(SELECTOR)`. |
+| `Selector.under(threshold: str \| int \| float) -> Selector` | `SELECTOR < bool VALUE`: a binary size (`"10Gi"`) for bytes, else a number. |
 
 ### `SigV4`
 
@@ -2375,10 +2392,10 @@ AddressFamilies = Literal['inet', 'inet+netlink', 'unix', 'none', 'any']
 *alias*
 
 ```python
-Argument = str | int | Endpoint | Binding | CredentialArg | Built
+Argument = str | int | Endpoint | EndpointArg | Binding | CredentialArg | Built
 ```
 
-What an argv element may be: a word (`port.address` and `state / "file"` are words), an `int` rendered in decimal, an `Endpoint` rendered as its URL, a `Secret` (or `Credential`, or `secret.arg("--flag=")`) rendered as the path the service reads it at, which binds it, or a built binary as the first element.
+What an argv element may be: a word (`port.address` and `state / "file"` are words), an `int` rendered in decimal, an `Endpoint` (or `endpoint.arg("--flag=")`) rendered as its URL, a `Secret` (or `Credential`, or `secret.arg("--flag=")`) rendered as the path the service reads it at, which binds it, or a built binary as the first element.
 
 ### `Binding`
 

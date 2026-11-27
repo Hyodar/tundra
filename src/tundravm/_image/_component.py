@@ -36,6 +36,7 @@ __all__ = [
     "Component",
     "ComponentReady",
     "Endpoint",
+    "EndpointArg",
     "ServiceReady",
     "ServiceRef",
     "builds_with_network",
@@ -185,11 +186,60 @@ class Endpoint(Keywords):
     def with_scheme(self, scheme: str) -> Endpoint:
         """The same address under *scheme* (``ws`` for a JSON-RPC server's WebSocket)."""
         return Endpoint(
-            self.host, self.port, self.path, scheme, ready=self.ready, provider=self.provider
+            self.host,
+            self.port,
+            self.path,
+            scheme,
+            ready=self.ready,
+            provider=self.provider,
+            export=self.export,
         )
+
+    def at(self, path: str) -> Endpoint:
+        """The same address at *path* (``lighthouse.http.at("/eth/v1/node/syncing")``),
+        preserving its readiness and provider."""
+        return Endpoint(
+            self.host,
+            self.port,
+            path,
+            self.scheme,
+            ready=self.ready,
+            provider=self.provider,
+            export=self.export,
+        )
+
+    def arg(self, prefix: str) -> EndpointArg:
+        """``<prefix><url>`` as an argv word (``execution.arg("--execution-endpoint=")``)
+        that keeps this endpoint's implied readiness dependency."""
+        return EndpointArg(prefix, self)
 
     def __str__(self) -> str:
         return self.url
+
+
+@dataclass(frozen=True, slots=True)
+class EndpointArg:
+    """An argv word that embeds an :class:`Endpoint`'s URL after a flag prefix, such as
+    ``execution.arg("--execution-endpoint=")``, so a :class:`~tundravm.Service` renders
+    the flag and still tracks the endpoint's readiness dependency."""
+
+    prefix: str
+    endpoint: Endpoint
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.prefix, str) or "\n" in self.prefix:
+            raise ValidationError(
+                f"EndpointArg: prefix {self.prefix!r} must be one line of text.",
+                hint='Pass a flag prefix such as endpoint.arg("--upstream=").',
+            )
+
+    @property
+    def word(self) -> str:
+        """The rendered argv word: ``<prefix><url>``."""
+        return f"{self.prefix}{self.endpoint.url}"
+
+    def __str__(self) -> str:
+        return self.word
 
 
 @dataclass(frozen=True, slots=True)

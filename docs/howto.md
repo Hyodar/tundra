@@ -129,27 +129,26 @@ On clouds, use `deploy switch`. Every switch is extended into RTMR3 (requires [L
 
 <!-- fragment -->
 ```python
-from tundravm.components import Command, CommandParam, Login, SshAccess
+from tundravm.components import Command, CommandParam, Login
 
-ssh = SshAccess(
-    login=Login(
-        "tenant",
-        owner=True,
-        commands={
-            "logs": Command(
-                [
-                    "/usr/bin/tail",
-                    "--lines",
-                    CommandParam.int("--lines", min=1, max=10000, default=200, help="tail lines"),
-                    CommandParam.flag("--follow", "-f", help="follow output"),
-                    "/var/log/app.log",
-                ],
-                help="stream app logs",
-            ),
-        },
-    )
+operator = Login(
+    "tenant",
+    owner=True,
+    commands={
+        "logs": Command(
+            [
+                "/usr/bin/tail",
+                CommandParam.int("--lines", min=1, max=10000, default=200, help="tail lines").arg(),
+                CommandParam.flag("--follow", "-f", help="follow output"),
+                "/var/log/app.log",
+            ],
+            help="stream app logs",
+        ),
+    },
 )
 ```
+
+Pass `ssh=operator` to `Image(...)`, then invoke commands over SSH:
 
 ```console
 $ tundravm ssh attested-node-1 logs --lines 500 --follow

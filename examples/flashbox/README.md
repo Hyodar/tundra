@@ -8,7 +8,7 @@ Ports Flashbots' `flashbox-l1` searcher sandbox (BoB, commit `09c7576`) to one t
 |---|---|
 | podman, `init-container.sh` | `Searcher(...)` composing `Container("bob", ssh=, expose=, egress=, modes=, binds=)` |
 | `init-firewall.sh`, `toggle`, `firewall-config` | `Network(modes={"production": Mode(), "maintenance": Mode(ingress=[searcher.ssh])})` + `network.commands.switch` |
-| `searchersh.c`, `99-searcher`, dropbear | `Login("searcher", owner=True, commands={...})` with inline `CommandParam.int`/`.flag` and `dev=True` shell |
+| `searchersh.c`, `99-searcher`, dropbear | `Image(..., ssh=Login("searcher", owner=True, commands={...}))` with inline `CommandParam.int(...).arg()`, `.flag()`, and `dev=True` shell |
 | tdx-init, `persistent-mount.service` | `Volume("data", unlock=OperatorKey())` |
 | `lighthouse.service`, `lighthouse_logs` | `Lighthouse(disable_quic=, logs=, ...)`, `Generated("jwt")`, `Searcher(logs_from=)` |
 | Container execution client | `Nethermind(expose_p2p=True)` on the host, relayed via `Searcher(rpc=nethermind.rpc)` |

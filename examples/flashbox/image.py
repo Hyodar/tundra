@@ -24,7 +24,6 @@ from tundravm.components import (
     PrometheusRemoteWrite,
     Proxy,
     SigV4,
-    SshAccess,
 )
 from tundravm.secrets import Generated, Secret
 from tundravm.sources import Git
@@ -59,30 +58,27 @@ searcher = Searcher(
 )
 
 network = Network(modes={"production": Mode(), "maintenance": Mode(ingress=[searcher.ssh])})
-ssh = SshAccess(
-    login=Login(
-        "searcher",
-        owner=True,
-        help="operate the flashbox searcher",
-        commands={
-            "status": network.commands.status,
-            "toggle": network.commands.switch,
-            "logs": Command(
-                [
-                    "/usr/bin/tail",
-                    "--lines",
-                    CommandParam.int(
-                        "--lines", min=1, max=10000, default=200, help="lines from the end"
-                    ),
-                    CommandParam.flag("--follow", "-f", help="keep printing as the file grows"),
-                    searcher.logs,
-                ],
-                help="the searcher's delayed output",
-            ),
-            "reboot": Command(["/usr/bin/systemctl", "reboot"], sudo=True, help="reboot the VM"),
-            "shell": Command(["/usr/bin/bash"], dev=True, help="a shell as searcher"),
-        },
-    )
+operator = Login(
+    "searcher",
+    owner=True,
+    help="operate the flashbox searcher",
+    commands={
+        "status": network.commands.status,
+        "toggle": network.commands.switch,
+        "logs": Command(
+            [
+                "/usr/bin/tail",
+                CommandParam.int(
+                    "--lines", min=1, max=10000, default=200, help="lines from the end"
+                ).arg(),
+                CommandParam.flag("--follow", "-f", help="keep printing as the file grows"),
+                searcher.logs,
+            ],
+            help="the searcher's delayed output",
+        ),
+        "reboot": Command(["/usr/bin/systemctl", "reboot"], sudo=True, help="reboot the VM"),
+        "shell": Command(["/usr/bin/bash"], dev=True, help="a shell as searcher"),
+    },
 )
 metrics = PrometheusRemoteWrite(
     url="https://metrics.flashbox.example/api/v1/write",
@@ -113,8 +109,9 @@ image = Image(
     "flashbox",
     base=Debian("trixie", snapshot="20261018T143805Z"),
     sysctl={"vm.max_map_count": 2097152},
-    components=[nethermind, lighthouse, searcher, ssh],
+    components=[nethermind, lighthouse, searcher],
     network=network,
+    ssh=operator,
     kernel=kernel,
     rootfs=RootFS.verity(),
     observability=Observability(metrics=metrics, proxy=Proxy("10.88.0.100", 443, passthrough=True)),
