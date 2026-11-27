@@ -60,7 +60,7 @@ class Network(Component):
     Component name: ``network``.
     """
 
-    dhcp: bool = True
+    dhcp: bool | None = None
     static: StaticAddress | None = None
     egress: Egress | Open | None = None
     modes: Mapping[str, Mode] = FrozenMap()
@@ -68,16 +68,18 @@ class Network(Component):
     dns: Sequence[str] = du.TEE_RESOLVERS
 
     def __post_init__(self) -> None:
-        if not isinstance(self.dhcp, bool):
+        if self.dhcp is not None and not isinstance(self.dhcp, bool):
             raise ValidationError(
                 "Network: dhcp= must be True or False.",
-                hint="Pass dhcp=True, or dhcp=False with static=.",
+                hint="Pass dhcp=True, or static=StaticAddress(...).",
             )
         if self.static is not None and not isinstance(self.static, StaticAddress):
             raise ValidationError(
                 "Network: static= must be a StaticAddress or None.",
                 hint="Pass static=StaticAddress('10.0.0.5/24', gateway='10.0.0.1').",
             )
+        dhcp = (self.static is None) if self.dhcp is None else self.dhcp
+        object.__setattr__(self, "dhcp", dhcp)
         if self.egress is not None and not isinstance(self.egress, (Egress, Open)):
             raise ValidationError(
                 "Network: egress= must be an Egress, Open() or None.",
@@ -124,7 +126,7 @@ class Network(Component):
 
     def compose(self) -> Iterator[object]:
         network = du.Network(
-            dhcp=self.dhcp,
+            dhcp=bool(self.dhcp),
             interfaces=tuple(self.interfaces),
             static=self.static,
             dns=tuple(self.dns),

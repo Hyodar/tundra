@@ -31,7 +31,7 @@ $ tundravm check --tree mkosi
 Add a `Profile` to `Image(profiles=...)` (see [stage 6](guide.md#6-operating-it)) and build it with `tundravm build --profile staging`:
 
 - `add=[...]` appends packages, files, services, or components.
-- `changes=[...]` edits or removes existing declarations (`svc.ref.edit(...)`, `svc.ref.remove()`).
+- `changes=[...]` edits or removes existing declarations (`svc.edit(...)`, `svc.remove()`).
 - `production=False` marks builds as development builds.
 
 ### Build a hardened custom kernel

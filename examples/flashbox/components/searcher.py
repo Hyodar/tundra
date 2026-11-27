@@ -58,10 +58,7 @@ class Searcher(Component):
             egress=EGRESS,
             modes=MODES,
             requires=[self.rpc],
-            binds=[
-                Bind(self.input, writable=True),
-                *(Bind(directory) for directory in self.logs_from),
-            ],
+            binds=[Bind(self.input, writable=True), *self.logs_from],
         )
 
     @property
@@ -83,7 +80,7 @@ class Searcher(Component):
     @property
     def logs(self) -> str:
         """The delayed log, the only one the operator reads."""
-        return self.delayed / "output.log"
+        return self.delayed.file("output.log")
 
     def compose(self) -> Iterator[object]:
         container = self.container
@@ -93,7 +90,7 @@ class Searcher(Component):
             "delay-pipe",
             [
                 GoBinary(channels, package="./cmd/delay-pipe"),
-                self.state / "bob.log",
+                self.state.file("bob.log"),
                 self.logs,
                 self.delay,
             ],
@@ -109,7 +106,7 @@ class Searcher(Component):
                 "-listen",
                 INPUT_TCP.address,
                 "-socket",
-                self.input / "input.sock",
+                self.input.file("input.sock"),
                 "-key",
                 container.host_key,
                 "-pin",

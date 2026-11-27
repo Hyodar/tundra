@@ -25,7 +25,7 @@ from tundravm.diagnostics import Rule
 from tundravm.errors import ValidationError
 
 from .._keywords import Keywords
-from ._change import Ref
+from ._change import Edit, Ref, Remove
 from ._values import Egress, KernelFragment, KernelPatch, Readiness
 
 if TYPE_CHECKING:
@@ -285,6 +285,14 @@ class ServiceRef(Keywords):
         if self.service is not None:
             return self.service.ref
         return Ref(None, dm.Ref("Service", (self.unit,)))
+
+    def edit(self, **fields: object) -> Edit:
+        """Profile change: override fields of this service in ``Profile(changes=[...])``."""
+        return self.ref.edit(**fields)
+
+    def remove(self) -> Remove:
+        """Profile change: drop this service in ``Profile(changes=[...])``."""
+        return self.ref.remove()
 
 
 # ── The base class ──────────────────────────────────────────────────────

@@ -23,7 +23,7 @@ from tundravm.declarative.model import Calendar, DropIn, Every, Listen, UnitOutp
 from tundravm.declarative.systemd import CEILINGS, Hardening
 from tundravm.errors import ValidationError
 
-from ._change import Ref
+from ._change import Edit, Ref, Remove
 from ._component import (
     BootReady,
     Component,
@@ -731,6 +731,14 @@ class Service(Located):
         """What a :class:`~tundravm.Profile` change targets."""
         kind = "Task" if self.timer is not None else "Service" if self.package is None else "Unit"
         return Ref(self, dm.Ref(kind, (self.unit_name,)))
+
+    def edit(self, **fields: object) -> Edit:
+        """Profile change: override fields of this service in ``Profile(changes=[...])``."""
+        return self.ref.edit(**fields)
+
+    def remove(self) -> Remove:
+        """Profile change: drop this service in ``Profile(changes=[...])``."""
+        return self.ref.remove()
 
     @property
     def stem(self) -> str:

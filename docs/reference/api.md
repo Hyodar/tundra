@@ -142,7 +142,9 @@ A file in the image: `File.text(path, text)` or `File.copy(src, dst)`.
 | Member | Does |
 |---|---|
 | `File.copy(src: str \| Path, dst: str, *, mode: int \| None = None, owner: str \| None = None) -> File` | The host file *src*, read when the image lowers, shipped at *dst*. A relative *src* is beside the file that declares it, as `Local` is, not the working directory. |
+| `File.edit(**fields: object) -> Edit` | Profile change: override fields of this file in `Profile(changes=[...])`. |
 | `File.ref` | What a `Profile` change targets. |
+| `File.remove() -> Remove` | Profile change: drop this file in `Profile(changes=[...])`. |
 | `File.text(path: str, text: str, *, mode: int = 0o644, owner: str \| None = None) -> File` | The UTF-8 text *text* at *path*. |
 
 ### `Group`
@@ -294,6 +296,7 @@ A runtime package: `Package("curl")`, `Package("nftables", backports=True)`.
 | Member | Does |
 |---|---|
 | `Package.ref` | What a `Profile` change targets. |
+| `Package.remove() -> Remove` | Profile change: drop this package in `Profile(changes=[...])`. |
 
 ### `Profile`
 
@@ -368,11 +371,13 @@ A program the image runs, as its own user, in a tested sandbox.
 
 | Member | Does |
 |---|---|
+| `Service.edit(**fields: object) -> Edit` | Profile change: override fields of this service in `Profile(changes=[...])`. |
 | `Service.endpoint(port: int, *, path: str = '/', scheme: str = 'http') -> Endpoint` | Where this service answers on the loopback, with its readiness: what an ingress fronts (`upstream=app.endpoint(8080)`) or a dependent requires. It opens no port and changes no listen address. |
 | `Service.metrics` | Its unit's series as PromQL selectors, for a `RecordingRule`: `f"max({app.metrics.active})"`. |
 | `Service.packaged(name: str, *, package: str \| None = None, hardening: Sandbox = 'static', requires: Sequence[Requirement] = (), readiness: TcpProbe \| HttpProbe \| None = None, expose: Sequence[PortValue] = (), unit: DropIn \| None = None) -> Service` | The unit *name* the Debian *package* ships (default: the unit's stem), enabled and run under `hardening=`, which replaces the package's own sandbox. |
 | `Service.ready` | "This service is ready": what another service's `requires=` takes. |
 | `Service.ref` | What a `Profile` change targets. |
+| `Service.remove() -> Remove` | Profile change: drop this service in `Profile(changes=[...])`. |
 
 ### `Tree`
 
@@ -392,7 +397,9 @@ The host directory *src* shipped at *dst*, keeping each file's permission bits. 
 
 | Member | Does |
 |---|---|
+| `Tree.edit(**fields: object) -> Edit` | Profile change: override fields of this tree in `Profile(changes=[...])`. |
 | `Tree.ref` | What a `Profile` change targets. |
+| `Tree.remove() -> Remove` | Profile change: drop this tree in `Profile(changes=[...])`. |
 
 ### `User`
 
@@ -583,7 +590,7 @@ The sandbox a generated unit runs in: one field per knob, and reviewed presets. 
 *dataclass*
 
 ```python
-HttpProbe(url: str, *, timeout: str = '90s', interval: str = '500ms')
+HttpProbe(url: str | Endpoint, *, timeout: str = '90s', interval: str = '500ms')
 ```
 
 Readiness: the service answers *url* with a 2xx, polled every *interval* until *timeout*, both systemd time spans.
@@ -656,7 +663,7 @@ How a service is stopped: `Shutdown(timeout="120s", signal="SIGINT")`.
 
 ```python
 TcpProbe(
-    port: int,
+    port: int | TCP | Endpoint,
     *,
     host: str = '127.0.0.1',
     timeout: str = '90s',
@@ -812,9 +819,11 @@ A service a component composed, named from outside: `node.service("node")`.
 
 | Member | Does |
 |---|---|
+| `ServiceRef.edit(**fields: object) -> Edit` | Profile change: override fields of this service in `Profile(changes=[...])`. |
 | `ServiceRef.endpoint(port: int, *, path: str = '/', scheme: str = 'http') -> Endpoint` | Where that service answers on the loopback, with its readiness, as `Service.endpoint` gives it: what a component exports (`self.service("app").endpoint(8080)`). It opens no port. |
 | `ServiceRef.ready` | The readiness handle of that service. |
 | `ServiceRef.ref` | The reference a profile change targets. |
+| `ServiceRef.remove() -> Remove` | Profile change: drop this service in `Profile(changes=[...])`. |
 
 ## tundravm.components.tee
 
@@ -953,7 +962,7 @@ One mode of `Firewall(modes={...})`: the ports it opens (*ingress*), what it may
 ```python
 Network(
     *,
-    dhcp: bool = True,
+    dhcp: bool | None = None,
     static: StaticAddress | None = None,
     egress: Egress | Open | None = None,
     modes: Mapping[str, Mode] = {},
@@ -1152,7 +1161,7 @@ Container(
     probe: TcpProbe | None = None,
     ssh: ContainerSsh | None = None,
     hardening: Sandbox = 'static',
-    binds: Sequence[Bind] = (),
+    binds: Sequence[Bind | VolumeDirectory] = (),
     credentials: Sequence[Secret | Generated] = (),
 )
 ```
@@ -1446,6 +1455,8 @@ A directory on a `Volume`: `data.directory("app")`, bound as a state. `state / "
 
 | Member | Does |
 |---|---|
+| `VolumeDirectory.arg(prefix: str) -> str` | `<prefix><path>` as an argv word: `state.arg("--datadir=")`. |
+| `VolumeDirectory.file(name: str) -> str` | The absolute path of a file or subdirectory inside: `state.file("output.log")`. |
 | `VolumeDirectory.path` | The absolute path: the volume's mount plus `name`. |
 | `VolumeDirectory.ready` | The volume's readiness: it exists once the volume is open. |
 

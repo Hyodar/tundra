@@ -105,7 +105,7 @@ class Lighthouse(Component):
         if self.checkpoint_sync_url is not None:
             extra.append(f"--checkpoint-sync-url={self.checkpoint_sync_url}")
         if self.logs is not None:
-            extra += [f"--logfile-dir={self.logs.path}", "--logfile-no-restricted-perms"]
+            extra += [self.logs.arg("--logfile-dir="), "--logfile-no-restricted-perms"]
         yield Service(
             "lighthouse",
             [

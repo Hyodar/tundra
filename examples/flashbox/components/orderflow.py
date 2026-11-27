@@ -6,7 +6,7 @@ web in maintenance, when the searcher fetches what its bot needs but cannot trad
 web stops short of the transaction stream.
 """
 
-from tundravm.components.network import Egress, Host
+from tundravm.components import Egress, Host
 from tundravm.ports import TCP, UDP
 
 TX_STREAM = Host("tx.tee-searcher.flashbots.net", ["3.149.14.12", "3.136.107.142"], port=443)

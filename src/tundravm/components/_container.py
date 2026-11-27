@@ -356,7 +356,7 @@ class Container(Component):
         probe: TcpProbe | None = None,
         ssh: ContainerSsh | None = None,
         hardening: Sandbox = "static",
-        binds: Sequence[Bind] = (),
+        binds: Sequence[Bind | VolumeDirectory] = (),
         credentials: Sequence[Secret | Generated] = (),
     ) -> None:
         given = {
@@ -536,9 +536,15 @@ class Container(Component):
             )
 
     def _check_binds(self) -> None:
+        normalized: list[Bind] = []
         for item in self.binds:
+            if isinstance(item, VolumeDirectory):
+                item = Bind(item)
             if not isinstance(item, Bind):
                 raise _fail(f"binds= holds {item!r}, not a Bind.", hint='binds=[Bind("/srv/a")]')
+            normalized.append(item)
+        object.__setattr__(self, "binds", tuple(normalized))
+        for item in self.binds:
             path = str(item.path)
             if path in WHOLE or any(path == p or path.startswith(f"{p}/") for p in PROTECTED):
                 raise _fail(

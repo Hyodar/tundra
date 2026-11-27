@@ -357,8 +357,8 @@ class VolumeDirectory(Keywords):
         """The volume's readiness: it exists once the volume is open."""
         return self.volume.ready
 
-    def __truediv__(self, name: str) -> str:
-        """The absolute path of a file or directory inside: ``state / "output.log"``."""
+    def file(self, name: str) -> str:
+        """The absolute path of a file or subdirectory inside: ``state.file("output.log")``."""
         if not isinstance(name, str) or not _DIRECTORY.fullmatch(name):
             raise ValidationError(
                 f"VolumeDirectory {self.path}: {name!r} is not a path inside it.",
@@ -370,6 +370,19 @@ class VolumeDirectory(Keywords):
                 hint="Name a file inside the directory, without '..'.",
             )
         return posixpath.join(self.path, name)
+
+    def arg(self, prefix: str) -> str:
+        """``<prefix><path>`` as an argv word: ``state.arg("--datadir=")``."""
+        if not isinstance(prefix, str) or "\n" in prefix:
+            raise ValidationError(
+                f"VolumeDirectory {self.path}: prefix {prefix!r} must be one line of text.",
+                hint='Pass a flag prefix such as state.arg("--datadir=").',
+            )
+        return f"{prefix}{self.path}"
+
+    def __truediv__(self, name: str) -> str:
+        """The absolute path of a file or directory inside: alias for :meth:`file`."""
+        return self.file(name)
 
     def __str__(self) -> str:
         return self.path

@@ -10,14 +10,17 @@ from pathlib import Path
 import pytest
 
 import tundravm
-from tundravm import Image, Service, compile
+from tundravm import File, Image, Package, Profile, Service, compile
 from tundravm.components import (
+    Bind,
     Command,
     CommandParam,
     Component,
     Container,
     DevAccess,
+    Egress,
     Firewall,
+    Host,
     HostMetrics,
     Login,
     Mode,
@@ -26,13 +29,14 @@ from tundravm.components import (
     PrometheusRemoteWrite,
     RecordingRule,
     SshAccess,
+    StaticAddress,
 )
 from tundravm.errors import ValidationError
-from tundravm.ports import TCP, TLS, AttestedTLS
+from tundravm.ports import TCP, TLS, UDP, AttestedTLS
 from tundravm.recipe import load_file
 from tundravm.secrets import Generated, InstanceKey, Secret
 from tundravm.storage import OperatorKey, Volume
-from tundravm.systemd import TcpProbe
+from tundravm.systemd import HttpProbe, TcpProbe
 from tundravm.testing import plan
 
 
@@ -308,3 +312,79 @@ def test_ingress_accepts_positional_or_keyword_upstream() -> None:
     assert TLS(443, app.endpoint(8080), certificate=cert) == TLS(
         443, upstream=app.endpoint(8080), certificate=cert
     )
+
+
+def test_network_static_implies_dhcp_false_while_still_refusing_conflicts() -> None:
+    addr = StaticAddress("10.0.0.5/24", gateway="10.0.0.1")
+    inferred = Network(static=addr)
+    explicit = Network(dhcp=False, static=addr)
+    assert inferred == explicit
+    assert inferred.dhcp is False
+    assert Network().dhcp is True
+
+    with pytest.raises(ValidationError, match="both are set"):
+        Network(dhcp=True, static=addr)
+    with pytest.raises(ValidationError, match="neither is set"):
+        Network(dhcp=False)
+
+
+def test_volume_directory_file_and_arg_helpers() -> None:
+    data = Volume("data", unlock=OperatorKey())
+    state = data.directory("app")
+    assert state.file("output.log") == "/persistent/data/app/output.log"
+    assert state.file("output.log") == state / "output.log"
+    assert state.arg("--datadir=") == "--datadir=/persistent/data/app"
+    with pytest.raises(ValidationError, match="one line"):
+        state.arg("--dir=\n")
+
+
+def test_direct_edit_and_remove_match_ref_methods() -> None:
+    motd = File.text("/etc/motd", "prod\n")
+    app = Service("app", ["/usr/bin/app"])
+    pkg = Package("curl")
+
+    assert motd.edit(content="staging\n") == motd.ref.edit(content="staging\n")
+    assert motd.remove() == motd.ref.remove()
+    assert app.edit(environment={"A": "1"}) == app.ref.edit(environment={"A": "1"})
+    assert app.remove() == app.ref.remove()
+    assert pkg.remove() == pkg.ref.remove()
+
+    image = Image(
+        "demo",
+        packages=[pkg],
+        files=[motd],
+        services=[app],
+        profiles={"staging": Profile(changes=[motd.edit(content="staging\n"), pkg.remove()])},
+    )
+    assert plan(image, "staging").file("/etc/motd").text == "staging\n"
+    assert "curl" not in plan(image, "staging").packages
+
+
+def test_egress_union_combines_and_validates() -> None:
+    peer = Host("api.example", ["203.0.113.7"], port=443)
+    combined = Egress(ports=[TCP(443)], hosts=[peer]) | Egress(
+        ports=[TCP(443), UDP(53)], hosts=["10.0.0.5:8545"], metadata=True
+    )
+    assert combined == Egress(
+        ports=[TCP(443), UDP(53)], hosts=[peer, "10.0.0.5:8545"], metadata=True
+    )
+    with pytest.raises(ValidationError, match="deny= and hosts="):
+        _ = Egress(hosts=[peer]) | Egress(deny=[peer])
+
+
+def test_container_binds_accepts_volume_directory_directly() -> None:
+    data = Volume("data", unlock=OperatorKey())
+    logs = data.directory("logs")
+    box_direct = Container("web", ["/usr/bin/sleep", "1"], packages=["busybox"], binds=[logs])
+    box_explicit = Container(
+        "web", ["/usr/bin/sleep", "1"], packages=["busybox"], binds=[Bind(logs)]
+    )
+    assert box_direct == box_explicit
+    assert box_direct.binds == (Bind(logs),)
+
+
+def test_probes_accept_tcp_and_endpoint() -> None:
+    app = Service("app", ["/usr/bin/app"], readiness=TcpProbe(TCP(8080)))
+    assert app.readiness == TcpProbe(8080)
+    assert TcpProbe(app.endpoint(8080)) == TcpProbe(8080)
+    assert HttpProbe(app.endpoint(8080).at("/health")) == HttpProbe("http://127.0.0.1:8080/health")

@@ -39,7 +39,7 @@ image = Image(
     packages=["busybox"],
     files=[File.text("/srv/www/index.html", "<h1>hello TDX</h1>\n")],
     services=[app],
-    ingress=[AttestedTLS(443, upstream=app.endpoint(8080))],
+    ingress=[AttestedTLS(443, app.endpoint(8080))],
     dev=DevAccess(password="tdx"),
 )
 ```

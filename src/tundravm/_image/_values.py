@@ -29,10 +29,12 @@ from tundravm.declarative.utils import TEE_KERNEL_CMDLINE, TEE_KERNEL_OVERRIDES,
 from tundravm.errors import ValidationError
 
 from .._keywords import Keywords, shown, subject
-from ._change import Ref
+from ._change import Edit, Ref, Remove
 
 if TYPE_CHECKING:
     from tundravm.components._container import ContainerSsh
+
+    from ._component import Endpoint
 
 __all__ = [
     "LOCKED_SNAPSHOT",
@@ -192,6 +194,10 @@ class Package(Located):
         """What a :class:`~tundravm.Profile` change targets."""
         return Ref(self, dm.Ref("Package", (self.name, "runtime")))
 
+    def remove(self) -> Remove:
+        """Profile change: drop this package in ``Profile(changes=[...])``."""
+        return self.ref.remove()
+
 
 @dataclass(frozen=True, slots=True)
 class File(Located):
@@ -274,6 +280,14 @@ class File(Located):
         """What a :class:`~tundravm.Profile` change targets."""
         return Ref(self, dm.Ref("File", ("extra", self.path)))
 
+    def edit(self, **fields: object) -> Edit:
+        """Profile change: override fields of this file in ``Profile(changes=[...])``."""
+        return self.ref.edit(**fields)
+
+    def remove(self) -> Remove:
+        """Profile change: drop this file in ``Profile(changes=[...])``."""
+        return self.ref.remove()
+
 
 @dataclass(frozen=True, slots=True)
 class Tree(Located):
@@ -312,6 +326,14 @@ class Tree(Located):
     def ref(self) -> Ref:
         """What a :class:`~tundravm.Profile` change targets."""
         return Ref(self, dm.Ref("FileTree", ("extra", self.dst)))
+
+    def edit(self, **fields: object) -> Edit:
+        """Profile change: override fields of this tree in ``Profile(changes=[...])``."""
+        return self.ref.edit(**fields)
+
+    def remove(self) -> Remove:
+        """Profile change: drop this tree in ``Profile(changes=[...])``."""
+        return self.ref.remove()
 
 
 def _beside_image(path: Path) -> Path:
@@ -1038,6 +1060,17 @@ class Egress(Keywords):
         """The :class:`Host` entries of *hosts*, then of *deny*, in order."""
         return tuple(host for host in (*self.hosts, *self.deny) if isinstance(host, Host))
 
+    def __or__(self, other: Egress) -> Egress:
+        """Combine two :class:`Egress` declarations (union of ports, hosts, deny, metadata)."""
+        if not isinstance(other, Egress):
+            return NotImplemented
+        return Egress(
+            ports=tuple(dict.fromkeys((*self.ports, *other.ports))),
+            hosts=tuple(dict.fromkeys((*self.hosts, *other.hosts))),
+            deny=tuple(dict.fromkeys((*self.deny, *other.deny))),
+            metadata=self.metadata or other.metadata,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class Open(Keywords):
@@ -1535,12 +1568,16 @@ class HttpProbe(Keywords):
     image with an ``HttpProbe`` installs.
     """
 
-    url: str
+    url: str | Endpoint
     _: KW_ONLY
     timeout: str = "90s"
     interval: str = "500ms"
 
     def __post_init__(self) -> None:
+        from ._component import Endpoint
+
+        if isinstance(self.url, Endpoint):
+            object.__setattr__(self, "url", self.url.url)
         if not isinstance(self.url, str) or not self.url.startswith(("http://", "https://")):
             raise _fail(
                 self,
@@ -1576,17 +1613,27 @@ class TcpProbe(Keywords):
     """Readiness: *host* accepts a TCP connection on *port*, polled every *interval* until
     *timeout*, both systemd time spans.
 
+    *port* may be a port number, a :class:`TCP` port, or an :class:`~tundravm.components.Endpoint`.
     The probe is a bounded unit of its own and uses bash's ``/dev/tcp``, which Debian
     always has: it installs nothing.
     """
 
-    port: int
+    port: int | TCP | Endpoint
     _: KW_ONLY
     host: str = "127.0.0.1"
     timeout: str = "90s"
     interval: str = "500ms"
 
     def __post_init__(self) -> None:
+        from ._component import Endpoint
+
+        if isinstance(self.port, TCP):
+            object.__setattr__(self, "port", self.port.port)
+        elif isinstance(self.port, Endpoint):
+            ep = self.port
+            object.__setattr__(self, "port", ep.port)
+            if self.host == "127.0.0.1" and ep.host != "127.0.0.1":
+                object.__setattr__(self, "host", ep.host)
         _check_port(self, self.port)
         if not isinstance(self.host, str) or not self.host or any(c in self.host for c in " '/"):
             raise _fail(
