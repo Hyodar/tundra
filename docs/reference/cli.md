@@ -9,15 +9,16 @@ Generated from the `tundravm` argument parser by `uv run python -m tundravm._ref
 | [`lock`](#tundravm-lock) | Resolve or check the lock: snapshot, sources, toolchain. |
 | [`build`](#tundravm-build) | Build into an immutable build directory, with its manifest. |
 | [`show`](#tundravm-show) | Show the image as written and what it builds, or a build; --diff two of either. |
-| [`run`](#tundravm-run) | Run a build locally as a named instance; status\|logs\|stop\|mode\|switch\|probe. |
+| [`run`](#tundravm-run) | Run a build locally as a named instance; list\|status\|logs\|stop\|mode\|switch\|probe. |
 | [`dev`](#tundravm-dev) | Build the dev profile, boot it, probe it, follow its console; Ctrl-C stops it. |
-| [`deploy`](#tundravm-deploy) | Deploy a build to Azure or GCP; status\|logs\|mode\|switch\|upgrade\|rollback. |
+| [`deploy`](#tundravm-deploy) | Deploy a build to Azure or GCP; list\|status\|logs\|mode\|switch\|upgrade\|rollback. |
 | [`attest`](#tundravm-attest) | Verify an instance's evidence against a policy; delivers nothing. |
 | [`secrets`](#tundravm-secrets) | Deliver credentials or unlock a volume after a fresh attestation. |
 | [`verify`](#tundravm-verify) | Check a build directory against its manifest. |
 | [`convert`](#tundravm-convert) | Turn an mkosi tree or systemd unit files into source. |
 | [`doctor`](#tundravm-doctor) | Report what this host can build, run, deploy and verify. |
 | [`ssh`](#tundravm-ssh) | Log in to an instance as its image's login, with the host key attest pinned. |
+| [`clean`](#tundravm-clean) | Reclaim disk space from stopped instances, older builds and caches. |
 
 ## tundravm
 
@@ -27,29 +28,35 @@ usage: tundravm [-h] [--version] COMMAND ...
 Build, run and verify confidential VM images declared as one Image.
 
 positional arguments:
-  COMMAND
-    new       Create a project: an image file, its tests, pyproject.toml.
-    check     Check the image: declarations, lint, lock drift, tree drift.
-    lock      Resolve or check the lock: snapshot, sources, toolchain.
-    build     Build into an immutable build directory, with its manifest.
-    show      Show the image as written and what it builds, or a build; --diff two of either.
-    run       Run a build locally as a named instance; status|logs|stop|mode|switch|probe.
-    dev       Build the dev profile, boot it, probe it, follow its console; Ctrl-C stops it.
-    deploy    Deploy a build to Azure or GCP; status|logs|mode|switch|upgrade|rollback.
-    attest    Verify an instance's evidence against a policy; delivers nothing.
-    secrets   Deliver credentials or unlock a volume after a fresh attestation.
-    verify    Check a build directory against its manifest.
-    convert   Turn an mkosi tree or systemd unit files into source.
-    doctor    Report what this host can build, run, deploy and verify.
-    ssh       Log in to an instance as its image's login, with the host key attest pinned.
+  Author:
+    new      Create a project: an image file, its tests, pyproject.toml.
+    check    Check the image: declarations, lint, lock drift, tree drift.
+    show     Show the image as written and what it builds, or a build; --diff two of either.
+    convert  Turn an mkosi tree or systemd unit files into source.
+
+  Build:
+    lock     Resolve or check the lock: snapshot, sources, toolchain.
+    build    Build into an immutable build directory, with its manifest.
+    clean    Reclaim disk space from stopped instances, older builds and caches.
+
+  Run & Deploy:
+    dev      Build the dev profile, boot it, probe it, follow its console; Ctrl-C stops it.
+    run      Run a build locally as a named instance; list|status|logs|stop|mode|switch|probe.
+    deploy   Deploy a build to Azure or GCP; list|status|logs|mode|switch|upgrade|rollback.
+    ssh      Log in to an instance as its image's login, with the host key attest pinned.
+
+  Trust & Host:
+    attest   Verify an instance's evidence against a policy; delivers nothing.
+    secrets  Deliver credentials or unlock a volume after a fresh attestation.
+    verify   Check a build directory against its manifest.
+    doctor   Report what this host can build, run, deploy and verify.
 
 options:
   -h, --help  show this help message and exit
   --version   show program's version number and exit
 
-IMAGE defaults to $TUNDRAVM_IMAGE, else [tool.tundravm] image in the nearest pyproject.toml; the
-build root to $TUNDRAVM_BUILD, else its `build` key (default: build); the backend to
-$TUNDRAVM_BACKEND, else its `backend` key (default: local on Linux x86-64, lima elsewhere).
+IMAGE defaults to $TUNDRAVM_IMAGE, else [tool.tundravm] image in the nearest pyproject.toml; the build root to $TUNDRAVM_BUILD, else its `build` key (default: build); the backend to $TUNDRAVM_BACKEND, else its `backend` key (default: local on Linux x86-64, lima elsewhere).
+Shell completion: python -m tundravm.completion bash|zsh|fish.
 ```
 
 ## tundravm new
@@ -193,8 +200,8 @@ Show the image as written and what it builds, or a build; --diff two of either.
 
 ```text
 usage: tundravm show [-h] [--json] [--traceback]
-                     [--units | --tree | --measurements | --diff OLD NEW] [--profile P] [--dev]
-                     [--attr NAME]
+                     [--units | --tree | --measurements | --diff OLD NEW] [--files] [--profile P]
+                     [--dev] [--attr NAME]
                      [BUILD]
 
 Without BUILD: the image as its file wrote it (components with their keywords,
@@ -219,6 +226,7 @@ options:
   --tree          The tree's files.
   --measurements  The measurement records (a build).
   --diff OLD NEW  Compare two image files or two builds.
+  --files         Include the full list of generated files in each profile.
   --profile P     Profiles of the image (repeatable; default: all).
   --dev           The image's dev profile (DevAccess), as build --dev.
   --attr NAME     The image's name in its file.
@@ -226,7 +234,7 @@ options:
 
 ## tundravm run
 
-Run a build locally as a named instance; status|logs|stop|mode|switch|probe.
+Run a build locally as a named instance; list|status|logs|stop|mode|switch|probe.
 
 ```text
 usage: tundravm run [-h] [--json] [--traceback] [--mode {simulated,tdx}] [--dev] [--detach]
@@ -245,14 +253,16 @@ tundravm run [BUILD] --mode simulated|tdx [--dev] [--detach] [--probe]
     --probe: wait for the dev build's boot probe, print its table, pin the host
       keys its attested endpoint binds as known_hosts (for `tundravm ssh`), exit 1
       on a failed check (a production build carries no probe).
-tundravm run status INSTANCE   the process, control-plane and application readiness
-tundravm run logs INSTANCE     the serial console
-tundravm run stop INSTANCE     quit QEMU
-tundravm run mode INSTANCE     the security mode and what it means for evidence
+tundravm run list                list local instances and their ports
+tundravm run status [INSTANCE]   the process, control-plane and application readiness
+tundravm run logs [INSTANCE]     the serial console
+tundravm run stop [INSTANCE]     quit QEMU
+tundravm run mode [INSTANCE]     the security mode and what it means for evidence
 tundravm run switch INSTANCE MODE
     put a firewall mode in force over the attested endpoint (signed by the pinned
     operator); the switch is extended into RTMR3 and a window closes on its own
-tundravm run probe INSTANCE    the boot probe's checks; writes probe.json
+tundravm run probe [INSTANCE]    the boot probe's checks; writes probe.json
+Pass `tundravm run ACTION --help` for focused help on one action.
 
 positional arguments:
   BUILD|ACTION          A build, or an action.
@@ -312,7 +322,7 @@ loading the image file:
 
 ## tundravm deploy
 
-Deploy a build to Azure or GCP; status|logs|mode|switch|upgrade|rollback.
+Deploy a build to Azure or GCP; list|status|logs|mode|switch|upgrade|rollback.
 
 ```text
 usage: tundravm deploy [-h] [--json] [--traceback] [--build BUILD]
@@ -328,7 +338,8 @@ tundravm deploy azure|gcp --build BUILD [--volume NAME=create:SIZE|existing:ID] 
     [tool.tundravm.azure] (storage_account, resource_group, location, vm_size,
     gallery), or TUNDRAVM_GCP_* / TUNDRAVM_AZURE_*. BUILD is never guessed.
     --plan prints each step and every cloud call in order and runs none of them.
-tundravm deploy status|logs|mode INSTANCE
+tundravm deploy list
+tundravm deploy status|logs|mode [INSTANCE]
 tundravm deploy switch INSTANCE MODE
     put a firewall mode in force, as `run switch` does
 tundravm deploy upgrade INSTANCE --build BUILD --policy FILE [NAME=@FILE...]
@@ -336,6 +347,7 @@ tundravm deploy upgrade INSTANCE --build BUILD --policy FILE [NAME=@FILE...]
     credentials, stop the old one, move the volumes, unlock, wait for readiness
 tundravm deploy rollback INSTANCE --policy FILE [NAME=@FILE...]
     the same back to the instance it replaced
+Pass `tundravm deploy ACTION --help` for focused help on one action.
 
 positional arguments:
   azure|gcp|ACTION      Where to deploy, or an action.
@@ -361,7 +373,7 @@ Verify an instance's evidence against a policy; delivers nothing.
 ```text
 usage: tundravm attest [-h] [--json] [--traceback] --policy FILE [--tls PORT] [--output REPORT]
                        [--identity KEY] [--issuer ENDPOINT] [--validator ENDPOINT]
-                       INSTANCE
+                       [INSTANCE]
 
 Ask the instance's attested endpoint (:8745) for evidence bound to a fresh nonce and
 check MRTD and RTMR0..2 against FILE: an operator-approved tundravm.policy/2 file, or
@@ -382,7 +394,7 @@ this same evidence binds for it; the verdict then shows the certificate's finger
 session.
 
 positional arguments:
-  INSTANCE
+  INSTANCE              The instance (default: the single active instance).
 
 options:
   -h, --help            show this help message and exit
@@ -591,7 +603,7 @@ loading the image file:
 Log in to an instance as its image's login, with the host key attest pinned.
 
 ```text
-usage: tundravm ssh [-h] [--traceback] [--login NAME] [--identity KEY] [--print] INSTANCE ...
+usage: tundravm ssh [-h] [--traceback] [--login NAME] [--identity KEY] [--print] [INSTANCE] ...
 
 tundravm ssh INSTANCE [--login NAME] [--identity KEY] [--print] [COMMAND ...]
 
@@ -607,7 +619,7 @@ nothing waits on a prompt. A guest that stops answering for 30s ends the session
 --print prints the ssh command line instead of running it.
 
 positional arguments:
-  INSTANCE
+  INSTANCE        The instance (default: the single active instance).
   COMMAND         The login's command and its words (none: the program lists its commands).
 
 options:
@@ -616,6 +628,30 @@ options:
   --login NAME    The account (default: the one Login; root on a development build).
   --identity KEY  The SSH key (default: the one `attest --identity` recorded).
   --print         Print the ssh command line; run nothing.
+```
+
+## tundravm clean
+
+Reclaim disk space from stopped instances, older builds and caches.
+
+```text
+usage: tundravm clean [-h] [--json] [--traceback] [-n] [--keep N] [--workspaces] [--cache] [--all]
+
+Remove stopped local instances under .tundravm/instances and older build directories
+under build/ while keeping the latest production and development build of each image
+(override with --keep N or --all). Running local QEMU instances are never deleted.
+--workspaces also removes mkosi .work/ directories; --cache also removes
+~/.cache/tundravm. Pass --dry-run to inspect space without deleting anything.
+
+options:
+  -h, --help     show this help message and exit
+  --json         Print a JSON report.
+  --traceback    Raise errors with the Python traceback.
+  -n, --dry-run  Report what would be removed and how much space it frees; delete nothing.
+  --keep N       Newest builds to keep per image and profile kind (default: 1).
+  --workspaces   Also remove mkosi build workspaces (build/<image>/.work).
+  --cache        Also remove the user cache (~/.cache/tundravm).
+  --all          Remove all builds (--keep 0) and mkosi workspaces.
 ```
 
 ## Shell completion

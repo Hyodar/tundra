@@ -40,48 +40,7 @@ Built into production:
     disk-encryption    local tundravm:tools    pinned=-
     key-generation     local tundravm:tools    pinned=-
     tdxs               local tundravm:tools    pinned=-
-  Files (41):
-    /etc/chrony/chrony.conf                                                                  0644  605B  sha256:c75508d70f9b
-    /etc/hosts                                                                               0644  155B  sha256:031d2d3bb7e7
-    /etc/nftables.conf                                                                       0755  4345B  sha256:4ca225943b40
-    /etc/ssh/sshd_config.d/50-tundravm.conf                                                  0644  572B  sha256:c7116bc8a756
-    /etc/sysctl.d/50-tundravm-tee.conf                                                       0644  2152B  sha256:ea9e425204c9
-    /etc/sysctl.d/60-container-box.conf                                                      0644  129B  sha256:f10391ba26d0
-    /etc/systemd/journald.conf.d/50-tundravm-tee.conf                                        0644  72B  sha256:8a2a24c8d3a1
-    /etc/systemd/network/10-tundravm-ve-box.network                                          0644  96B  sha256:0f9b254c4016
-    /etc/systemd/network/50-tundravm.network                                                 0644  234B  sha256:180df2f77bea
-    /etc/systemd/resolved.conf.d/50-tundravm-network.conf                                    0644  115B  sha256:642b6a10c3e1
-    /etc/systemd/resolved.conf.d/50-tundravm-tee.conf                                        0644  386B  sha256:e9cd4d7e5172
-    /etc/tdx/disk-setup.yaml                                                                 0644  273B  sha256:ead2cfed722c
-    /etc/tdx/key-gen.yaml                                                                    0644  140B  sha256:7638ac64d41a
-    /etc/tdx/secrets.json                                                                    0644  307B  sha256:452df7d4bb74
-    /etc/tdx/secrets.yaml                                                                    0644  492B  sha256:f06dea230aa6
-    /etc/tdxs/config.yaml                                                                    0644  74B  sha256:2ead90d8d442
-    /etc/tundravm/egress-hosts                                                               0644  34B  sha256:072f11e6c183
-    /etc/tundravm/runtime.json                                                               0644  1006B  sha256:acf8d81b0aeb
-    /srv/www/index.html                                                                      0644  16B  sha256:75186e1a779a
-    /usr/bin/azure-complete-provisioning                                                     0755  2517B  sha256:fd3d32e3d33f
-    /usr/lib/systemd/system/box-net.service                                                  0644  1232B  sha256:7683506c9a16
-    /usr/lib/systemd/system/box.service.d/20-container.conf                                  0644  305B  sha256:8849ed6e01a5
-    /usr/lib/systemd/system/chrony.service.d/50-tundravm-egress.conf                         0644  168B  sha256:96dcd0c6b5a4
-    /usr/lib/systemd/system/egress-resolve.service                                           0644  853B  sha256:0720266027ce
-    /usr/lib/systemd/system/egress-resolve.timer                                             0644  333B  sha256:cfc6f2f549dc
-    /usr/lib/systemd/system/gcp-forwarded-ips.timer                                          0644  152B  sha256:2725564dde76
-    /usr/lib/systemd/system/ssh.service.d/10-tundravm-needs.conf                             0644  66B  sha256:1ded5f651ee1
-    /usr/lib/systemd/system/systemd-networkd-wait-online.service.d/50-tundravm-network.conf  0644  96B  sha256:57be339766ae
-    /usr/lib/systemd/system/systemd-networkd.service.d/50-tundravm-firewall.conf             0644  125B  sha256:5652610060d4
-    /usr/lib/systemd/system/tdxs.socket                                                      0644  139B  sha256:fde16471c434
-    /usr/lib/tundravm/acpi/power-button                                                      0644  57B  sha256:9b1d00ed2f6f
-    /usr/lib/tundravm/attested-tls-key                                                       0755  1000B  sha256:bf53e52e308c
-    /usr/lib/tundravm/egress-resolve                                                         0755  1647B  sha256:261319bac71a
-    /usr/lib/tundravm/gcp/forwarded-ips                                                      0755  1235B  sha256:a708f93eac75
-    /usr/lib/tundravm/gcp/hostname                                                           0755  607B  sha256:9763439d3eb8
-    /usr/lib/tundravm/instance-key                                                           0755  1306B  sha256:1c794ff71762
-    /usr/lib/tundravm/tdx-evidence                                                           0755  1094B  sha256:01c9bc138c5a
-    /usr/lib/udev/google_nvme_id                                                             0755  16576B  sha256:0c3590103e0b
-    /usr/lib/udev/rules.d/65-gce-disk-naming.rules                                           0644  2638B  sha256:7f4c09e0cf36
-    /usr/lib/udev/rules.d/65-tundravm-tdx-guest.rules                                        0644  94B  sha256:c44e6e77f177
-    /usr/lib/udev/rules.d/81-tundravm-azure-volumes.rules                                    0644  434B  sha256:8fc00d290c64
+  Files: 41 files (pass --files to list)
   Users (4): app attested-tls-443 box tdxs
   Groups (5): azure-complete-provisioning box gcp-forwarded-ips gcp-hostname tdx
   Enabled units (26): azure-complete-provisioning.service gcp-hostname.service gcp-forwarded-ips.timer chrony.service systemd-time-wait-sync.service systemd-resolved.service tdxs.socket systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service box-loop.service box.service app.service tundravm-volume-owner.service tundravm-endpoint.service ssh-host-keys.service ssh.service credential-api-token.service attested-tls-443-key.service attested-tls-443.service nftables.service egress-resolve.timer tundravm-root-mode.service tdx-evidence.service tundravm-instance-key.service tundravm-power-button.service

@@ -14,7 +14,7 @@ from tundravm import __version__
 from tundravm.cli import COMMANDS, EXIT_BROKEN_PIPE, EXIT_ERROR, EXIT_OK, build_parser
 from tundravm.completion import verbs_of
 
-FOURTEEN = (
+FIFTEEN = (
     "new",
     "check",
     "lock",
@@ -29,6 +29,7 @@ FOURTEEN = (
     "convert",
     "doctor",
     "ssh",
+    "clean",
 )
 REMOVED = (
     "init",
@@ -48,7 +49,6 @@ REMOVED = (
     "preview",
     "watch",
     "status",
-    "clean",
     "config",
     "ci",
     "completion",
@@ -57,9 +57,9 @@ REMOVED = (
 )
 
 
-def test_the_parser_has_exactly_the_fourteen_commands() -> None:
-    assert COMMANDS == FOURTEEN
-    assert tuple(verb.name for verb in verbs_of(build_parser())) == FOURTEEN
+def test_the_parser_has_exactly_the_fifteen_commands() -> None:
+    assert COMMANDS == FIFTEEN
+    assert tuple(verb.name for verb in verbs_of(build_parser())) == FIFTEEN
 
 
 def test_no_arguments_prints_the_first_four_commands(cli: Cli) -> None:
@@ -72,7 +72,7 @@ def test_no_arguments_prints_the_first_four_commands(cli: Cli) -> None:
         "uv run tundravm check",
         "uv run tundravm dev",
     ]
-    assert result.out.rstrip().endswith("`tundravm --help` lists all fourteen commands.")
+    assert result.out.rstrip().endswith("`tundravm --help` lists all fifteen commands.")
 
 
 def test_version(capsys: pytest.CaptureFixture[str], cli: Cli) -> None:

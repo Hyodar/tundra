@@ -61,8 +61,8 @@ DENYLIST = {
     ),
     "removed MANIFEST positional (--build)": re.compile(r"\b(?:measure|deploy|sbom) MANIFEST\b"),
     "removed verify --artifacts flag (--build)": re.compile(r"\bverify\b[^\n]*--artifacts\b"),
-    "removed clean part flags (--what)": re.compile(
-        r"\bclean\b[^\n]*--(?:sources|tree|artifacts|state|all)\b"
+    "removed clean part flags (--workspaces, --cache, --all)": re.compile(
+        r"\bclean\b[^\n]*--(?:sources|tree|artifacts|state)\b"
     ),
     "elided measure flags (--build, --variant)": re.compile(r"\bmeasure \.\.\."),
     "removed init --base flag (--release)": re.compile(r"\binit\b[^\n]*--base\b"),
@@ -71,7 +71,7 @@ DENYLIST = {
     ),
     REMOVED_VERB: re.compile(
         r"(?<!from )\btundravm (?:init|inspect|lint|compile|diff|fetch|bake|measure|sbom|evidence"
-        r"|changes|release|witness|explore|preview|watch|status|clean|config|ci|completion|units"
+        r"|changes|release|witness|explore|preview|watch|status|config|ci|completion|units"
         r"|import)\b"
     ),
     "RECIPE placeholder (IMAGE)": re.compile(r"\btundravm \w+ RECIPE\b"),

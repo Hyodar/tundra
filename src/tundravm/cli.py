@@ -35,9 +35,9 @@ import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import TextIO, cast
+from typing import Literal, TextIO, cast
 
-from . import __version__, _ssh, bootstrap, builds, deployments, instances, show
+from . import __version__, _ssh, _style, bootstrap, builds, clean, deployments, instances, show
 from . import manifest as mf
 from . import templates as scaffold
 from ._image._lower import component_classes
@@ -122,10 +122,90 @@ COMMANDS = (
     "convert",
     "doctor",
     "ssh",
+    "clean",
 )
-RUN_ACTIONS = ("status", "logs", "stop", "mode", "switch", "probe")
-DEPLOY_ACTIONS = ("status", "logs", "mode", "switch", "upgrade", "rollback")
+RUN_ACTIONS = ("list", "status", "logs", "stop", "mode", "switch", "probe")
+DEPLOY_ACTIONS = ("list", "status", "logs", "mode", "switch", "upgrade", "rollback")
 DOCTOR_AREAS = ("build", "run", "tdx", "azure", "gcp")
+
+_COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Author", ("new", "check", "show", "convert")),
+    ("Build", ("lock", "build", "clean")),
+    ("Run & Deploy", ("dev", "run", "deploy", "ssh")),
+    ("Trust & Host", ("attest", "secrets", "verify", "doctor")),
+)
+
+_RUN_ACTION_HELP: dict[str, str] = {
+    "list": (
+        "usage: tundravm run list [--json]\n\nList local QEMU instances under .tundravm/instances."
+    ),
+    "status": (
+        "usage: tundravm run status [INSTANCE] [--json]\n\n"
+        "Show process state, readiness, instance key and firewall mode.\n"
+        "Omits INSTANCE when exactly one local instance is active."
+    ),
+    "logs": (
+        "usage: tundravm run logs [INSTANCE]\n\n"
+        "Print the serial console log of a local instance (default: the single active one)."
+    ),
+    "stop": (
+        "usage: tundravm run stop [INSTANCE]\n\n"
+        "Stop a running local QEMU instance cleanly via its monitor socket."
+    ),
+    "mode": (
+        "usage: tundravm run mode [INSTANCE] [--json]\n\n"
+        "Report the instance's security mode (simulated or tdx) and what it means for evidence."
+    ),
+    "switch": (
+        "usage: tundravm run switch INSTANCE MODE [--json]\n\n"
+        "Switch the instance's firewall mode over the attested endpoint (extended into RTMR3)."
+    ),
+    "probe": (
+        "usage: tundravm run probe [INSTANCE] [--timeout SECONDS] [--json]\n\n"
+        "Wait for the boot probe on a dev instance, print its checks, and write probe.json."
+    ),
+}
+
+_DEPLOY_ACTION_HELP: dict[str, str] = {
+    "azure": (
+        "usage: tundravm deploy azure --build BUILD "
+        "[--volume NAME=create:SIZE|existing:ID] [--plan] [--json]\n\n"
+        "Publish BUILD to Azure and launch a Confidential VM (TDX)."
+    ),
+    "gcp": (
+        "usage: tundravm deploy gcp --build BUILD "
+        "[--volume NAME=create:SIZE|existing:ID] [--plan] [--json]\n\n"
+        "Publish BUILD to GCP and launch a Confidential VM (TDX)."
+    ),
+    "list": (
+        "usage: tundravm deploy list [--json]\n\nList cloud deployments under .tundravm/instances."
+    ),
+    "status": (
+        "usage: tundravm deploy status [INSTANCE] [--json]\n\n"
+        "Show cloud instance status, address and firewall mode."
+    ),
+    "logs": (
+        "usage: tundravm deploy logs [INSTANCE]\n\n"
+        "Fetch the serial console log of a cloud deployment."
+    ),
+    "mode": (
+        "usage: tundravm deploy mode [INSTANCE] [--json]\n\nShow the deployment's security mode."
+    ),
+    "switch": (
+        "usage: tundravm deploy switch INSTANCE MODE [--validator ENDPOINT] [--json]\n\n"
+        "Switch a cloud deployment's firewall mode over the attested endpoint."
+    ),
+    "upgrade": (
+        "usage: tundravm deploy upgrade INSTANCE --build BUILD --policy FILE [NAME=@FILE...]\n"
+        "       [--identity KEY] [--validator ENDPOINT]\n\n"
+        "Launch a replacement VM, attest it, deliver credentials, move volumes, unlock and verify."
+    ),
+    "rollback": (
+        "usage: tundravm deploy rollback INSTANCE --policy FILE [NAME=@FILE...]\n"
+        "       [--identity KEY] [--validator ENDPOINT]\n\n"
+        "Roll back a deployment to the previous instance it replaced."
+    ),
+}
 
 QUICKSTART = """\
 tundravm builds, runs and verifies confidential VM images declared as one Image. Start here:
@@ -134,7 +214,7 @@ tundravm builds, runs and verifies confidential VM images declared as one Image.
   uv run tundravm check         the image without a build: lint, lock and tree drift
   uv run tundravm dev           build the dev profile, boot it without TDX, probe it, follow it
 
-`tundravm --help` lists all fourteen commands."""
+`tundravm --help` lists all fifteen commands."""
 """What ``tundravm`` with no arguments prints: the first four commands of a new project."""
 
 
@@ -216,7 +296,22 @@ def report_error(exc: TdxError, *, json_line: bool = False, stream: TextIO | Non
         at and at in value
         for value in (str(exc.args[0]) if exc.args else "", *exc.context.values())
     )
-    print(f"error [{exc.code}]: {exc}" + (f"\n  at: {at}" if at and not known else ""), file=out)
+    color = _style.enabled(out)
+    body = str(exc)
+    if color:
+        lines = body.splitlines()
+        styled_lines: list[str] = []
+        for idx, line in enumerate(lines):
+            if idx == 0:
+                styled_lines.append(line)
+            elif line.startswith("fix:"):
+                styled_lines.append(_style.cyan("fix:", color=True) + line[4:])
+            else:
+                styled_lines.append(_style.dim(line, color=True))
+        body = "\n".join(styled_lines)
+    prefix = _style.red(f"error [{exc.code}]:", color=color)
+    suffix = f"\n{_style.dim(f'  at: {at}', color=color)}" if at and not known else ""
+    print(f"{prefix} {body}{suffix}", file=out)
     return EXIT_ERROR
 
 
@@ -236,15 +331,72 @@ def json_report(verb: str, payload: Mapping[str, object]) -> str:
     return json.dumps({"schema": schema(verb), **payload}, indent=2, sort_keys=True)
 
 
+def _split_ssh_remote(tokens: list[str]) -> tuple[list[str], list[str] | None]:
+    """Split ``ssh`` *tokens* into ``(tundravm_tokens, remote_tokens)`` so flags after ``--``
+    or after the remote command name (e.g. ``--help``) go to the remote login program instead
+    of triggering tundravm's own help."""
+    if not tokens or tokens[0] != "ssh":
+        return tokens, None
+    rest = tokens[1:]
+    # Options belonging to `tundravm ssh` itself (some take a value).
+    valued = {"--login", "--identity"}
+    flags = {"--print", "--traceback"}
+    seen_instance = False
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--":
+            return ["ssh", *rest[:i]], rest[i + 1 :]
+        if tok in ("-h", "--help") and not seen_instance:
+            return tokens, None
+        if tok in valued:
+            i += 2
+            continue
+        if any(tok.startswith(f"{opt}=") for opt in valued) or tok in flags:
+            i += 1
+            continue
+        if tok.startswith("-"):
+            # Unknown option before remote command; let argparse report it unless after instance.
+            if seen_instance:
+                return ["ssh", *rest[:i]], rest[i:]
+            i += 1
+            continue
+        if not seen_instance:
+            seen_instance = True
+            i += 1
+            continue
+        # First non-option word after INSTANCE starts the remote command.
+        return ["ssh", *rest[:i]], rest[i:]
+    return tokens, None
+
+
+def _action_help(tokens: list[str]) -> str | None:
+    """Return focused help text for ``run <action> --help`` or ``deploy <action> --help``."""
+    if len(tokens) < 3 or not any(tok in ("-h", "--help") for tok in tokens[2:]):
+        return None
+    if tokens[0] == "run" and tokens[1] in _RUN_ACTION_HELP:
+        return _RUN_ACTION_HELP[tokens[1]]
+    if tokens[0] == "deploy" and tokens[1] in _DEPLOY_ACTION_HELP:
+        return _DEPLOY_ACTION_HELP[tokens[1]]
+    return None
+
+
 def _parse(parser: argparse.ArgumentParser, tokens: list[str]) -> argparse.Namespace:
-    """``parse_args`` with "did you mean" for an unknown command or flag."""
+    """``parse_args`` with "did you mean" for an unknown command or flag, focused action help
+    for ``run``/``deploy`` actions, and clean remote-arg pass-through for ``ssh``."""
     verbs = _subcommands(parser)
     first = next((t for t in tokens if not t.startswith("-")), None)
     if first is not None and first not in verbs and tokens.index(first) == 0:
         match = difflib.get_close_matches(first, list(verbs), n=1)
         hint = f"did you mean {match[0]!r}?" if match else f"choose from {', '.join(verbs)}"
         parser.error(f"unknown command {first!r} ({hint})")
-    args, extras = parser.parse_known_args(tokens)
+    if (focused := _action_help(tokens)) is not None:
+        print(focused)
+        raise SystemExit(EXIT_OK)
+    parse_tokens, ssh_remote = _split_ssh_remote(tokens)
+    args, extras = parser.parse_known_args(parse_tokens)
+    if ssh_remote is not None:
+        args.remote = list(ssh_remote)
     if isinstance(getattr(args, "rest", None), list):
         # `deploy upgrade INSTANCE --build B NAME=@FILE`: argparse gives a `*` positional
         # only the words before the first option; the credentials after it are its too
@@ -274,11 +426,42 @@ def _subcommands(parser: argparse.ArgumentParser) -> dict[str, argparse.Argument
 # ── parser ───────────────────────────────────────────────────────────────
 
 
+class _GroupedHelpFormatter(argparse.RawDescriptionHelpFormatter):
+    """Render top-level subcommands grouped by lifecycle phase."""
+
+    def _format_action(self, action: argparse.Action) -> str:
+        if not isinstance(action, argparse._SubParsersAction):
+            return super()._format_action(action)
+        helps = {choice.dest: choice.help or "" for choice in action._choices_actions}
+        width = max((len(name) for name in helps), default=8)
+        lines: list[str] = []
+        grouped: set[str] = set()
+        for heading, names in _COMMAND_GROUPS:
+            present = [name for name in names if name in helps]
+            if not present:
+                continue
+            lines.append(f"  {heading}:")
+            for name in present:
+                grouped.add(name)
+                lines.append(f"    {name:<{width}}  {helps[name]}")
+            lines.append("")
+        extra = [name for name in helps if name not in grouped]
+        if extra:
+            lines.append("  Other:")
+            for name in extra:
+                lines.append(f"    {name:<{width}}  {helps[name]}")
+            lines.append("")
+        return "\n".join(lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tundravm",
         description="Build, run and verify confidential VM images declared as one Image.",
-        epilog=RESOLUTION_HELP,
+        epilog=(
+            f"{RESOLUTION_HELP}\nShell completion: python -m tundravm.completion bash|zsh|fish."
+        ),
+        formatter_class=_GroupedHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -492,6 +675,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Compare two image files or two builds.",
     )
     show_cmd.add_argument(
+        "--files",
+        action="store_true",
+        help="Include the full list of generated files in each profile.",
+    )
+    show_cmd.add_argument(
         "--profile",
         action="append",
         default=None,
@@ -508,7 +696,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = command(
         "run",
         _cmd_run,
-        "Run a build locally as a named instance; status|logs|stop|mode|switch|probe.",
+        "Run a build locally as a named instance; list|status|logs|stop|mode|switch|probe.",
         "tundravm run [BUILD] --mode simulated|tdx [--dev] [--detach] [--probe]\n"
         "    boot qemu.raw through OVMF from its ESP on a snapshot (the build is never\n"
         "    written), forward every TCP port the image's firewall accepts or its services\n"
@@ -521,14 +709,16 @@ def build_parser() -> argparse.ArgumentParser:
         "    --probe: wait for the dev build's boot probe, print its table, pin the host\n"
         "      keys its attested endpoint binds as known_hosts (for `tundravm ssh`), exit 1\n"
         "      on a failed check (a production build carries no probe).\n"
-        "tundravm run status INSTANCE   the process, control-plane and application readiness\n"
-        "tundravm run logs INSTANCE     the serial console\n"
-        "tundravm run stop INSTANCE     quit QEMU\n"
-        "tundravm run mode INSTANCE     the security mode and what it means for evidence\n"
+        "tundravm run list                list local instances and their ports\n"
+        "tundravm run status [INSTANCE]   the process, control-plane and application readiness\n"
+        "tundravm run logs [INSTANCE]     the serial console\n"
+        "tundravm run stop [INSTANCE]     quit QEMU\n"
+        "tundravm run mode [INSTANCE]     the security mode and what it means for evidence\n"
         "tundravm run switch INSTANCE MODE\n"
         "    put a firewall mode in force over the attested endpoint (signed by the pinned\n"
         "    operator); the switch is extended into RTMR3 and a window closes on its own\n"
-        "tundravm run probe INSTANCE    the boot probe's checks; writes probe.json",
+        "tundravm run probe [INSTANCE]    the boot probe's checks; writes probe.json\n"
+        "Pass `tundravm run ACTION --help` for focused help on one action.",
         as_json,
     )
     run.add_argument(
@@ -595,7 +785,7 @@ def build_parser() -> argparse.ArgumentParser:
     deploy = command(
         "deploy",
         _cmd_deploy,
-        "Deploy a build to Azure or GCP; status|logs|mode|switch|upgrade|rollback.",
+        "Deploy a build to Azure or GCP; list|status|logs|mode|switch|upgrade|rollback.",
         "tundravm deploy azure|gcp --build BUILD [--volume NAME=create:SIZE|existing:ID] [--plan]\n"
         "    publish the build's disk and start a TDX VM from it, with a receipt; every\n"
         "    volume the image declares needs --volume (GCP attaches it as tundravm-NAME,\n"
@@ -604,14 +794,16 @@ def build_parser() -> argparse.ArgumentParser:
         "    [tool.tundravm.azure] (storage_account, resource_group, location, vm_size,\n"
         "    gallery), or TUNDRAVM_GCP_* / TUNDRAVM_AZURE_*. BUILD is never guessed.\n"
         "    --plan prints each step and every cloud call in order and runs none of them.\n"
-        "tundravm deploy status|logs|mode INSTANCE\n"
+        "tundravm deploy list\n"
+        "tundravm deploy status|logs|mode [INSTANCE]\n"
         "tundravm deploy switch INSTANCE MODE\n"
         "    put a firewall mode in force, as `run switch` does\n"
         "tundravm deploy upgrade INSTANCE --build BUILD --policy FILE [NAME=@FILE...]\n"
         "    the replacement workflow (GCP): launch the candidate, attest it and deliver its\n"
         "    credentials, stop the old one, move the volumes, unlock, wait for readiness\n"
         "tundravm deploy rollback INSTANCE --policy FILE [NAME=@FILE...]\n"
-        "    the same back to the instance it replaced",
+        "    the same back to the instance it replaced\n"
+        "Pass `tundravm deploy ACTION --help` for focused help on one action.",
         as_json,
     )
     deploy.add_argument(
@@ -672,7 +864,13 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         as_json,
     )
-    attest.add_argument("instance", metavar="INSTANCE")
+    attest.add_argument(
+        "instance",
+        nargs="?",
+        default=None,
+        metavar="INSTANCE",
+        help="The instance (default: the single active instance).",
+    )
     attest.add_argument(
         "--policy", type=Path, required=True, metavar="FILE", help="The verifier policy."
     )
@@ -864,7 +1062,13 @@ def build_parser() -> argparse.ArgumentParser:
             "of running it."
         ),
     )
-    ssh_cmd.add_argument("instance", metavar="INSTANCE")
+    ssh_cmd.add_argument(
+        "instance",
+        nargs="?",
+        default=None,
+        metavar="INSTANCE",
+        help="The instance (default: the single active instance).",
+    )
     ssh_cmd.add_argument(
         "remote",
         nargs=argparse.REMAINDER,
@@ -890,6 +1094,47 @@ def build_parser() -> argparse.ArgumentParser:
         dest="print_only",
         action="store_true",
         help="Print the ssh command line; run nothing.",
+    )
+
+    clean_cmd = command(
+        "clean",
+        _cmd_clean,
+        "Reclaim disk space from stopped instances, older builds and caches.",
+        "Remove stopped local instances under .tundravm/instances and older build directories\n"
+        "under build/ while keeping the latest production and development build of each image\n"
+        "(override with --keep N or --all). Running local QEMU instances are never deleted.\n"
+        "--workspaces also removes mkosi .work/ directories; --cache also removes\n"
+        "~/.cache/tundravm. Pass --dry-run to inspect space without deleting anything.",
+        as_json,
+    )
+    clean_cmd.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="Report what would be removed and how much space it frees; delete nothing.",
+    )
+    clean_cmd.add_argument(
+        "--keep",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Newest builds to keep per image and profile kind (default: %(default)s).",
+    )
+    clean_cmd.add_argument(
+        "--workspaces",
+        action="store_true",
+        help="Also remove mkosi build workspaces (build/<image>/.work).",
+    )
+    clean_cmd.add_argument(
+        "--cache",
+        action="store_true",
+        help="Also remove the user cache (~/.cache/tundravm).",
+    )
+    clean_cmd.add_argument(
+        "--all",
+        dest="clean_all",
+        action="store_true",
+        help="Remove all builds (--keep 0) and mkosi workspaces.",
     )
     return parser
 
@@ -1057,12 +1302,13 @@ def _cmd_check(args: argparse.Namespace, out: TextIO) -> int:
         print(json_report("check", payload), file=out)
         return EXIT_FAILURE if bad else EXIT_OK
     annotate = in_github_actions()
+    color = _style.enabled(out)
     if annotate:
         print(render_github(diagnostics, found.image or ""), file=out)
     else:
-        print(render(diagnostics), file=out)
+        print(_style.style_check_output(render(diagnostics), color=color), file=out)
     if drift is not None and drift.is_clean:
-        print(f"tree {args.tree} is up to date", file=out)
+        print(_style.green(f"tree {args.tree} is up to date", color=color), file=out)
     declared = component_rules(component_classes(loaded.recipe))
     if not annotate and (explained := explain_command(diagnostics, declared, image=args.image)):
         print(explained, file=out)
@@ -1454,25 +1700,61 @@ def _show_image(args: argparse.Namespace, out: TextIO) -> int:
         return EXIT_OK
     if args.json:
         report["provenance"] = show.provenance(loaded.recipe, names, declared=loaded.declared)
-    print(json_report("show", report) if args.json else show.render_image(report), file=out)
+        print(json_report("show", report), file=out)
+    else:
+        rendered = show.render_image(report, show_files=getattr(args, "files", False))
+        print(_style.style_show_output(rendered, color=_style.enabled(out)), file=out)
     return EXIT_OK
 
 
 # ── run ──────────────────────────────────────────────────────────────────
 
 
-def _instance(found: Settings, name: str | None, verb: str, action: str) -> instances.Instance:
+_AUTO_SELECT_ACTIONS = frozenset({"status", "logs", "stop", "mode", "probe"})
+
+
+def _instance(
+    found: Settings,
+    name: str | None,
+    verb: str,
+    action: str,
+    *,
+    platform: Literal["qemu", "cloud"] | None = None,
+) -> instances.Instance:
     if not name:
-        raise ValidationError(
-            f"`{verb} {action}` needs INSTANCE.", hint=f"tundravm {verb} {action} INSTANCE"
+        if action in _AUTO_SELECT_ACTIONS:
+            chosen = instances.select_single(found.instances, platform=platform)
+            if chosen is not None:
+                _err(f"using {chosen.id}")
+                return chosen
+        known = [inst.id for inst in instances.list_instances(found.instances, platform=platform)]
+        hint = (
+            f"Instances: {', '.join(known)}. Run `tundravm {verb} {action} INSTANCE`."
+            if known
+            else f"tundravm {verb} {action} INSTANCE"
         )
+        raise ValidationError(f"`{verb} {action}` needs INSTANCE.", hint=hint)
     return instances.open_instance(found.instances, name)
 
 
 def _cmd_run(args: argparse.Namespace, out: TextIO) -> int:
     found = settings(None)
+    if args.subject == "list":
+        if args.instance is not None or args.target is not None:
+            raise ValidationError("Unexpected arguments to `run list`.", hint="tundravm run list")
+        items = instances.list_instances(found.instances, platform="qemu")
+        if args.json:
+            print(json_report("run", {"instances": [i.data for i in items]}), file=out)
+        else:
+            print(
+                instances.render_instances_table(
+                    items, empty=f"No local instances under {found.instances}."
+                ),
+                file=out,
+            )
+        return EXIT_OK
     if args.subject in RUN_ACTIONS:
-        instance = _instance(found, args.instance, "run", args.subject)
+        instance = _instance(found, args.instance, "run", args.subject, platform="qemu")
         if instance.platform != "qemu":
             raise ValidationError(
                 f"{instance.id} is a {instance.platform} deployment.",
@@ -1745,12 +2027,28 @@ def _cmd_deploy(args: argparse.Namespace, out: TextIO) -> int:
             print(f"  firewall  {instance.data['firewall']}", file=out)
             print(f"  receipt   {instance.path / instances.INSTANCE}", file=out)
         return EXIT_OK
+    if action == "list":
+        if args.rest:
+            raise ValidationError(f"Unexpected {' '.join(args.rest)}.", hint="tundravm deploy list")
+        items = instances.list_instances(found.instances, platform="cloud")
+        if args.json:
+            print(json_report("deploy", {"instances": [i.data for i in items]}), file=out)
+        else:
+            print(
+                instances.render_instances_table(
+                    items, empty=f"No cloud deployments under {found.instances}."
+                ),
+                file=out,
+            )
+        return EXIT_OK
     if args.plan:
         raise ValidationError(
             f"deploy {action} has no --plan.",
             hint="tundravm deploy azure|gcp --build BUILD --plan",
         )
-    instance = _instance(found, args.rest[0] if args.rest else None, "deploy", action)
+    instance = _instance(
+        found, args.rest[0] if args.rest else None, "deploy", action, platform="cloud"
+    )
     rest = args.rest[1:]
     if action in ("status", "logs", "mode") and rest:
         raise ValidationError(
@@ -1822,9 +2120,26 @@ def _cmd_deploy(args: argparse.Namespace, out: TextIO) -> int:
 # ── attest, secrets ──────────────────────────────────────────────────────
 
 
+def _select_or_open(found: Settings, name: str | None, verb: str) -> instances.Instance:
+    """Open *name*, or auto-select the single active instance when *name* is omitted."""
+    if name is not None:
+        return instances.open_instance(found.instances, name)
+    chosen = instances.select_single(found.instances)
+    if chosen is not None:
+        _err(f"using {chosen.id}")
+        return chosen
+    known = [inst.id for inst in instances.list_instances(found.instances)]
+    hint = (
+        f"Instances: {', '.join(known)}. Run `tundravm {verb} INSTANCE`."
+        if known
+        else f"Start an instance first, or run `tundravm {verb} INSTANCE`."
+    )
+    raise ValidationError(f"`{verb}` needs INSTANCE.", hint=hint)
+
+
 def _cmd_attest(args: argparse.Namespace, out: TextIO) -> int:
     found = settings(None)
-    instance = instances.open_instance(found.instances, args.instance)
+    instance = _select_or_open(found, args.instance, "attest")
     result = bootstrap.attest(
         instance,
         args.policy,
@@ -2030,12 +2345,36 @@ def doctor(
         }
         print(json_report("doctor", payload), file=out)
     else:
+        color = _style.enabled(out)
         width = max(16, *(len(row.name) for row in rows))
+        headings = {
+            "build": "Build",
+            "run": "Run",
+            "deploy": "Deploy (optional)",
+            "verify": "Verify",
+        }
+        last_area: str | None = None
         for row in rows:
-            print(row.render(width), file=out)
+            if color and area is None and row.area != last_area:
+                if last_area is not None:
+                    print("", file=out)
+                print(_style.bold(headings.get(row.area, row.area.title()), color=True), file=out)
+                last_area = row.area
+            rendered = row.render(width)
+            if color:
+                name_part, _, rest = rendered.partition(" ")
+                pad = rendered[
+                    len(name_part) : len(rendered) - len(rendered[len(name_part) :].lstrip())
+                ]
+                body = rendered[len(name_part) + len(pad) :]
+                if body.startswith(row.verdict):
+                    body = _style.style_verdict(row.verdict, color=True) + body[len(row.verdict) :]
+                rendered = f"{name_part}{pad}{body}"
+            print(rendered, file=out)
         fixes = [row for row in rows if row.fix]
         if fixes:
-            print("\nfix:", file=out)
+            header = _style.cyan("fix:", color=color)
+            print(f"\n{header}", file=out)
             for row in fixes:
                 print(f"  {row.name.ljust(width)} {row.fix}", file=out)
     blocked = any(r.verdict == "blocked" for r in rows) if area else failed(rows, areas=None)
@@ -2113,7 +2452,7 @@ class _RemoteCommand(argparse.Action):
 
 
 def _cmd_ssh(args: argparse.Namespace, out: TextIO) -> int:
-    instance = instances.open_instance(settings(None).instances, args.instance)
+    instance = _select_or_open(settings(None), args.instance, "ssh")
     build = instance.build
     account = _ssh.choose(instance, _ssh.accounts(build), args.login)
     terminal = sys.stdin is not None and sys.stdin.isatty()
@@ -2130,6 +2469,34 @@ def _cmd_ssh(args: argparse.Namespace, out: TextIO) -> int:
         return EXIT_OK
     out.flush()
     os.execvp(argv[0], argv)
+
+
+# ── clean ────────────────────────────────────────────────────────────────
+
+
+def _cmd_clean(args: argparse.Namespace, out: TextIO) -> int:
+    if args.keep < 0:
+        raise ValidationError(
+            f"--keep must be 0 or greater, got {args.keep}.",
+            hint="Pass --keep 1 (default) or --keep 0 to remove every build.",
+        )
+    found = settings(None)
+    keep = 0 if args.clean_all else args.keep
+    plan = clean.plan_clean(
+        build_root=found.build,
+        instances_root=found.instances,
+        keep=keep,
+        include_instances=True,
+        include_builds=True,
+        include_workspaces=args.workspaces or args.clean_all,
+        include_cache=args.cache,
+    )
+    result = plan if args.dry_run else clean.apply_clean(plan)
+    if args.json:
+        print(json_report("clean", result.to_dict(dry_run=args.dry_run)), file=out)
+    else:
+        print(clean.render_clean(result, dry_run=args.dry_run), file=out)
+    return EXIT_OK
 
 
 __all__ = [

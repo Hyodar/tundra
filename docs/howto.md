@@ -235,3 +235,12 @@ Each command prints an image file. From a tree, a comment on every setting says 
 was `kept`, `mapped`, `defaulted` or `refused`. From units, each service unit becomes a
 `Service` with its timer or socket folded in, and directives no field covers go in
 `unit=DropIn(...)`.
+
+## Clean disk space
+
+```console
+$ tundravm clean --dry-run
+$ tundravm clean --workspaces
+```
+
+Prunes stopped instances and old builds.

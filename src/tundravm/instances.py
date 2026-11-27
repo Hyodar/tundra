@@ -25,6 +25,7 @@ no TDX and none of its services start, which :func:`status` says (:data:`FAIL_CL
 from __future__ import annotations
 
 import contextlib
+import difflib
 import hashlib
 import json
 import os
@@ -184,19 +185,106 @@ def create(root: Path, build: Build, *, kind: str, platform: str, mode: Mode) ->
 def open_instance(root: Path, name: str) -> Instance:
     path = root / name
     if not (path / INSTANCE).is_file():
-        known = sorted(p.name for p in root.iterdir()) if root.is_dir() else []
+        known = (
+            sorted(p.name for p in root.iterdir() if (p / INSTANCE).is_file())
+            if root.is_dir()
+            else []
+        )
+        close = difflib.get_close_matches(name, known, n=1) if known else []
+        if known:
+            prefix = f"Did you mean {close[0]!r}? " if close else ""
+            hint = f"{prefix}Instances: {', '.join(known)}."
+        else:
+            hint = (
+                "Start one with `tundravm run --mode simulated --dev`, or deploy one with "
+                "`tundravm deploy gcp --build BUILD`."
+            )
         raise StateError(
             f"No instance {name!r} under {root}.",
-            hint=f"Instances: {', '.join(known)}."
-            if known
-            else "Start one with `tundravm run --mode simulated --dev`, or deploy one with "
-            "`tundravm deploy gcp --build BUILD`.",
+            hint=hint,
             context={"instances": str(root)},
         )
     data = json.loads((path / INSTANCE).read_text(encoding="utf-8"))
     if data.get("schema") != SCHEMA:
         raise StateError(f"{path / INSTANCE} is not a {SCHEMA} receipt.", hint="Start it again.")
     return Instance(path, data)
+
+
+def list_instances(
+    root: Path, *, platform: Literal["qemu", "cloud"] | None = None
+) -> list[Instance]:
+    """Every valid instance under *root*, sorted by id, optionally filtered to local QEMU or
+    cloud deployments. Refreshes ``state`` on local QEMU instances whose process exited."""
+    if not root.is_dir():
+        return []
+    found: list[Instance] = []
+    for entry in sorted(root.iterdir(), key=lambda p: p.name):
+        receipt = entry / INSTANCE
+        if not receipt.is_file():
+            continue
+        try:
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("schema") != SCHEMA:
+            continue
+        inst = Instance(entry, data)
+        if platform == "qemu" and inst.platform != "qemu":
+            continue
+        if platform == "cloud" and inst.platform == "qemu":
+            continue
+        if inst.platform == "qemu" and inst.data.get("state") == "running" and not alive(inst):
+            inst.data["state"] = "exited"
+            inst.save()
+        found.append(inst)
+    return found
+
+
+def select_single(
+    root: Path, *, platform: Literal["qemu", "cloud"] | None = None
+) -> Instance | None:
+    """The single active instance under *root* (or the single instance overall when none is
+    running), else ``None`` when there are zero or multiple ambiguous candidates."""
+    found = list_instances(root, platform=platform)
+    if not found:
+        return None
+    running = [
+        inst
+        for inst in found
+        if (alive(inst) if inst.platform == "qemu" else inst.data.get("state") == "running")
+    ]
+    if len(running) == 1:
+        return running[0]
+    if not running and len(found) == 1:
+        return found[0]
+    return None
+
+
+def render_instances_table(items: Sequence[Instance], *, empty: str) -> str:
+    """Format *items* as a clean fixed-width table for ``run list`` and ``deploy list``."""
+    if not items:
+        return empty
+    headers = ("INSTANCE", "STATE", "MODE", "PLATFORM", "BUILD", "ENDPOINT")
+    rows: list[tuple[str, ...]] = []
+    for inst in items:
+        state = (
+            ("running" if alive(inst) else str(inst.data.get("state") or "stopped"))
+            if inst.platform == "qemu"
+            else str(inst.data.get("state") or "unknown")
+        )
+        build = inst.data.get("build") or {}
+        build_text = f"{str(build.get('id', ''))[:8]} ({build.get('kind', '?')})"
+        if inst.platform == "qemu":
+            ports = sorted((inst.data.get("ports") or {}).items(), key=lambda p: int(p[0]))
+            endpoint = ", ".join(f":{g}->{h}" for g, h in ports) or "-"
+        else:
+            endpoint = str(inst.data.get("address") or "-")
+        rows.append((inst.id, state, inst.mode, inst.platform, build_text, endpoint))
+    widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
+    lines = ["  ".join(h.ljust(w) for h, w in zip(headers, widths, strict=True)).rstrip()]
+    for row in rows:
+        lines.append("  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)).rstrip())
+    return "\n".join(lines)
 
 
 # ── local QEMU ───────────────────────────────────────────────────────────
@@ -710,16 +798,19 @@ __all__ = [
     "instance_key",
     "issuer",
     "launch",
+    "list_instances",
     "logs",
     "monitor_socket",
     "open_instance",
     "probe",
     "probe_checks",
     "qemu_command",
+    "render_instances_table",
     "runtime_directory",
     "readiness",
     "reachable",
     "require_host",
+    "select_single",
     "status",
     "stop",
     "tdx_refusal",

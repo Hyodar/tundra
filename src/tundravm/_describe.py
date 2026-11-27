@@ -1172,23 +1172,26 @@ def resolved_sections(
     extends: Mapping[str, str | None],
     *,
     beyond: bool = True,
+    show_files: bool = True,
 ) -> list[Section]:
     """What each profile builds; with *beyond*, a profile that extends one shown too lists
-    only what differs from it."""
+    only what differs from it. With *show_files* ``False``, the base profile summarizes its
+    generated files as one line while derived profile diffs still list added/changed files."""
     sections: list[Section] = []
     for name, description in resolved.items():
-        rows = tuple(resolved_rows(description))
         parent = extends.get(name)
         if beyond and parent is not None and parent in resolved and parent != name:
-            parent_rows = tuple(resolved_rows(resolved[parent]))
+            rows = tuple(resolved_rows(description, show_files=True))
+            parent_rows = tuple(resolved_rows(resolved[parent], show_files=True))
             changed = diff_rows(parent_rows, rows) or [Row("nothing")]
             sections.append(Section(f"Built into {name}, beyond {parent}", tuple(changed)))
         else:
+            rows = tuple(resolved_rows(description, show_files=show_files))
             sections.append(Section(f"Built into {name}", rows))
     return sections
 
 
-def resolved_rows(description: Mapping[str, Any]) -> list[Row]:
+def resolved_rows(description: Mapping[str, Any], *, show_files: bool = True) -> list[Row]:
     """One profile's derived facts as rows (:func:`describe`); an empty list is left out."""
     rows: list[Row] = []
 
@@ -1212,7 +1215,11 @@ def resolved_rows(description: Mapping[str, Any]) -> list[Row]:
     listing("Build packages", get("build_packages", ()), inline=True)
     listing("Sources", [_source_item(s) for s in get("sources", ())])
     listing("Repositories", [_repository_item(r) for r in get("repositories", ())])
-    listing("Files", [_file_item(f) for f in get("files", ())])
+    files = get("files", ())
+    if show_files:
+        listing("Files", [_file_item(f) for f in files])
+    elif files:
+        rows.append(Row(f"Files: {len(files)} files (pass --files to list)"))
     listing("Skeleton files", [_file_item(f) for f in get("skeleton_files", ())])
     listing(
         "Templates",

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.cli.test_grammar import FOURTEEN, REMOVED
+from tests.cli.test_grammar import FIFTEEN, REMOVED
 from tundravm.cli import build_parser
 from tundravm.completion import SHELLS, Shell, main, render_completion
 
@@ -21,19 +21,19 @@ BASH = shutil.which("bash")
 def test_every_command_and_no_removed_one(shell: Shell) -> None:
     script = render_completion(build_parser(), shell)
     assert "python -m tundravm.completion" in script.splitlines()[1 if shell == "zsh" else 0]
-    for name in FOURTEEN:
+    for name in FIFTEEN:
         assert re.search(rf"\b{name}\b", script), name
     for choices in ("simulated tdx", "mkosi systemd", "deliver unlock"):
         assert choices in script, choices
 
 
-def test_the_bash_command_list_is_the_fourteen() -> None:
+def test_the_bash_command_list_is_the_fifteen() -> None:
     script = render_completion(build_parser(), "bash")
     [first] = re.findall(r'compgen -W "([^"]*)" -- "\$cur"\)\)\n        return 0', script)
     commands = [word for word in first.split() if not word.startswith("-")]
-    assert tuple(commands) == FOURTEEN
+    assert tuple(commands) == FIFTEEN
     cases = re.findall(r"^        ([a-z]+)\)$", script, re.MULTILINE)
-    assert tuple(cases) == FOURTEEN
+    assert tuple(cases) == FIFTEEN
     assert not set(cases) & set(REMOVED)
 
 

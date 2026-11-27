@@ -185,20 +185,23 @@ def _declaration(
     return describe_identity(key)
 
 
-def render_image(report: Mapping[str, Any]) -> str:
+def render_image(report: Mapping[str, Any], *, show_files: bool = False) -> str:
     """The image and its file, its base, then :func:`image_sections`."""
     head = "  ".join(str(part) for part in (report["image"], report.get("file")) if part)
-    return f"{head}\n{_base_line(report['base'])}\n\n{render_sections(image_sections(report))}"
+    sections = image_sections(report, show_files=show_files)
+    return f"{head}\n{_base_line(report['base'])}\n\n{render_sections(sections)}"
 
 
-def image_sections(report: Mapping[str, Any], *, beyond: bool = True) -> list[Section]:
+def image_sections(
+    report: Mapping[str, Any], *, beyond: bool = True, show_files: bool = True
+) -> list[Section]:
     """What the image file wrote (components, services, ingress, content, profiles), then
     what each profile builds; with *beyond*, a profile beyond the one it extends when both
     are shown: the rows the two lowered profiles do not share, whether the profile is
     emitted over its parent or whole."""
     extends = {name: row.get("extends") for name, row in report["resolved"].items()}
     extends |= {row["name"]: row["extends"] for row in report["profiles"] if row["extends"]}
-    built = resolved_sections(report["resolved"], extends, beyond=beyond)
+    built = resolved_sections(report["resolved"], extends, beyond=beyond, show_files=show_files)
     return [*declared_sections(report), *built]
 
 
