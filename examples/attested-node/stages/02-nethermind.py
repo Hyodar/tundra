@@ -10,7 +10,6 @@ from components.nethermind import Nethermind
 
 from tundravm import Debian, Image, RootFS
 from tundravm.components.access import DevAccess
-from tundravm.components.network import Egress, Network
 from tundravm.secrets import Generated
 from tundravm.storage import OperatorKey, Volume
 
@@ -23,7 +22,6 @@ image = Image(
     base=Debian("trixie", snapshot="20261018T082309Z"),
     packages=["ca-certificates"],
     components=[nethermind],
-    network=Network(egress=Egress()),
     rootfs=RootFS.verity(),
     dev=DevAccess(password="tdx"),
 )

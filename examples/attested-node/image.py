@@ -12,7 +12,6 @@ from components.nethermind import Nethermind
 
 from tundravm import Debian, File, Image, Profile, RootFS, Service
 from tundravm.components.access import DevAccess
-from tundravm.components.network import Egress, Network
 from tundravm.components.observability import JournalExport, Observability, PrometheusRemoteWrite
 from tundravm.ports import AttestedTLS
 from tundravm.secrets import Generated, InstanceKey, Secret
@@ -58,7 +57,6 @@ image = Image(
     components=[nethermind, lighthouse],
     services=[signer, sync],
     ingress=[AttestedTLS(8546, upstream=signer.endpoint(8547))],
-    network=Network(egress=Egress()),
     rootfs=RootFS.verity(),
     observability=Observability(logs=logs, metrics=metrics),
     targets=("qemu", "azure", "gcp"),

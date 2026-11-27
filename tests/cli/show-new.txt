@@ -1,9 +1,6 @@
 demo  demo.py
 Debian trixie, snapshot 20261018T082309Z, x86_64, reproducible
 
-Components (1):
-  Network(egress=Egress())
-
 Content (1):
   Package("ca-certificates")
 

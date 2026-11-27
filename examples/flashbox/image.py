@@ -14,7 +14,7 @@ from components.searcher import Searcher
 
 from tundravm import Debian, DebianConfig, Image, Kernel, KernelFragment, RootFS
 from tundravm.components.access import Command, CommandParam, DevAccess, Login, SshAccess
-from tundravm.components.network import Egress, Firewall, Mode, Network
+from tundravm.components.network import Firewall, Mode
 from tundravm.components.observability import Observability, PrometheusRemoteWrite, Proxy, SigV4
 from tundravm.secrets import Generated, Secret
 from tundravm.sources import Git
@@ -115,7 +115,6 @@ image = Image(
     base=Debian("trixie", snapshot="20261018T143805Z"),
     sysctl={"vm.max_map_count": 2097152},
     components=[nethermind, lighthouse, searcher, ssh, firewall],
-    network=Network(egress=Egress()),
     kernel=kernel,
     rootfs=RootFS.verity(),
     observability=Observability(metrics=metrics, proxy=Proxy("10.88.0.100", 443, passthrough=True)),

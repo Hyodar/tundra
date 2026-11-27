@@ -37,13 +37,11 @@ filtered egress, and a dev profile with a serial console and root password "tdx"
 
 from tundravm import Debian, Image
 from tundravm.components.access import DevAccess
-from tundravm.components.network import Egress, Network
 
 image = Image(
     "attested-node",
     base=Debian("trixie", snapshot="20261018T082309Z"),
     packages=["ca-certificates"],
-    network=Network(egress=Egress()),
     dev=DevAccess(password="tdx"),
 )
 ```
@@ -87,7 +85,6 @@ it comes in four parts.
 +
 +from tundravm import Debian, Image, RootFS
  from tundravm.components.access import DevAccess
- from tundravm.components.network import Egress, Network
 +from tundravm.secrets import Generated
 +from tundravm.storage import OperatorKey, Volume
 +
@@ -98,7 +95,6 @@ it comes in four parts.
 @@
      packages=["ca-certificates"],
 +    components=[nethermind],
-     network=Network(egress=Egress()),
 +    rootfs=RootFS.verity(),
      dev=DevAccess(password="tdx"),
 ```
@@ -253,7 +249,7 @@ Nethermind to the head of the chain:
      packages=["ca-certificates"],
 -    components=[nethermind],
 +    components=[nethermind, lighthouse],
-     network=Network(egress=Egress()),
+     rootfs=RootFS.verity(),
 ```
 
 Because `execution=` takes `nethermind.engine_api`, Lighthouse starts once Nethermind
@@ -285,7 +281,6 @@ Go proxy that signs each block response, its request and a nonce with the **inst
 -from tundravm import Debian, Image, RootFS
 +from tundravm import Debian, Image, RootFS, Service
  from tundravm.components.access import DevAccess
- from tundravm.components.network import Egress, Network
 -from tundravm.secrets import Generated
 +from tundravm.secrets import Generated, InstanceKey
 +from tundravm.sources import GoBinary, Local
@@ -308,7 +303,7 @@ Go proxy that signs each block response, its request and a nonce with the **inst
 @@
      components=[nethermind, lighthouse],
 +    services=[signer],
-     network=Network(egress=Egress()),
+     rootfs=RootFS.verity(),
 ```
 
 `GoBinary` builds that directory, `credentials=` hands the service the key, and `requires=`
@@ -340,7 +335,7 @@ the signer:
 --- stages/04-signer.py
 +++ stages/05-attested.py
 @@
- from tundravm.components.network import Egress, Network
+ from tundravm.components.access import DevAccess
 +from tundravm.ports import AttestedTLS
  from tundravm.secrets import Generated, InstanceKey
 @@
@@ -353,7 +348,7 @@ the signer:
 @@
      services=[signer],
 +    ingress=[AttestedTLS(8546, upstream=signer.endpoint(8547))],
-     network=Network(egress=Egress()),
+     rootfs=RootFS.verity(),
 ```
 
 ```console
@@ -392,7 +387,6 @@ This stage adds what running the node for real takes. The file `image.py` is thi
 -from tundravm import Debian, Image, RootFS, Service
 +from tundravm import Debian, File, Image, Profile, RootFS, Service
  from tundravm.components.access import DevAccess
- from tundravm.components.network import Egress, Network
 +from tundravm.components.observability import JournalExport, Observability, PrometheusRemoteWrite
  from tundravm.ports import AttestedTLS
 -from tundravm.secrets import Generated, InstanceKey
@@ -423,7 +417,6 @@ This stage adds what running the node for real takes. The file `image.py` is thi
 -    services=[signer],
 +    services=[signer, sync],
      ingress=[AttestedTLS(8546, upstream=signer.endpoint(8547))],
-@@
      rootfs=RootFS.verity(),
 +    observability=Observability(logs=logs, metrics=metrics),
 +    targets=("qemu", "azure", "gcp"),

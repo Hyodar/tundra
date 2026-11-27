@@ -82,7 +82,7 @@ Every image gets these, and each has its escape hatch:
 | a measured UKI (kernel, initrd and command line in one PE file) with a curated module set: `tdx_guest`, virtio, NVMe, Hyper-V, gVNIC | `kernel=Kernel.default(modules=[...])` to keep more, `kernel=Kernel.build(...)` to compile one |
 | NTS time from two authenticated servers, a volatile journal, sysctl hardening, DNS over TLS, CPU mitigations on the command line, no apt timers, no console getty (`TeeBase`) | pass `TeeBase(...)` in `components=`, or remove a piece in a profile |
 | DHCP on `en*` and `eth*` (`Network`) | `network=Network(dhcp=False, static=StaticAddress(...))` |
-| an nftables firewall that drops inbound traffic except exposed ports; the [control plane](#the-control-plane) opens 8745 and 22 (`Firewall`) | `expose=` opens a port; `network=Network(egress=Egress(...))` filters outbound |
+| an nftables firewall dropping inbound traffic except exposed ports and outbound traffic except declared egress; the [control plane](#the-control-plane) opens 8745 and 22 (`Firewall`) | `expose=` opens a port; `network=Network(egress=Egress(...))` adds outbound, `Open()` opens it |
 | one generated system user per service, the `static` sandbox, `Restart=on-failure` | `Service(user=, hardening=, unit=DropIn(...))` |
 | the evidence service `tdxs` from `tools/`, socket-activated on `/var/tdxs.sock` (`Tdxs`) | `components=[Tdxs(source=Git(url, commit, subdir="tools"))]` for a mirror |
 | `tdx-evidence.service`, which every service requires: without TDX a production profile starts none, a development one runs simulated ([trust](trust.md#threat-model)) | none: a dev profile is the way to run without TDX |
@@ -476,9 +476,10 @@ UKI fails the build naming both sizes. The manifest records the layout and the c
 
 ### Network and observability
 
-`network=Network(egress=Egress(ports=[TCP(443)], hosts=["10.0.0.0/8"]))` filters outbound
-traffic, dropping every packet no rule accepts, and a production profile without the filter
-warns `egress-unfiltered`. Each rule matches who asked for it:
+Outbound traffic is filtered by default, dropping every packet no rule accepts.
+`network=Network(egress=Egress(ports=[TCP(443)], hosts=["10.0.0.0/8"]))` adds whole-image
+rules; `Network(egress=Open())` opens it (warning `egress-unfiltered` in production).
+Each rule matches who asked for it:
 
 - The baseline (NTS time, the resolvers) and each component's `outbound()` send from the
   component's users alone.
