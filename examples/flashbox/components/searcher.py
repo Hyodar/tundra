@@ -12,6 +12,7 @@ file.
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from functools import cached_property
 
 from tundravm import Service
 from tundravm.components import Component, Endpoint
@@ -46,7 +47,7 @@ class Searcher(Component):
     logs_from: Sequence[VolumeDirectory] = ()
     ssh_port: int = 10022
 
-    @property
+    @cached_property
     def container(self) -> Container:
         """The container, built from the fields, as ``compose()`` yields it."""
         return Container(

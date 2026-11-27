@@ -4,13 +4,10 @@ Each record that leaves is a 0/1 boolean or a count, after flashbots' ``recordin
 the series they read stay in the TEE.
 """
 
-from tundravm.components.observability import RecordingRule
+from tundravm.components.observability import HostMetrics, RecordingRule
 from tundravm.storage import Volume
 
 from .searcher import Searcher
-
-CPUS = 'count(node_cpu_seconds_total{mode="idle"})'
-"""How many CPUs the VM has: one idle series each."""
 
 
 def health_rules(searcher: Searcher, volume: Volume) -> list[RecordingRule]:
@@ -21,7 +18,7 @@ def health_rules(searcher: Searcher, volume: Volume) -> list[RecordingRule]:
         RecordingRule("flashbox:container_alive", f"max({unit.active})"),
         RecordingRule(
             "flashbox:container_cpu_ratio",
-            f"sum(rate({unit.cpu_seconds}[5m])) / {CPUS}",
+            f"sum(rate({unit.cpu_seconds}[5m])) / {HostMetrics.cpus}",
             export=False,
         ),
         RecordingRule(
@@ -30,15 +27,7 @@ def health_rules(searcher: Searcher, volume: Volume) -> list[RecordingRule]:
             " * (max_over_time(flashbox:container_cpu_ratio[10m] offset 5m) < bool 0.7)",
         ),
         RecordingRule("flashbox:container_oom_kills_count", unit.oom_kills),
-        RecordingRule(
-            "flashbox:disk_free_space_is_over_10_percent", f"{disk.used_ratio} < bool 0.9"
-        ),
+        RecordingRule("flashbox:disk_free_space_is_over_10_percent", disk.used_ratio.under(0.9)),
         RecordingRule("flashbox:disk_free_space_is_over_128_gb", disk.available.over("128Gi")),
-        # Neither lo nor a container's veth: traffic between the host and its container is
-        # not the network being up.
-        RecordingRule(
-            "flashbox:network_is_up",
-            '(sum(rate(node_network_receive_bytes_total{device!~"lo|ve-.*"}[5m]))'
-            ' + sum(rate(node_network_transmit_bytes_total{device!~"lo|ve-.*"}[5m]))) > bool 0',
-        ),
+        RecordingRule("flashbox:network_is_up", HostMetrics.network_up()),
     ]

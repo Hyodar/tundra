@@ -13,9 +13,19 @@ from components.nethermind import Nethermind
 from components.searcher import Searcher
 
 from tundravm import Debian, DebianConfig, Image, Kernel, KernelFragment, RootFS
-from tundravm.components.access import Command, CommandParam, DevAccess, Login, SshAccess
-from tundravm.components.network import Firewall, Mode
-from tundravm.components.observability import Observability, PrometheusRemoteWrite, Proxy, SigV4
+from tundravm.components import (
+    Command,
+    CommandParam,
+    DevAccess,
+    Login,
+    Mode,
+    Network,
+    Observability,
+    PrometheusRemoteWrite,
+    Proxy,
+    SigV4,
+    SshAccess,
+)
 from tundravm.secrets import Generated, Secret
 from tundravm.sources import Git
 from tundravm.storage import OperatorKey, Volume
@@ -48,40 +58,29 @@ searcher = Searcher(
     logs_from=[lighthouse_logs],
 )
 
-firewall = Firewall(modes={"production": Mode(), "maintenance": Mode(ingress=[searcher.ssh])})
+network = Network(modes={"production": Mode(), "maintenance": Mode(ingress=[searcher.ssh])})
 ssh = SshAccess(
     login=Login(
         "searcher",
         owner=True,
         help="operate the flashbox searcher",
         commands={
-            "status": firewall.commands.status,
-            "toggle": firewall.commands.switch,
+            "status": network.commands.status,
+            "toggle": network.commands.switch,
             "logs": Command(
-                params=[
-                    CommandParam(
-                        "--lines",
-                        type=int,
-                        min=1,
-                        max=10000,
-                        default=200,
-                        help="lines from the end",
-                    ),
-                    CommandParam("--follow", type=bool, help="keep printing as the file grows"),
-                ],
-                runs=[
+                [
                     "/usr/bin/tail",
                     "--lines",
-                    "{{lines}}",
-                    "{{#follow}}-f{{/follow}}",
+                    CommandParam.int(
+                        "--lines", min=1, max=10000, default=200, help="lines from the end"
+                    ),
+                    CommandParam.flag("--follow", "-f", help="keep printing as the file grows"),
                     searcher.logs,
                 ],
                 help="the searcher's delayed output",
             ),
-            "reboot": Command(
-                runs=["/usr/bin/systemctl", "reboot"], sudo=True, help="reboot the VM"
-            ),
-            "shell": Command(runs=["/usr/bin/bash"], dev=True, help="a shell as searcher"),
+            "reboot": Command(["/usr/bin/systemctl", "reboot"], sudo=True, help="reboot the VM"),
+            "shell": Command(["/usr/bin/bash"], dev=True, help="a shell as searcher"),
         },
     )
 )
@@ -114,7 +113,8 @@ image = Image(
     "flashbox",
     base=Debian("trixie", snapshot="20261018T143805Z"),
     sysctl={"vm.max_map_count": 2097152},
-    components=[nethermind, lighthouse, searcher, ssh, firewall],
+    components=[nethermind, lighthouse, searcher, ssh],
+    network=network,
     kernel=kernel,
     rootfs=RootFS.verity(),
     observability=Observability(metrics=metrics, proxy=Proxy("10.88.0.100", 443, passthrough=True)),

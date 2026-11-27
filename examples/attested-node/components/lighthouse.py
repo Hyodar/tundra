@@ -96,37 +96,37 @@ class Lighthouse(Component):
         yield Package("libstdc++6")
         yield Package("zlib1g")
         datadir = "/var/lib/lighthouse" if self.state is None else self.state.path
-        argv = [
-            f"{HOME}/lighthouse",
-            "bn",
-            f"--network={self.network}",
-            f"--datadir={datadir}",
-            f"--execution-endpoint={self.execution.url}",
-            f"--execution-jwt={self.jwt.path}",
-            "--http",
-            "--http-address=127.0.0.1",
-            f"--http-port={self.http_port}",
-            "--port=9000",
-            "--disable-upnp",
-        ]
+        extra: list[str] = []
         if self.disable_quic:
-            argv.append("--disable-quic")
+            extra.append("--disable-quic")
         if self.disable_optimistic_finalized_sync:
-            argv.append("--disable-optimistic-finalized-sync")
+            extra.append("--disable-optimistic-finalized-sync")
         if self.state_cache_size is not None:
-            argv.append(f"--state-cache-size={self.state_cache_size}")
+            extra.append(f"--state-cache-size={self.state_cache_size}")
         if self.checkpoint_sync_url is not None:
-            argv.append(f"--checkpoint-sync-url={self.checkpoint_sync_url}")
+            extra.append(f"--checkpoint-sync-url={self.checkpoint_sync_url}")
         if self.logs is not None:
-            argv += [f"--logfile-dir={self.logs.path}", "--logfile-no-restricted-perms"]
+            extra += [f"--logfile-dir={self.logs.path}", "--logfile-no-restricted-perms"]
         yield Service(
             "lighthouse",
-            argv,
+            [
+                f"{HOME}/lighthouse",
+                "bn",
+                f"--network={self.network}",
+                f"--datadir={datadir}",
+                f"--execution-endpoint={self.execution.url}",
+                self.jwt.arg("--execution-jwt="),
+                "--http",
+                "--http-address=127.0.0.1",
+                f"--http-port={self.http_port}",
+                "--port=9000",
+                "--disable-upnp",
+                *extra,
+            ],
             requires=[self.execution],
             readiness=HttpProbe(f"http://127.0.0.1:{self.http_port}{HEALTH}", timeout="10min"),
             state="lighthouse" if self.state is None else self.state,
             logs=self.logs,
-            credentials=[self.jwt],
             expose=self._p2p() if self.expose_p2p else [],
             hardening="static",
             unit=DropIn(limits={"NOFILE": 65536}),
