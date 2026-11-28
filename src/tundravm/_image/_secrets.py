@@ -175,16 +175,24 @@ def _proxy_manifest(proxy: Proxy) -> dict[str, object]:
     return data
 
 
-@dataclass(frozen=True, slots=True)
-class OperatorPush(Located):
-    """Operator-pushed delivery over the attested endpoint (``:8745``): the default source
-    for every :class:`Secret`.
+def _check_relative_path(owner: str, field_name: str, value: object, *, hint: str) -> None:
+    if (
+        not isinstance(value, str)
+        or not value
+        or value.startswith("/")
+        or value.endswith("/")
+        or ".." in value.split("/")
+        or any(c.isspace() for c in value)
+    ):
+        raise ValidationError(
+            f"{owner}: {field_name}={value!r} is not a valid relative path.", hint=hint
+        )
 
-    After verifying the instance's TDX quote, an operator delivers the value with
-    ``tundravm secrets deliver INSTANCE NAME=@file``. Include ``OperatorPush()`` alongside
-    pull sources in ``Secret(name, source=[..., OperatorPush()])`` to keep operator push
-    available as a fallback or for local development.
-    """
+
+class _SecretSourceBase(Located):
+    """Shared defaults for every :data:`SecretSource`."""
+
+    __slots__ = ()
 
     @property
     def platform(self) -> CloudPlatform | None:
@@ -202,11 +210,33 @@ class OperatorPush(Located):
     def proxy_value(self) -> Proxy | None:
         return None
 
-    def egress(self) -> Egress | None:
-        return None
-
     def proxy_hosts(self) -> tuple[HostsEntry, ...]:
         return ()
+
+
+class _PullSourceBase(_SecretSourceBase):
+    """Shared ``.secret(remote, field=...)`` helper for pull sources."""
+
+    __slots__ = ()
+
+    def secret(self, remote: str, *, field: str | None = None) -> SecretBinding:
+        """Bind a specific *remote* secret path/name (and optional JSON *field*)."""
+        return SecretBinding(self, remote, field=field)  # type: ignore[arg-type]
+
+
+@dataclass(frozen=True, slots=True)
+class OperatorPush(_SecretSourceBase):
+    """Operator-pushed delivery over the attested endpoint (``:8745``): the default source
+    for every :class:`Secret`.
+
+    After verifying the instance's TDX quote, an operator delivers the value with
+    ``tundravm secrets deliver INSTANCE NAME=@file``. Include ``OperatorPush()`` alongside
+    pull sources in ``Secret(name, source=[..., OperatorPush()])`` to keep operator push
+    available as a fallback or for local development.
+    """
+
+    def egress(self) -> Egress | None:
+        return None
 
     def manifest(self) -> dict[str, object]:
         """This source as the runtime manifest records it."""
@@ -214,7 +244,7 @@ class OperatorPush(Located):
 
 
 @dataclass(frozen=True, slots=True)
-class AttestedPull(Located):
+class AttestedPull(_PullSourceBase):
     """Hardware-attested pull from a key broker or attestation-verifying secret server.
 
     The guest presents a fresh hardware TDX quote to *url* (for *audience*) and receives
@@ -256,21 +286,9 @@ class AttestedPull(Located):
             )
         _resolve_proxy(self, self.proxy, self.url)
 
-    def secret(self, remote: str, *, field: str | None = None) -> SecretBinding:
-        """Bind a specific *remote* resource path (and optional JSON *field*) on this broker."""
-        return SecretBinding(self, remote, field=field)
-
-    @property
-    def platform(self) -> CloudPlatform | None:
-        return None
-
     @property
     def uses_tdx(self) -> bool:
         return True
-
-    @property
-    def uses_imds(self) -> bool:
-        return False
 
     @property
     def proxy_value(self) -> Proxy | None:
@@ -293,14 +311,13 @@ class AttestedPull(Located):
             "audience": self.audience,
             "protocol": self.protocol,
         }
-        proxy = self.proxy_value
-        if proxy is not None:
+        if (proxy := self.proxy_value) is not None:
             data["proxy"] = _proxy_manifest(proxy)
         return data
 
 
 @dataclass(frozen=True, slots=True)
-class Vault(Located):
+class Vault(_PullSourceBase):
     """HashiCorp Vault / OpenBao KV secret source.
 
     - *auth*: ``"tdx"`` (hardware TDX attestation plugin, cloud-agnostic, default) or a
@@ -344,35 +361,20 @@ class Vault(Located):
                 f"Vault: role={self.role!r} must be a non-empty single line.",
                 hint="Pass a Vault role name such as role='builder'.",
             )
-        if (
-            not isinstance(self.mount, str)
-            or not self.mount
-            or self.mount.startswith("/")
-            or self.mount.endswith("/")
-            or ".." in self.mount.split("/")
-            or any(c.isspace() for c in self.mount)
-        ):
-            raise ValidationError(
-                f"Vault: mount={self.mount!r} is not a valid KV mount path.",
-                hint="Pass a relative mount path such as mount='secret' or mount='kv/prod'.",
-            )
-        if self.auth_mount is not None and (
-            not isinstance(self.auth_mount, str)
-            or not self.auth_mount
-            or self.auth_mount.startswith("/")
-            or self.auth_mount.endswith("/")
-            or ".." in self.auth_mount.split("/")
-            or any(c.isspace() for c in self.auth_mount)
-        ):
-            raise ValidationError(
-                f"Vault: auth_mount={self.auth_mount!r} is not a valid auth mount path.",
+        _check_relative_path(
+            "Vault",
+            "mount",
+            self.mount,
+            hint="Pass a relative mount path such as mount='secret' or mount='kv/prod'.",
+        )
+        if self.auth_mount is not None:
+            _check_relative_path(
+                "Vault",
+                "auth_mount",
+                self.auth_mount,
                 hint="Pass a relative auth mount path such as auth_mount='gcp-prod'.",
             )
         _resolve_proxy(self, self.proxy, self.url)
-
-    def secret(self, remote: str, *, field: str | None = None) -> SecretBinding:
-        """Bind a specific *remote* Vault path (and optional KV *field*)."""
-        return SecretBinding(self, remote, field=field)
 
     @property
     def platform(self) -> CloudPlatform | None:
@@ -410,14 +412,13 @@ class Vault(Located):
             data["role"] = self.role
         if self.auth_mount is not None:
             data["auth_mount"] = self.auth_mount
-        proxy = self.proxy_value
-        if proxy is not None:
+        if (proxy := self.proxy_value) is not None:
             data["proxy"] = _proxy_manifest(proxy)
         return data
 
 
 @dataclass(frozen=True, slots=True)
-class GcpSecretManager(Located):
+class GcpSecretManager(_PullSourceBase):
     """Google Cloud Secret Manager source, authenticated via the GCP instance metadata server.
 
     - *project*: GCP project ID or number; when omitted, discovered from instance metadata
@@ -451,31 +452,16 @@ class GcpSecretManager(Located):
                 hint="Leave version='latest' or pass a numeric version string like '3'.",
             )
 
-    def secret(self, remote: str, *, field: str | None = None) -> SecretBinding:
-        """Bind a specific *remote* GCP secret name (and optional JSON *field*)."""
-        return SecretBinding(self, remote, field=field)
-
     @property
     def platform(self) -> CloudPlatform:
         return "gcp"
 
     @property
-    def uses_tdx(self) -> bool:
-        return False
-
-    @property
     def uses_imds(self) -> bool:
         return True
 
-    @property
-    def proxy_value(self) -> Proxy | None:
-        return None
-
     def egress(self) -> Egress:
         return Egress(hosts=("secretmanager.googleapis.com:443",), metadata=True)
-
-    def proxy_hosts(self) -> tuple[HostsEntry, ...]:
-        return ()
 
     def manifest(self) -> dict[str, object]:
         data: dict[str, object] = {"kind": "gcp-secret-manager", "version": self.version}
@@ -485,7 +471,7 @@ class GcpSecretManager(Located):
 
 
 @dataclass(frozen=True, slots=True)
-class AzureKeyVault(Located):
+class AzureKeyVault(_PullSourceBase):
     """Azure Key Vault secret source, authenticated via Azure IMDS managed identity.
 
     - *url*: the Key Vault HTTPS URL (e.g. ``"https://my-vault.vault.azure.net"``).
@@ -504,38 +490,23 @@ class AzureKeyVault(Located):
             example="AzureKeyVault('https://my-vault.vault.azure.net')",
         )
 
-    def secret(self, remote: str, *, field: str | None = None) -> SecretBinding:
-        """Bind a specific *remote* Azure Key Vault secret name (and optional JSON *field*)."""
-        return SecretBinding(self, remote, field=field)
-
     @property
     def platform(self) -> CloudPlatform:
         return "azure"
 
     @property
-    def uses_tdx(self) -> bool:
-        return False
-
-    @property
     def uses_imds(self) -> bool:
         return True
 
-    @property
-    def proxy_value(self) -> Proxy | None:
-        return None
-
     def egress(self) -> Egress:
         return Egress(hosts=(_url_destination(self.url),), metadata=True)
-
-    def proxy_hosts(self) -> tuple[HostsEntry, ...]:
-        return ()
 
     def manifest(self) -> dict[str, object]:
         return {"kind": "azure-key-vault", "url": self.url}
 
 
 @dataclass(frozen=True, slots=True)
-class AwsSecretsManager(Located):
+class AwsSecretsManager(_PullSourceBase):
     """AWS Secrets Manager source, authenticated via EC2 IMDSv2 IAM role credentials.
 
     - *region*: AWS region of the Secrets Manager endpoint (e.g. ``"us-east-1"``).
@@ -555,34 +526,19 @@ class AwsSecretsManager(Located):
                 hint="Pass an AWS region such as AwsSecretsManager(region='us-east-1').",
             )
 
-    def secret(self, remote: str, *, field: str | None = None) -> SecretBinding:
-        """Bind a specific *remote* AWS secret ID/ARN (and optional JSON *field*)."""
-        return SecretBinding(self, remote, field=field)
-
     @property
     def platform(self) -> CloudPlatform:
         return "aws"
 
     @property
-    def uses_tdx(self) -> bool:
-        return False
-
-    @property
     def uses_imds(self) -> bool:
         return True
-
-    @property
-    def proxy_value(self) -> Proxy | None:
-        return None
 
     def egress(self) -> Egress:
         return Egress(
             hosts=(f"secretsmanager.{self.region}.amazonaws.com:443",),
             metadata=True,
         )
-
-    def proxy_hosts(self) -> tuple[HostsEntry, ...]:
-        return ()
 
     def manifest(self) -> dict[str, object]:
         return {"kind": "aws-secrets-manager", "region": self.region}

@@ -11,8 +11,16 @@ import (
 	"time"
 )
 
-const defaultIMDSBase = "http://169.254.169.254"
-const maxIMDSBody = 256 << 10
+const (
+	defaultIMDSBase = "http://169.254.169.254"
+	maxIMDSBody     = 256 << 10
+	imdsTimeout     = 5 * time.Second
+)
+
+var (
+	gcpHeaders   = map[string]string{"Metadata-Flavor": "Google"}
+	azureHeaders = map[string]string{"Metadata": "true"}
+)
 
 // IMDSClient queries cloud instance metadata services (GCP, Azure, AWS IMDSv2).
 type IMDSClient struct {
@@ -67,10 +75,41 @@ func (c *IMDSClient) do(ctx context.Context, method, path string, headers map[st
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxIMDSBody))
+	return body, resp.StatusCode, resp.Header, err
+}
+
+func (c *IMDSClient) get(ctx context.Context, label, method, path string, headers map[string]string) ([]byte, error) {
+	body, status, _, err := c.do(ctx, method, path, headers, imdsTimeout)
 	if err != nil {
-		return nil, resp.StatusCode, resp.Header, err
+		return nil, fmt.Errorf("%w: %s: %v", ErrSourceUnavailable, label, err)
 	}
-	return body, resp.StatusCode, resp.Header, nil
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("%s: HTTP %d", label, status)
+	}
+	return body, nil
+}
+
+func (c *IMDSClient) getText(ctx context.Context, label, path string, headers map[string]string) (string, error) {
+	body, err := c.get(ctx, label, http.MethodGet, path, headers)
+	if err != nil {
+		return "", err
+	}
+	text := strings.TrimSpace(string(body))
+	if text == "" {
+		return "", fmt.Errorf("%s: empty response", label)
+	}
+	return text, nil
+}
+
+func (c *IMDSClient) getJSON(ctx context.Context, label, path string, headers map[string]string, dst any) error {
+	body, err := c.get(ctx, label, http.MethodGet, path, headers)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(body, dst); err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	return nil
 }
 
 // DetectPlatform probes IMDS with a short timeout and returns "gcp", "azure", "aws", or "".
@@ -78,15 +117,12 @@ func (c *IMDSClient) DetectPlatform(ctx context.Context) string {
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	// GCP returns header Metadata-Flavor: Google.
-	if _, status, hdr, err := c.do(probeCtx, http.MethodGet, "/computeMetadata/v1/project/project-id", map[string]string{"Metadata-Flavor": "Google"}, 1500*time.Millisecond); err == nil && status == http.StatusOK && hdr.Get("Metadata-Flavor") == "Google" {
+	if _, status, hdr, err := c.do(probeCtx, http.MethodGet, "/computeMetadata/v1/project/project-id", gcpHeaders, 1500*time.Millisecond); err == nil && status == http.StatusOK && hdr.Get("Metadata-Flavor") == "Google" {
 		return "gcp"
 	}
-	// Azure IMDS returns 200 on /metadata/instance with Metadata: true.
-	if _, status, _, err := c.do(probeCtx, http.MethodGet, "/metadata/instance/compute/vmId?api-version=2021-02-01&format=text", map[string]string{"Metadata": "true"}, 1500*time.Millisecond); err == nil && status == http.StatusOK {
+	if _, status, _, err := c.do(probeCtx, http.MethodGet, "/metadata/instance/compute/vmId?api-version=2021-02-01&format=text", azureHeaders, 1500*time.Millisecond); err == nil && status == http.StatusOK {
 		return "azure"
 	}
-	// AWS IMDSv2 accepts PUT /latest/api/token.
 	if body, status, _, err := c.do(probeCtx, http.MethodPut, "/latest/api/token", map[string]string{"X-aws-ec2-metadata-token-ttl-seconds": "60"}, 1500*time.Millisecond); err == nil && status == http.StatusOK && len(strings.TrimSpace(string(body))) > 0 {
 		return "aws"
 	}
@@ -95,17 +131,13 @@ func (c *IMDSClient) DetectPlatform(ctx context.Context) string {
 
 // GCPAccessToken returns an OAuth2 access token from GCP IMDS.
 func (c *IMDSClient) GCPAccessToken(ctx context.Context) (string, error) {
-	body, status, _, err := c.do(ctx, http.MethodGet, "/computeMetadata/v1/instance/service-accounts/default/token", map[string]string{"Metadata-Flavor": "Google"}, 5*time.Second)
-	if err != nil {
-		return "", fmt.Errorf("%w: gcp imds token: %v", ErrSourceUnavailable, err)
-	}
-	if status != http.StatusOK {
-		return "", fmt.Errorf("gcp imds token: HTTP %d", status)
-	}
 	var resp struct {
 		AccessToken string `json:"access_token"`
 	}
-	if err := json.Unmarshal(body, &resp); err != nil || resp.AccessToken == "" {
+	if err := c.getJSON(ctx, "gcp imds token", "/computeMetadata/v1/instance/service-accounts/default/token", gcpHeaders, &resp); err != nil {
+		return "", err
+	}
+	if resp.AccessToken == "" {
 		return "", fmt.Errorf("gcp imds token: missing access_token")
 	}
 	return resp.AccessToken, nil
@@ -113,51 +145,25 @@ func (c *IMDSClient) GCPAccessToken(ctx context.Context) (string, error) {
 
 // GCPProjectID returns the GCP project ID from IMDS.
 func (c *IMDSClient) GCPProjectID(ctx context.Context) (string, error) {
-	body, status, _, err := c.do(ctx, http.MethodGet, "/computeMetadata/v1/project/project-id", map[string]string{"Metadata-Flavor": "Google"}, 5*time.Second)
-	if err != nil {
-		return "", fmt.Errorf("%w: gcp imds project: %v", ErrSourceUnavailable, err)
-	}
-	if status != http.StatusOK {
-		return "", fmt.Errorf("gcp imds project: HTTP %d", status)
-	}
-	project := strings.TrimSpace(string(body))
-	if project == "" {
-		return "", fmt.Errorf("gcp imds project: empty response")
-	}
-	return project, nil
+	return c.getText(ctx, "gcp imds project", "/computeMetadata/v1/project/project-id", gcpHeaders)
 }
 
 // GCPIdentityJWT returns a GCP instance identity JWT scoped to audience (for Vault GCP auth).
 func (c *IMDSClient) GCPIdentityJWT(ctx context.Context, audience string) (string, error) {
 	path := "/computeMetadata/v1/instance/service-accounts/default/identity?format=full&audience=" + url.QueryEscape(audience)
-	body, status, _, err := c.do(ctx, http.MethodGet, path, map[string]string{"Metadata-Flavor": "Google"}, 5*time.Second)
-	if err != nil {
-		return "", fmt.Errorf("%w: gcp imds identity jwt: %v", ErrSourceUnavailable, err)
-	}
-	if status != http.StatusOK {
-		return "", fmt.Errorf("gcp imds identity jwt: HTTP %d", status)
-	}
-	jwt := strings.TrimSpace(string(body))
-	if jwt == "" {
-		return "", fmt.Errorf("gcp imds identity jwt: empty response")
-	}
-	return jwt, nil
+	return c.getText(ctx, "gcp imds identity jwt", path, gcpHeaders)
 }
 
 // AzureAccessToken returns a managed-identity bearer token for resource (e.g. https://vault.azure.net).
 func (c *IMDSClient) AzureAccessToken(ctx context.Context, resource string) (string, error) {
 	path := "/metadata/identity/oauth2/token?api-version=2018-02-01&resource=" + url.QueryEscape(resource)
-	body, status, _, err := c.do(ctx, http.MethodGet, path, map[string]string{"Metadata": "true"}, 5*time.Second)
-	if err != nil {
-		return "", fmt.Errorf("%w: azure imds token: %v", ErrSourceUnavailable, err)
-	}
-	if status != http.StatusOK {
-		return "", fmt.Errorf("azure imds token: HTTP %d", status)
-	}
 	var resp struct {
 		AccessToken string `json:"access_token"`
 	}
-	if err := json.Unmarshal(body, &resp); err != nil || resp.AccessToken == "" {
+	if err := c.getJSON(ctx, "azure imds token", path, azureHeaders, &resp); err != nil {
+		return "", err
+	}
+	if resp.AccessToken == "" {
 		return "", fmt.Errorf("azure imds token: missing access_token")
 	}
 	return resp.AccessToken, nil
@@ -165,20 +171,13 @@ func (c *IMDSClient) AzureAccessToken(ctx context.Context, resource string) (str
 
 // AzureInstance returns subscription, resource group, and VM name from Azure IMDS.
 func (c *IMDSClient) AzureInstance(ctx context.Context) (AzureInstanceMetadata, error) {
-	body, status, _, err := c.do(ctx, http.MethodGet, "/metadata/instance/compute?api-version=2021-02-01", map[string]string{"Metadata": "true"}, 5*time.Second)
-	if err != nil {
-		return AzureInstanceMetadata{}, fmt.Errorf("%w: azure imds instance: %v", ErrSourceUnavailable, err)
-	}
-	if status != http.StatusOK {
-		return AzureInstanceMetadata{}, fmt.Errorf("azure imds instance: HTTP %d", status)
-	}
 	var resp struct {
 		SubscriptionID    string `json:"subscriptionId"`
 		ResourceGroupName string `json:"resourceGroupName"`
 		Name              string `json:"name"`
 	}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return AzureInstanceMetadata{}, fmt.Errorf("azure imds instance: %w", err)
+	if err := c.getJSON(ctx, "azure imds instance", "/metadata/instance/compute?api-version=2021-02-01", azureHeaders, &resp); err != nil {
+		return AzureInstanceMetadata{}, err
 	}
 	return AzureInstanceMetadata{
 		SubscriptionID:    resp.SubscriptionID,
@@ -189,38 +188,21 @@ func (c *IMDSClient) AzureInstance(ctx context.Context) (AzureInstanceMetadata, 
 
 // AWSRoleCredentials fetches temporary IAM role credentials via EC2 IMDSv2.
 func (c *IMDSClient) AWSRoleCredentials(ctx context.Context) (AWSCredentials, error) {
-	tokBody, status, _, err := c.do(ctx, http.MethodPut, "/latest/api/token", map[string]string{"X-aws-ec2-metadata-token-ttl-seconds": "60"}, 5*time.Second)
+	tokBody, err := c.get(ctx, "aws imdsv2 token", http.MethodPut, "/latest/api/token", map[string]string{
+		"X-aws-ec2-metadata-token-ttl-seconds": "60",
+	})
 	if err != nil {
-		return AWSCredentials{}, fmt.Errorf("%w: aws imdsv2 token: %v", ErrSourceUnavailable, err)
+		return AWSCredentials{}, err
 	}
-	if status != http.StatusOK {
-		return AWSCredentials{}, fmt.Errorf("aws imdsv2 token: HTTP %d", status)
-	}
-	imdsToken := strings.TrimSpace(string(tokBody))
-	hdr := map[string]string{"X-aws-ec2-metadata-token": imdsToken}
-
-	roleBody, status, _, err := c.do(ctx, http.MethodGet, "/latest/meta-data/iam/security-credentials/", hdr, 5*time.Second)
+	hdr := map[string]string{"X-aws-ec2-metadata-token": strings.TrimSpace(string(tokBody))}
+	roleList, err := c.getText(ctx, "aws imds role list", "/latest/meta-data/iam/security-credentials/", hdr)
 	if err != nil {
-		return AWSCredentials{}, fmt.Errorf("aws imds role list: %w", err)
+		return AWSCredentials{}, err
 	}
-	if status != http.StatusOK {
-		return AWSCredentials{}, fmt.Errorf("aws imds role list: HTTP %d", status)
-	}
-	role := strings.TrimSpace(strings.Split(strings.TrimSpace(string(roleBody)), "\n")[0])
-	if role == "" {
-		return AWSCredentials{}, fmt.Errorf("aws imds: no IAM role attached")
-	}
-
-	credBody, status, _, err := c.do(ctx, http.MethodGet, "/latest/meta-data/iam/security-credentials/"+url.PathEscape(role), hdr, 5*time.Second)
-	if err != nil {
-		return AWSCredentials{}, fmt.Errorf("aws imds credentials: %w", err)
-	}
-	if status != http.StatusOK {
-		return AWSCredentials{}, fmt.Errorf("aws imds credentials: HTTP %d", status)
-	}
+	role := strings.TrimSpace(strings.Split(roleList, "\n")[0])
 	var creds AWSCredentials
-	if err := json.Unmarshal(credBody, &creds); err != nil {
-		return AWSCredentials{}, fmt.Errorf("aws imds credentials: %w", err)
+	if err := c.getJSON(ctx, "aws imds credentials", "/latest/meta-data/iam/security-credentials/"+url.PathEscape(role), hdr, &creds); err != nil {
+		return AWSCredentials{}, err
 	}
 	if creds.AccessKeyID == "" || creds.SecretAccessKey == "" {
 		return AWSCredentials{}, fmt.Errorf("aws imds credentials: incomplete response")

@@ -132,55 +132,29 @@ func (r *Runner) vaultLogin(ctx context.Context, client *http.Client, base, auth
 		return "", fmt.Errorf("vault: unsupported auth method %q", auth)
 	}
 
-	reqBody, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, loginURL, bytes.NewReader(reqBody))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("vault login: %w", err)
-	}
-	body, err := readBounded(resp.Body, maxSecretBody)
-	resp.Body.Close()
-	if err != nil {
-		return "", fmt.Errorf("vault login read: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("vault login (%s): HTTP %d", auth, resp.StatusCode)
-	}
 	var out struct {
 		Auth struct {
 			ClientToken string `json:"client_token"`
 		} `json:"auth"`
 	}
-	if err := json.Unmarshal(body, &out); err != nil || out.Auth.ClientToken == "" {
+	if err := doJSON(ctx, client, fmt.Sprintf("vault login (%s)", auth), http.MethodPost, loginURL, nil, payload, &out); err != nil {
+		return "", err
+	}
+	if out.Auth.ClientToken == "" {
 		return "", fmt.Errorf("vault login (%s): missing client_token", auth)
 	}
 	return out.Auth.ClientToken, nil
 }
 
 func vaultGetKV(ctx context.Context, client *http.Client, endpoint, token string, v2 bool) (map[string]any, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	body, status, _, err := doRequest(ctx, client, http.MethodGet, endpoint, map[string]string{
+		"X-Vault-Token": token,
+	}, nil, nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, status, fmt.Errorf("vault read: %w", err)
 	}
-	req.Header.Set("X-Vault-Token", token)
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, 0, fmt.Errorf("vault read: %w", err)
-	}
-	body, err := readBounded(resp.Body, maxSecretBody)
-	resp.Body.Close()
-	if err != nil {
-		return nil, resp.StatusCode, fmt.Errorf("vault read body: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, resp.StatusCode, fmt.Errorf("vault read: HTTP %d", resp.StatusCode)
+	if status != http.StatusOK {
+		return nil, status, fmt.Errorf("vault read: HTTP %d", status)
 	}
 	if v2 {
 		var out struct {
@@ -189,17 +163,17 @@ func vaultGetKV(ctx context.Context, client *http.Client, endpoint, token string
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(body, &out); err != nil || out.Data.Data == nil {
-			return nil, resp.StatusCode, fmt.Errorf("vault kv2: missing data.data object")
+			return nil, status, fmt.Errorf("vault kv2: missing data.data object")
 		}
-		return out.Data.Data, resp.StatusCode, nil
+		return out.Data.Data, status, nil
 	}
 	var out struct {
 		Data map[string]any `json:"data"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil || out.Data == nil {
-		return nil, resp.StatusCode, fmt.Errorf("vault kv1: missing data object")
+		return nil, status, fmt.Errorf("vault kv1: missing data object")
 	}
-	return out.Data, resp.StatusCode, nil
+	return out.Data, status, nil
 }
 
 func selectVaultValue(data map[string]any, field string) ([]byte, error) {

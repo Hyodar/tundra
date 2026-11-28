@@ -56,47 +56,12 @@ func (r *Runner) imds() *IMDSClient {
 // remaining required items that were not delivered in this pass.
 func (r *Runner) RunOnce(ctx context.Context) (pendingRequired int, err error) {
 	platform := r.detectPlatformIfNeeded(ctx)
-
-	var lastErr error
-	for _, sec := range r.Config.Secrets {
-		if fileExists(sec.Location) {
-			continue
-		}
-		val, ferr := r.fetchSecret(ctx, sec, platform)
-		if ferr != nil {
-			lastErr = ferr
-			r.log().Warn("secret fetch failed", "secret", sec.Name, "error", ferr)
-			if sec.Required {
-				pendingRequired++
-			}
-			continue
-		}
-		if werr := writeSecret(sec, val); werr != nil {
-			lastErr = werr
-			r.log().Error("secret write failed", "secret", sec.Name, "error", werr)
-			if sec.Required {
-				pendingRequired++
-			}
-			continue
-		}
-		r.log().Info("secret delivered", "secret", sec.Name)
-	}
-
-	for _, vol := range r.Config.Volumes {
-		if err := r.unlockVolume(ctx, vol); err != nil {
-			lastErr = err
-			r.log().Warn("volume unlock pull failed", "volume", vol.Name, "error", err)
-			pendingRequired++
-			continue
-		}
-		r.log().Info("volume passphrase delivered", "volume", vol.Name)
-	}
-
-	return pendingRequired, lastErr
+	return r.runPass(ctx, platform, map[string]bool{})
 }
 
 // Run loops with bounded exponential backoff until all required secrets and volumes have
-// been delivered or ctx is cancelled.
+// been delivered (and then enters the refresh loop if any secret sets RefreshSeconds > 0)
+// or ctx is cancelled.
 func (r *Runner) Run(ctx context.Context) error {
 	delay := r.InitialDelay
 	if delay <= 0 {
@@ -111,42 +76,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	platform := r.detectPlatformIfNeeded(ctx)
 
 	for {
-		pending := 0
-		for _, sec := range r.Config.Secrets {
-			if fileExists(sec.Location) {
-				continue
-			}
-			val, err := r.fetchSecret(ctx, sec, platform)
-			if err != nil {
-				r.log().Warn("secret fetch failed; will retry", "secret", sec.Name, "error", err)
-				if sec.Required {
-					pending++
-				}
-				continue
-			}
-			if err := writeSecret(sec, val); err != nil {
-				r.log().Error("secret write failed; will retry", "secret", sec.Name, "error", err)
-				if sec.Required {
-					pending++
-				}
-				continue
-			}
-			r.log().Info("secret delivered", "secret", sec.Name)
-		}
-
-		for _, vol := range r.Config.Volumes {
-			if unlocked[vol.Name] {
-				continue
-			}
-			if err := r.unlockVolume(ctx, vol); err != nil {
-				r.log().Warn("volume unlock pull failed; will retry", "volume", vol.Name, "error", err)
-				pending++
-				continue
-			}
-			unlocked[vol.Name] = true
-			r.log().Info("volume passphrase delivered", "volume", vol.Name)
-		}
-
+		pending, _ := r.runPass(ctx, platform, unlocked)
 		if pending == 0 {
 			break
 		}
@@ -163,6 +93,52 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 
 	return r.runRefreshLoop(ctx, platform)
+}
+
+func (r *Runner) runPass(ctx context.Context, platform string, unlocked map[string]bool) (int, error) {
+	var (
+		pending int
+		lastErr error
+	)
+	for _, sec := range r.Config.Secrets {
+		if fileExists(sec.Location) {
+			continue
+		}
+		val, err := r.fetchSecret(ctx, sec, platform)
+		if err != nil {
+			lastErr = err
+			r.log().Warn("secret fetch failed", "secret", sec.Name, "error", err)
+			if sec.Required {
+				pending++
+			}
+			continue
+		}
+		if err := writeSecret(sec, val); err != nil {
+			lastErr = err
+			r.log().Error("secret write failed", "secret", sec.Name, "error", err)
+			if sec.Required {
+				pending++
+			}
+			continue
+		}
+		r.log().Info("secret delivered", "secret", sec.Name)
+	}
+
+	for _, vol := range r.Config.Volumes {
+		if unlocked[vol.Name] {
+			continue
+		}
+		if err := r.unlockVolume(ctx, vol); err != nil {
+			lastErr = err
+			r.log().Warn("volume unlock pull failed", "volume", vol.Name, "error", err)
+			pending++
+			continue
+		}
+		unlocked[vol.Name] = true
+		r.log().Info("volume passphrase delivered", "volume", vol.Name)
+	}
+
+	return pending, lastErr
 }
 
 // RefreshOnce polls every secret configured with RefreshSeconds > 0 once, updating on-disk

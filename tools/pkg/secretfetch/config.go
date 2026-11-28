@@ -4,10 +4,13 @@
 package secretfetch
 
 import (
+	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -265,4 +268,68 @@ var ErrSourceUnavailable = errors.New("secret source unavailable in this environ
 
 func trimTrailingSlash(u string) string {
 	return strings.TrimRight(u, "/")
+}
+
+// doRequest executes an HTTP request with an optional JSON payload, headers, and cookies,
+// returning the bounded response body, HTTP status code, and response cookies.
+func doRequest(
+	ctx context.Context,
+	client *http.Client,
+	method, targetURL string,
+	headers map[string]string,
+	cookies []*http.Cookie,
+	jsonBody any,
+) ([]byte, int, []*http.Cookie, error) {
+	var bodyReader io.Reader
+	if jsonBody != nil {
+		raw, err := json.Marshal(jsonBody)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	if jsonBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := readBounded(resp.Body, maxSecretBody)
+	if err != nil {
+		return nil, resp.StatusCode, resp.Cookies(), err
+	}
+	return body, resp.StatusCode, resp.Cookies(), nil
+}
+
+// doJSON performs an HTTP request, asserts HTTP 200, and decodes the JSON body into dst.
+func doJSON(
+	ctx context.Context,
+	client *http.Client,
+	label, method, targetURL string,
+	headers map[string]string,
+	jsonBody, dst any,
+) error {
+	body, status, _, err := doRequest(ctx, client, method, targetURL, headers, nil, jsonBody)
+	if err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("%s: HTTP %d", label, status)
+	}
+	if err := json.Unmarshal(body, dst); err != nil {
+		return fmt.Errorf("%s: invalid JSON: %w", label, err)
+	}
+	return nil
 }

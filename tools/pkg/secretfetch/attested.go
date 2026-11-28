@@ -1,7 +1,6 @@
 package secretfetch
 
 import (
-	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -58,36 +57,15 @@ func (r *Runner) fetchAttestedPull(ctx context.Context, client *http.Client, spe
 func (r *Runner) fetchTundravmBroker(ctx context.Context, client *http.Client, spec SourceSpec, remote string) ([]byte, error) {
 	base := trimTrailingSlash(spec.URL)
 
-	chalReq, err := json.Marshal(map[string]string{
-		"audience": spec.Audience,
-		"resource": remote,
-	})
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/challenge", bytes.NewReader(chalReq))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("broker challenge: %w", err)
-	}
-	chalBody, err := readBounded(resp.Body, maxSecretBody)
-	resp.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("broker challenge read: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("broker challenge: HTTP %d", resp.StatusCode)
-	}
 	var chal struct {
 		Nonce     string `json:"nonce"`
 		SessionID string `json:"session_id"`
 	}
-	if err := json.Unmarshal(chalBody, &chal); err != nil || chal.Nonce == "" {
-		return nil, fmt.Errorf("broker challenge: invalid JSON or empty nonce")
+	if err := doJSON(ctx, client, "broker challenge", http.MethodPost, base+"/v1/challenge", nil, map[string]string{
+		"audience": spec.Audience,
+		"resource": remote,
+	}, &chal); err != nil {
+		return nil, err
 	}
 	nonceBytes, err := hex.DecodeString(chal.Nonce)
 	if err != nil || len(nonceBytes) < 16 {
@@ -120,7 +98,11 @@ func (r *Runner) fetchTundravmBroker(ctx context.Context, client *http.Client, s
 		return nil, fmt.Errorf("broker metadata: %w", err)
 	}
 
-	secReq, err := json.Marshal(map[string]any{
+	var out struct {
+		Value  string `json:"value"`
+		Secret string `json:"secret"`
+	}
+	if err := doJSON(ctx, client, "broker secret", http.MethodPost, base+"/v1/secret", nil, map[string]any{
 		"session_id": chal.SessionID,
 		"nonce":      chal.Nonce,
 		"audience":   spec.Audience,
@@ -129,33 +111,8 @@ func (r *Runner) fetchTundravmBroker(ctx context.Context, client *http.Client, s
 		"document":   doc,
 		"metadata":   meta,
 		"public_key": base64.StdEncoding.EncodeToString(spki),
-	})
-	if err != nil {
+	}, &out); err != nil {
 		return nil, err
-	}
-	req, err = http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/secret", bytes.NewReader(secReq))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err = client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("broker secret: %w", err)
-	}
-	secBody, err := readBounded(resp.Body, maxSecretBody)
-	resp.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("broker secret read: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("broker secret: HTTP %d", resp.StatusCode)
-	}
-	var out struct {
-		Value  string `json:"value"`
-		Secret string `json:"secret"`
-	}
-	if err := json.Unmarshal(secBody, &out); err != nil {
-		return nil, fmt.Errorf("broker secret: invalid JSON: %w", err)
 	}
 	if out.Value != "" {
 		decoded, err := base64.StdEncoding.DecodeString(out.Value)
@@ -171,34 +128,22 @@ func (r *Runner) fetchTundravmBroker(ctx context.Context, client *http.Client, s
 }
 
 // fetchCoCoKBS speaks the Confidential Containers Key Broker Service RCAR protocol (v0):
-//  1. POST <url>/kbs/v0/auth      {"version": "0.1.0", "tee": "tdx", "extra-params": ""} -> Set-Cookie + {"nonce": "..."}
-//  2. Generate ephemeral RSA-2048 keypair, quote SHA-256(nonce || pubkey_pem), POST <url>/kbs/v0/attest
+//  1. POST <url>/kbs/v0/auth      {"version": "0.1.0", "tee": "tdx", "extra-params": ...} -> Set-Cookie + {"nonce": "..."}
+//  2. Generate ephemeral RSA-2048 keypair, quote SHA-256(nonce || pubkey_jwk), POST <url>/kbs/v0/attest
 //  3. GET  <url>/kbs/v0/resource/<remote> -> decrypt JWE (RSA-OAEP-256 + A256GCM) or decode raw payload.
 func (r *Runner) fetchCoCoKBS(ctx context.Context, client *http.Client, spec SourceSpec, remote string) ([]byte, error) {
 	base := trimTrailingSlash(spec.URL)
 
-	authBody, _ := json.Marshal(map[string]any{
+	body, status, cookies, err := doRequest(ctx, client, http.MethodPost, base+"/kbs/v0/auth", nil, nil, map[string]any{
 		"version":      "0.1.0",
 		"tee":          "tdx",
 		"extra-params": map[string]string{"audience": spec.Audience},
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/kbs/v0/auth", bytes.NewReader(authBody))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("kbs auth: %w", err)
 	}
-	cookies := resp.Cookies()
-	body, err := readBounded(resp.Body, maxSecretBody)
-	resp.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("kbs auth read: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("kbs auth: HTTP %d", resp.StatusCode)
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("kbs auth: HTTP %d", status)
 	}
 	var chal struct {
 		Nonce string `json:"nonce"`
@@ -211,17 +156,14 @@ func (r *Runner) fetchCoCoKBS(ctx context.Context, client *http.Client, spec Sou
 	if err != nil {
 		return nil, fmt.Errorf("kbs keygen: %w", err)
 	}
-	nEnc := base64.RawURLEncoding.EncodeToString(privKey.PublicKey.N.Bytes())
-	eEnc := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(privKey.PublicKey.E)).Bytes())
 	teePubKey := map[string]string{
 		"kty": "RSA",
 		"alg": "RSA-OAEP-256",
-		"n":   nEnc,
-		"e":   eEnc,
+		"n":   base64.RawURLEncoding.EncodeToString(privKey.PublicKey.N.Bytes()),
+		"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(privKey.PublicKey.E)).Bytes()),
 	}
 	pubJSON, _ := json.Marshal(teePubKey)
 
-	// Bind the ephemeral RSA public key and KBS nonce into report data.
 	h := sha256.New()
 	h.Write([]byte(chal.Nonce))
 	h.Write([]byte{0})
@@ -238,7 +180,7 @@ func (r *Runner) fetchCoCoKBS(ctx context.Context, client *http.Client, spec Sou
 		return nil, fmt.Errorf("kbs metadata: %w", err)
 	}
 
-	attestPayload, err := json.Marshal(map[string]any{
+	attestBody, status, moreCookies, err := doRequest(ctx, client, http.MethodPost, base+"/kbs/v0/attest", nil, cookies, map[string]any{
 		"tee-pubkey": teePubKey,
 		"tee-evidence": map[string]any{
 			"quote":     doc,
@@ -247,58 +189,28 @@ func (r *Runner) fetchCoCoKBS(ctx context.Context, client *http.Client, spec Sou
 		},
 	})
 	if err != nil {
-		return nil, err
-	}
-	req, err = http.NewRequestWithContext(ctx, http.MethodPost, base+"/kbs/v0/attest", bytes.NewReader(attestPayload))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	for _, c := range cookies {
-		req.AddCookie(c)
-	}
-	resp, err = client.Do(req)
-	if err != nil {
 		return nil, fmt.Errorf("kbs attest: %w", err)
 	}
-	if len(resp.Cookies()) > 0 {
-		cookies = append(cookies, resp.Cookies()...)
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("kbs attest: HTTP %d", status)
 	}
-	attestBody, err := readBounded(resp.Body, maxSecretBody)
-	resp.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("kbs attest read: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("kbs attest: HTTP %d", resp.StatusCode)
-	}
+	cookies = append(cookies, moreCookies...)
 	var attestResp struct {
 		Token string `json:"token"`
 	}
 	_ = json.Unmarshal(attestBody, &attestResp)
 
-	resPath := strings.TrimLeft(remote, "/")
-	req, err = http.NewRequestWithContext(ctx, http.MethodGet, base+"/kbs/v0/resource/"+resPath, nil)
-	if err != nil {
-		return nil, err
-	}
-	for _, c := range cookies {
-		req.AddCookie(c)
-	}
+	var resHeaders map[string]string
 	if attestResp.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+attestResp.Token)
+		resHeaders = map[string]string{"Authorization": "Bearer " + attestResp.Token}
 	}
-	resp, err = client.Do(req)
+	resPath := strings.TrimLeft(remote, "/")
+	resBody, status, _, err := doRequest(ctx, client, http.MethodGet, base+"/kbs/v0/resource/"+resPath, resHeaders, cookies, nil)
 	if err != nil {
 		return nil, fmt.Errorf("kbs resource: %w", err)
 	}
-	resBody, err := readBounded(resp.Body, maxSecretBody)
-	resp.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("kbs resource read: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("kbs resource %q: HTTP %d", remote, resp.StatusCode)
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("kbs resource %q: HTTP %d", remote, status)
 	}
 
 	// KBS v0 returns either a JWE JSON object {"protected", "encrypted_key", "iv", "ciphertext", "tag"}

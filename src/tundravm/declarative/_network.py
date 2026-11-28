@@ -588,10 +588,6 @@ def _output_rules(firewall: Firewall, items: Iterable[Declaration]) -> list[str]
     for unit, owner, rule in own:
         if rule.host in CLOUD_METADATA:
             rules += [f'{owner} {m} accept comment "{unit}"' for m in egress_matches(rule)]
-    for rule in firewall.egress_rules:
-        if rule.host in CLOUD_METADATA and rule.user is not None and not rule.drop:
-            comment = _comment([rule.comment]) if rule.origins else "egress"
-            rules += [f'{m} accept comment "{comment}"' for m in egress_matches(rule)]
     for rule in METADATA_SHARED:
         rules += [f'{m} accept comment "{rule.comment}"' for m in egress_matches(rule)]
     for family in ("ip", "ip6"):
@@ -610,9 +606,7 @@ def _output_rules(firewall: Firewall, items: Iterable[Declaration]) -> list[str]
                 f'oifname "{network.interface}" ip daddr {network.address} '
                 f'{port.protocol} dport {port.number} accept comment "{name}: serves"'
             )
-    accepted = [
-        rule for rule in firewall.egress_rules if not rule.drop and rule.host not in CLOUD_METADATA
-    ]
+    accepted = [rule for rule in firewall.egress_rules if not rule.drop]
     anywhere = [rule for rule in accepted if rule.host is None and rule.name is None]
     hosts = [rule for rule in accepted if rule not in anywhere]
     for rule in [*sorted(anywhere, key=_port_order), *hosts]:

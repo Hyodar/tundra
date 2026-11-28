@@ -908,6 +908,8 @@ class Runtime:
     def pull_service(self, read: Reads) -> dm.Service | None:
         """``tundravm-secret-fetch.service`` for the profile reading *read*, or ``None``
         when nothing pulls."""
+        from tundravm.components._network import egress_rules
+
         sources = self.pull_sources_of(read.secrets)
         if not sources:
             return None
@@ -947,6 +949,9 @@ class Runtime:
             *(("tdxs.socket",) if uses_tdx else ()),
             *((EGRESS_RESOLVE_UNIT,) if needs_resolve else ()),
         )
+        own_egress = (
+            () if pull_egress is None else egress_rules(((SECRET_FETCH_UNIT, pull_egress),))
+        )
         return dm.Service(
             SECRET_FETCH_UNIT,
             (SECRET_FETCH_BIN, "--config", SECRETS_PULL_CONFIG),
@@ -959,6 +964,7 @@ class Runtime:
             write_paths=write_paths,
             needs=(),
             hardening=Hardening.preset("static"),
+            egress=own_egress,
             exec_start_pre=tuple(prep),
         )
 
@@ -1014,33 +1020,16 @@ class Runtime:
             elif before_svc is not None and after_svc is None:
                 found.append(before_svc.ref.remove())
             elif before_svc is not None and after_svc is not None:
-                keys = dm.key_fields(type(after_svc).__name__)
-                diff = {
-                    f.name: getattr(after_svc, f.name)
-                    for f in dataclasses.fields(after_svc)
-                    if f.init
-                    and f.name not in keys
-                    and getattr(before_svc, f.name) != getattr(after_svc, f.name)
-                }
-                if diff:
-                    found.append(before_svc.ref.edit(**diff))
+                if (edit := _edit_diff(before_svc, after_svc)) is not None:
+                    found.append(edit)
         before_appliers = {decl.ref: decl for decl in self.pull_appliers(parent)}
         after_appliers = {decl.ref: decl for decl in self.pull_appliers(own)}
         for ref, old in before_appliers.items():
             if ref not in after_appliers:
                 found.append(dm.Remove(ref))
             elif old != after_appliers[ref]:
-                new = after_appliers[ref]
-                keys = dm.key_fields(type(new).__name__)
-                diff = {
-                    f.name: getattr(new, f.name)
-                    for f in dataclasses.fields(new)
-                    if f.init
-                    and f.name not in keys
-                    and getattr(old, f.name) != getattr(new, f.name)
-                }
-                if diff:
-                    found.append(dm.Edit(ref, diff))
+                if (edit := _edit_diff(old, after_appliers[ref])) is not None:
+                    found.append(edit)
         added.extend(decl for ref, decl in after_appliers.items() if ref not in before_appliers)
         before = {task.name: task for task in self.waits_for(parent.secrets)}
         after = {task.name: task for task in self.waits_for(own.secrets)}
@@ -1144,6 +1133,17 @@ class Runtime:
             "ingress": [way.manifest() for way in self.ingress],
         }
         return json.dumps(payload, indent=2, sort_keys=True) + "\n"
+
+
+def _edit_diff(before: dm.Declaration, after: dm.Declaration) -> dm.Edit | None:
+    """Return a ``dm.Edit`` capturing the non-key field differences between two declarations."""
+    keys = dm.key_fields(type(after).__name__)
+    diff = {
+        f.name: getattr(after, f.name)
+        for f in dataclasses.fields(after)
+        if f.init and f.name not in keys and getattr(before, f.name) != getattr(after, f.name)
+    }
+    return dm.Edit(before.ref, diff) if diff else None
 
 
 def _upstream_ready(way: AttestedTLS | TLS) -> tuple[str, ...]:

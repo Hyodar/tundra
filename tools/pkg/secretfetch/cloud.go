@@ -45,30 +45,15 @@ func (r *Runner) fetchGCP(ctx context.Context, client *http.Client, spec SourceS
 		url.PathEscape(remote),
 		url.PathEscape(version),
 	)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("gcp secret manager: %w", err)
-	}
-	body, err := readBounded(resp.Body, maxSecretBody)
-	resp.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("gcp secret manager read: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("gcp secret manager %q: HTTP %d", remote, resp.StatusCode)
-	}
 	var out struct {
 		Payload struct {
 			Data string `json:"data"`
 		} `json:"payload"`
 	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("gcp secret manager JSON: %w", err)
+	if err := doJSON(ctx, client, fmt.Sprintf("gcp secret manager %q", remote), http.MethodGet, endpoint, map[string]string{
+		"Authorization": "Bearer " + token,
+	}, nil, &out); err != nil {
+		return nil, err
 	}
 	raw, err := base64.StdEncoding.DecodeString(out.Payload.Data)
 	if err != nil {
@@ -85,28 +70,13 @@ func (r *Runner) fetchAzure(ctx context.Context, client *http.Client, spec Sourc
 	}
 	remote := spec.RemoteName(guestName)
 	endpoint := fmt.Sprintf("%s/secrets/%s?api-version=7.4", trimTrailingSlash(spec.URL), url.PathEscape(remote))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("azure key vault: %w", err)
-	}
-	body, err := readBounded(resp.Body, maxSecretBody)
-	resp.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("azure key vault read: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("azure key vault %q: HTTP %d", remote, resp.StatusCode)
-	}
 	var out struct {
 		Value string `json:"value"`
 	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("azure key vault JSON: %w", err)
+	if err := doJSON(ctx, client, fmt.Sprintf("azure key vault %q", remote), http.MethodGet, endpoint, map[string]string{
+		"Authorization": "Bearer " + token,
+	}, nil, &out); err != nil {
+		return nil, err
 	}
 	return extractField([]byte(out.Value), spec.Field)
 }

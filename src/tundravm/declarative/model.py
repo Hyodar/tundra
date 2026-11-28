@@ -3254,16 +3254,14 @@ class Firewall(Declared):
                     f"egress rule {rule!r} is not an EgressRule.",
                     hint="Egress(ports=[TCP(443)], hosts=[...])",
                 )
-        if self.egress == "unfiltered" and any(
-            rule.host not in CLOUD_METADATA for rule in self.egress_rules
-        ):
+        if self.egress == "unfiltered" and self.egress_rules:
             raise _fail(
                 self,
                 "egress_rules need egress='filter'; nothing is filtered outbound without it.",
                 hint="Pass egress='filter' to drop the outbound traffic no rule accepts.",
             )
         for rule in self.egress_rules:
-            if rule.host in CLOUD_METADATA and rule.user is None:
+            if rule.host in CLOUD_METADATA:
                 raise _fail(
                     self,
                     f"egress rule to {rule.host} opens the cloud metadata server to the whole "

@@ -631,7 +631,10 @@ def test_multi_source_secret_covers_clouds_and_scopes_egress_and_proxy() -> None
 
     # Firewall scopes pull egress + IMDS to secret-fetch and protects the proxy IP from boxes.
     nft = planned.file("/etc/nftables.conf").text
-    assert 'meta skuid "secret-fetch" ip daddr 169.254.169.254 accept comment "secrets-pull"' in nft
+    assert (
+        'meta skuid "secret-fetch" ip daddr 169.254.169.254 accept '
+        'comment "tundravm-secret-fetch.service"' in nft
+    )
     assert 'meta skuid "secret-fetch" ip daddr 10.88.0.101 tcp dport 443 accept' in nft
     assert 'meta skuid "secret-fetch" ip daddr @host4_vault.example tcp dport 8200 accept' in nft
     gcp_rule = (
@@ -716,7 +719,10 @@ def test_open_egress_image_still_allows_secret_fetch_imds_only() -> None:
         services=[Service("app", ["/usr/bin/app", secret])],
         targets=("gcp",),
     )
-    meta_accept = 'meta skuid "secret-fetch" ip daddr 169.254.169.254 accept comment "secrets-pull"'
+    meta_accept = (
+        'meta skuid "secret-fetch" ip daddr 169.254.169.254 accept '
+        'comment "tundravm-secret-fetch.service"'
+    )
     meta_drop = 'drop comment "cloud metadata"'
     for img in (image, open_image):
         nft = plan(img, "production").file("/etc/nftables.conf").text

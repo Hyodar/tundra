@@ -1466,11 +1466,7 @@ Hardware-attested pull from a key broker or attestation-verifying secret server.
 | Member | Does |
 |---|---|
 | `AttestedPull.egress() -> Egress` |  |
-| `AttestedPull.platform` |  |
-| `AttestedPull.proxy_hosts() -> tuple[HostsEntry, ...]` |  |
 | `AttestedPull.proxy_value` |  |
-| `AttestedPull.secret(remote: str, *, field: str \| None = None) -> SecretBinding` | Bind a specific *remote* resource path (and optional JSON *field*) on this broker. |
-| `AttestedPull.uses_imds` |  |
 | `AttestedPull.uses_tdx` |  |
 
 ### `AwsSecretsManager`
@@ -1487,11 +1483,7 @@ AWS Secrets Manager source, authenticated via EC2 IMDSv2 IAM role credentials.
 |---|---|
 | `AwsSecretsManager.egress() -> Egress` |  |
 | `AwsSecretsManager.platform` |  |
-| `AwsSecretsManager.proxy_hosts() -> tuple[HostsEntry, ...]` |  |
-| `AwsSecretsManager.proxy_value` |  |
-| `AwsSecretsManager.secret(remote: str, *, field: str \| None = None) -> SecretBinding` | Bind a specific *remote* AWS secret ID/ARN (and optional JSON *field*). |
 | `AwsSecretsManager.uses_imds` |  |
-| `AwsSecretsManager.uses_tdx` |  |
 
 ### `AzureKeyVault`
 
@@ -1507,11 +1499,7 @@ Azure Key Vault secret source, authenticated via Azure IMDS managed identity.
 |---|---|
 | `AzureKeyVault.egress() -> Egress` |  |
 | `AzureKeyVault.platform` |  |
-| `AzureKeyVault.proxy_hosts() -> tuple[HostsEntry, ...]` |  |
-| `AzureKeyVault.proxy_value` |  |
-| `AzureKeyVault.secret(remote: str, *, field: str \| None = None) -> SecretBinding` | Bind a specific *remote* Azure Key Vault secret name (and optional JSON *field*). |
 | `AzureKeyVault.uses_imds` |  |
-| `AzureKeyVault.uses_tdx` |  |
 
 ### `Credential`
 
@@ -1541,11 +1529,7 @@ Google Cloud Secret Manager source, authenticated via the GCP instance metadata 
 |---|---|
 | `GcpSecretManager.egress() -> Egress` |  |
 | `GcpSecretManager.platform` |  |
-| `GcpSecretManager.proxy_hosts() -> tuple[HostsEntry, ...]` |  |
-| `GcpSecretManager.proxy_value` |  |
-| `GcpSecretManager.secret(remote: str, *, field: str \| None = None) -> SecretBinding` | Bind a specific *remote* GCP secret name (and optional JSON *field*). |
 | `GcpSecretManager.uses_imds` |  |
-| `GcpSecretManager.uses_tdx` |  |
 
 ### `GeneratedKey`
 
@@ -1606,11 +1590,6 @@ Operator-pushed delivery over the attested endpoint (`:8745`): the default sourc
 | Member | Does |
 |---|---|
 | `OperatorPush.egress() -> Egress \| None` |  |
-| `OperatorPush.platform` |  |
-| `OperatorPush.proxy_hosts() -> tuple[HostsEntry, ...]` |  |
-| `OperatorPush.proxy_value` |  |
-| `OperatorPush.uses_imds` |  |
-| `OperatorPush.uses_tdx` |  |
 
 ### `Secret`
 
@@ -1680,9 +1659,7 @@ HashiCorp Vault / OpenBao KV secret source.
 |---|---|
 | `Vault.egress() -> Egress` |  |
 | `Vault.platform` |  |
-| `Vault.proxy_hosts() -> tuple[HostsEntry, ...]` |  |
 | `Vault.proxy_value` |  |
-| `Vault.secret(remote: str, *, field: str \| None = None) -> SecretBinding` | Bind a specific *remote* Vault path (and optional KV *field*). |
 | `Vault.uses_imds` |  |
 | `Vault.uses_tdx` |  |
 
