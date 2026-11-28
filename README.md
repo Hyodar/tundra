@@ -11,7 +11,7 @@
 
 <br>
 
-**tundravm** builds reproducible Intel TDX confidential VM images from a single Python file—without hand-writing `mkosi.conf` trees, systemd hardening, nftables rules, or LUKS unlock scripts.
+**tundravm** is an image compiler and operations CLI built on top of `mkosi` for reproducible Intel TDX confidential VMs. Describe an entire OS in one Python file—then inspect, lint, diff, boot-probe, reproducibly build, deploy, attest, and upgrade it from a single CLI without hand-writing `mkosi.conf` trees, systemd hardening, nftables rules, or LUKS unlock scripts.
 
 ## What an image looks like
 
@@ -39,10 +39,81 @@ image = Image(
 )
 ```
 
-Every `Image` compiles to a readable, reproducible `mkosi` tree with pinned Debian trixie packages, strict systemd sandboxing, default-deny inbound and outbound firewalling, NTS time, DNS-over-TLS, and `tdxs` attestation built in.
+Every `Image` compiles to a readable, standalone `mkosi` 27.1 tree with pinned Debian trixie packages, strict systemd sandboxing, default-deny inbound and outbound firewalling, NTS time, DNS-over-TLS, and `tdxs` attestation built in.
 
 ```text
-image.py ─▶ check ─▶ dev (local QEMU) ─▶ lock ─▶ build ─▶ deploy ─▶ attest ─▶ secrets
+image.py ─▶ show / check ─▶ dev (QEMU + probe) ─▶ lock / build / verify ─▶ deploy ─▶ attest ─▶ secrets
+```
+
+## Engineering workflow on top of `mkosi`
+
+### Examine, lint & diff before building
+
+Inspect what an image actually puts into the OS in milliseconds—no VM or `mkosi` run required—and commit the generated `mkosi/` tree so code reviews show exact systemd, firewall, and package diffs:
+
+```console
+$ tundravm show image.py --profile production   # services, packages, firewall, control plane
+$ tundravm show --diff old.py new.py            # OS-level diff between revisions or builds
+$ tundravm check image.py --tree mkosi          # static security linter + golden tree check
+$ tundravm build --tree-only mkosi              # emit a standalone mkosi 27.1 project
+```
+
+`tundravm show` resolves every declaration into concrete OS facts:
+
+```text
+Services (1):
+  app
+    hardening    static
+    volume       /persistent/data/app on Volume.encrypted("data", key=Secret("data-key"))
+    credentials  Secret("api-token")
+    probe        yes, TcpProbe(8080)
+
+Firewall (9):
+  in    22/tcp                                                         dropbear.service
+  in    443/tcp                                                        attested-tls-443.service
+  in    8745/tcp                                                       attested-endpoint
+  out   123/udp, time.cloudflare.com:4460/tcp, nts.netnod.se:4460/tcp  chrony.service
+  out   1.1.1.1:853/tcp, 1.0.0.1:853/tcp                               systemd-resolved.service
+
+Control plane (3):
+  endpoint          8745/tcp, TLS bound to the quote
+  secret data-key   the operator, over the endpoint
+  secret api-token  the operator, over the endpoint
+```
+
+### Iterate locally in QEMU
+
+`dev` builds the development profile, boots it locally under QEMU, and runs the compiled-in boot probe verifying services, ports, egress rules, hardening, and attestation:
+
+```console
+$ tundravm dev                                  # build --dev, boot QEMU, run boot probe
+$ tundravm run status                           # check instance state, ports, owner
+$ tundravm run probe                            # re-read boot probe verdicts
+$ tundravm run logs                             # stream serial console logs
+```
+
+### Lock, build & verify
+
+Pin every Debian snapshot, source checkout, and Go/Rust/.NET toolchain into `build/tundravm.lock`, produce immutable artifacts (`qemu.raw`, `gcp.tar.gz`, `azure.vhd`) with offline TDX register predictions (`measurements.json`) and an SPDX SBOM, and prove bit-for-bit reproducibility:
+
+```console
+$ tundravm lock                                 # pin snapshot, sources & toolchains
+$ tundravm build --target gcp                   # build immutable artifacts + measurements.json + SBOM
+$ tundravm verify build/demo/latest-production --rebuild
+```
+
+### Deploy, attest, deliver secrets & upgrade
+
+Dry-run cloud calls with `--plan`, verify a fresh nonce-bound quote before releasing any credential or volume key, and upgrade by launching and attesting a fresh replacement VM before moving disks:
+
+```console
+$ tundravm deploy gcp --build latest --volume data=create:100GiB --plan
+$ tundravm deploy gcp --build latest --volume data=create:100GiB
+$ tundravm attest demo-1 --policy build/demo/latest-production/measurements.json --tls 443
+$ tundravm secrets deliver demo-1 data-key=@data-key api-token=@token
+$ tundravm ssh demo-1                           # quote-pinned host keys, measured command menu
+$ tundravm deploy upgrade demo-1 --build latest --policy policies/new.json data-key=@data-key api-token=@token
+$ tundravm deploy rollback demo-2 --policy policies/old.json data-key=@data-key api-token=@token
 ```
 
 ## Quickstart
@@ -56,8 +127,6 @@ $ tundravm doctor
 $ tundravm new my-image && cd my-image
 $ uv run tundravm dev
 ```
-
-`tundravm dev` builds the `dev` profile, boots it locally under QEMU, runs the in-guest boot probe, and streams the console.
 
 ## Documentation
 
