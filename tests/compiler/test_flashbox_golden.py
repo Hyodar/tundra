@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.helpers import FLASHBOX, REPO_ROOT
+from tests.helpers import FLASHBOX
 from tundravm.declarative import Recipe, compile
 from tundravm.recipe import load_file
 from tundravm.testing import assert_tree
@@ -20,7 +20,7 @@ GOLDEN = FLASHBOX / "mkosi"
 
 @pytest.fixture(scope="module")
 def flashbox() -> Recipe:
-    return load_file(FLASHBOX / "image.py", extra_paths=[REPO_ROOT]).recipe
+    return load_file(FLASHBOX / "image.py", extra_paths=[FLASHBOX.parent.parent]).recipe
 
 
 def test_flashbox_matches_the_committed_tree(flashbox: Recipe) -> None:
@@ -37,9 +37,3 @@ def test_flashbox_dev_profile_compiles_alone_to_its_golden_tree(flashbox: Recipe
     ]
     diff = assert_tree_matches(flashbox, GOLDEN, profiles=["dev"], update=False)
     assert diff.is_clean
-
-
-@pytest.mark.parametrize("name", ["main.go", "dev.go"])
-def test_the_searchers_program_is_the_runtimes_reference_program(name: str) -> None:
-    written = GOLDEN / "payload" / "tundravm-cli" / "searcher" / name
-    assert written.read_bytes() == (REPO_ROOT / "tools" / "logincli" / name).read_bytes()

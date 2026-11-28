@@ -7,7 +7,11 @@ for them, its ``sudo=True`` commands as the sudoers lines of every argv they pro
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -325,6 +329,81 @@ def test_the_program_is_the_four_files_the_build_compiles() -> None:
     assert hook.split("\n")[1] == 'if [[ " ${PROFILES:-} " == *" dev "* ]]; then'
     assert "-tags dev" in developed and "-tags" not in production
     assert '"$SRCDIR/payload/tundravm-cli/tenant"' in production
+
+
+def test_generated_program_compiles_and_runs_against_runtime(tmp_path: Path) -> None:
+    go = shutil.which("go")
+    if go is None:
+        pytest.skip("no go on PATH to vet and build generated login CLI")
+    login = Login(
+        "operator",
+        keys=[KEY],
+        help="operate the service",
+        commands={
+            "logs": Command(
+                params=[LINES, FOLLOW],
+                runs=[
+                    "/usr/bin/tail",
+                    "--lines",
+                    "{{lines}}",
+                    "{{#follow}}-f{{/follow}}",
+                    "/var/log/app.log",
+                ],
+                help="show logs",
+            ),
+            "hash": Command(
+                params=[CommandParam("id", type=Hex(8))], runs=["/usr/bin/show", "{{id}}"]
+            ),
+            "toggle": Command(
+                params=[MODE],
+                runs=["/usr/bin/mode-switch", "to", "{{mode}}"],
+                sudo=True,
+                modes=["maintenance"],
+            ),
+            "shell": Command(runs=["/usr/bin/bash"], dev=True, help="a shell"),
+        },
+    )
+    for name, content in login.program().items():
+        (tmp_path / name).write_text(content, encoding="utf-8")
+
+    for argv in (("vet", "."), ("vet", "-tags", "dev", ".")):
+        done = subprocess.run(
+            [go, *argv], cwd=tmp_path, capture_output=True, text=True, check=False
+        )
+        assert done.returncode == 0, f"go {' '.join(argv)}: {done.stdout}{done.stderr}"
+
+    prod_bin, dev_bin = tmp_path / "operator-prod", tmp_path / "operator-dev"
+    for target, extra in ((prod_bin, ()), (dev_bin, ("-tags", "dev"))):
+        done = subprocess.run(
+            [go, "build", *extra, "-o", str(target), "."],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode == 0, f"go build {extra}: {done.stdout}{done.stderr}"
+
+    base_env = {**os.environ, "SSH_ORIGINAL_COMMAND": ""}
+    prod_list = subprocess.run(
+        [str(prod_bin)], env=base_env, capture_output=True, text=True, check=False
+    )
+    dev_list = subprocess.run(
+        [str(dev_bin)], env=base_env, capture_output=True, text=True, check=False
+    )
+    assert prod_list.returncode == 0 and dev_list.returncode == 0
+    assert "operator: operate the service" in prod_list.stdout
+    assert "shell" not in prod_list.stdout
+    assert "shell" in dev_list.stdout
+
+    help_run = subprocess.run(
+        [str(prod_bin)],
+        env={**os.environ, "SSH_ORIGINAL_COMMAND": "logs --help"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert help_run.returncode == 0
+    assert "runs: /usr/bin/tail --lines <lines> [-f] /var/log/app.log" in help_run.stdout
 
 
 @pytest.mark.parametrize(

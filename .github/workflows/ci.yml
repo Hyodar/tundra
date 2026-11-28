@@ -56,20 +56,22 @@ jobs:
           uv run mypy .
           MYPYPATH=examples/flashbox uv run mypy examples/flashbox/image.py examples/flashbox/components
 
-      - name: Unit tests
-        run: uv run pytest -m "not integration"
-
       - name: Set up Go for the tools
         uses: actions/setup-go@v6
         with:
           go-version-file: tools/go.mod
           cache-dependency-path: tools/go.sum
 
+      - name: Unit tests
+        run: uv run pytest -m "not integration"
+
       - name: Go tests of the tools
         # tools/ is its own module, so its packages are ./... from there (go test ./tools/...
         # from the root has no module to resolve them in).
         working-directory: tools
-        run: go test ./...
+        run: |
+          go test ./...
+          go test -tags dev ./logincli
 
       - name: Check the attested node image and its committed tree
         # The example ships no lockfile, so source-unpinned warnings are expected; errors

@@ -9,6 +9,34 @@ import (
 	"testing"
 )
 
+var operator = Program{
+	Login: "operator",
+	Help:  "operate the service",
+	Commands: []Command{
+		{
+			Name: "logs", Help: "the service's logs",
+			Params: []Param{
+				{Name: "lines", Option: "--lines", Usage: "1-10000", Default: "200", Help: "lines from the end",
+					Check: func(value string) error { return Int(value, 1, 10000) }},
+				{Name: "follow", Option: "--follow", Flag: true, Help: "keep printing as the file grows"},
+			},
+			Run: func(v Values) []string {
+				return Words("/usr/bin/tail", "--lines", v.Get("lines"), v.If("follow", "-f"), "/var/log/app/output.log")
+			},
+		},
+		{Name: "reboot", Help: "reboot the VM", Sudo: true, Modes: []string{"maintenance"},
+			Run: func(v Values) []string { return Words("/usr/bin/systemctl", "reboot") }},
+		{Name: "restart", Help: "restart the service", Sudo: true,
+			Run: func(v Values) []string { return Words("/usr/bin/systemctl", "restart", "app.service") }},
+		{Name: "status", Help: "the firewall mode in force", Sudo: true,
+			Run: func(v Values) []string { return Words("/usr/bin/mode-switch", "status") }},
+		{Name: "toggle", Help: "switch the firewall mode", Sudo: true,
+			Params: []Param{{Name: "mode", Usage: "production|stopped|maintenance",
+				Check: func(value string) error { return OneOf(value, "production", "stopped", "maintenance") }}},
+			Run: func(v Values) []string { return Words("/usr/bin/mode-switch", "to", v.Get("mode")) }},
+	},
+}
+
 var tenant = Program{
 	Login: "tenant",
 	Commands: []Command{
@@ -21,20 +49,20 @@ var tenant = Program{
 	},
 }
 
-const listing = `searcher: operate the flashbox searcher
-ssh searcher@HOST COMMAND
-  logs [--lines N] [--follow]  the searcher's delayed output
+const listing = `operator: operate the service
+ssh operator@HOST COMMAND
+  logs [--lines N] [--follow]  the service's logs
   reboot                       reboot the VM (as root, maintenance only)
-  restart-lighthouse           restart lighthouse (as root)
+  restart                      restart the service (as root)
 ` + shellRow + `  status                       the firewall mode in force (as root)
   toggle <mode>                switch the firewall mode (as root)
 `
 
-const logsHelp = `usage: ssh searcher@HOST logs [--lines N] [--follow]
-the searcher's delayed output
+const logsHelp = `usage: ssh operator@HOST logs [--lines N] [--follow]
+the service's logs
   --lines N  lines from the end (1-10000, default 200)
   --follow   keep printing as the file grows
-runs: /usr/bin/tail --lines <lines> [-f] /persistent/data/delayed/output.log
+runs: /usr/bin/tail --lines <lines> [-f] /var/log/app/output.log
 `
 
 func mode(name string) func() (string, error) {
@@ -45,8 +73,8 @@ func unread() (string, error) { return "", errors.New("permission denied") }
 
 func TestRun(t *testing.T) {
 	tail := "/usr/bin/tail --lines "
-	output := " /persistent/data/delayed/output.log"
-	logsFix := "fix: ssh searcher@HOST logs [--lines N] [--follow]\n"
+	output := " /var/log/app/output.log"
+	logsFix := "fix: ssh operator@HOST logs [--lines N] [--follow]\n"
 	sudo := "/usr/bin/sudo -n -- "
 	cases := []struct {
 		program Program
@@ -57,36 +85,36 @@ func TestRun(t *testing.T) {
 		stdout  string
 		stderr  string
 	}{
-		{program, "", unread, "", 0, listing, ""},
-		{program, " help ", unread, "", 0, listing, ""},
-		{program, "--help", unread, "", 0, listing, ""},
-		{program, "-h", unread, "", 0, listing, ""},
-		{program, "help logs", unread, "", 2, "", "fix: ssh searcher@HOST logs --help"},
+		{operator, "", unread, "", 0, listing, ""},
+		{operator, " help ", unread, "", 0, listing, ""},
+		{operator, "--help", unread, "", 0, listing, ""},
+		{operator, "-h", unread, "", 0, listing, ""},
+		{operator, "help logs", unread, "", 2, "", "fix: ssh operator@HOST logs --help"},
 		{tenant, "", unread, "", 0, "  debug        (as root, maintenance or sync only)\n", ""},
-		{program, "logs --help", unread, "", 0, logsHelp, ""},
-		{program, "logs -h", unread, "", 0, logsHelp, ""},
-		{program, "logs --lines 5 --help", unread, "", 0, logsHelp, ""},
-		{program, "toggle --help", unread, "", 0, "  <mode>  (production|stopped|maintenance)\nruns: /usr/bin/mode-switch to <mode> (as root)\n", ""},
+		{operator, "logs --help", unread, "", 0, logsHelp, ""},
+		{operator, "logs -h", unread, "", 0, logsHelp, ""},
+		{operator, "logs --lines 5 --help", unread, "", 0, logsHelp, ""},
+		{operator, "toggle --help", unread, "", 0, "  <mode>  (production|stopped|maintenance)\nruns: /usr/bin/mode-switch to <mode> (as root)\n", ""},
 		{tenant, "greet --help", unread, "", 0, "runs: /usr/bin/echo --name=<who>\n", ""},
-		{program, "logs", unread, tail + "200" + output, 0, "", ""},
-		{program, "logs --lines 5 --follow", unread, tail + "5 -f" + output, 0, "", ""},
-		{program, "logs --follow --lines=5", unread, tail + "5 -f" + output, 0, "", ""},
-		{program, "toggle maintenance", unread, sudo + "/usr/bin/mode-switch to maintenance", 0, "", ""},
-		{program, "restart-lighthouse", unread, sudo + "/usr/bin/systemctl restart lighthouse.service", 0, "", ""},
+		{operator, "logs", unread, tail + "200" + output, 0, "", ""},
+		{operator, "logs --lines 5 --follow", unread, tail + "5 -f" + output, 0, "", ""},
+		{operator, "logs --follow --lines=5", unread, tail + "5 -f" + output, 0, "", ""},
+		{operator, "toggle maintenance", unread, sudo + "/usr/bin/mode-switch to maintenance", 0, "", ""},
+		{operator, "restart", unread, sudo + "/usr/bin/systemctl restart app.service", 0, "", ""},
 		{tenant, "greet ada", unread, "/usr/bin/echo --name=ada", 0, "", ""},
-		{program, "nope", unread, "", 2, "", `searcher: searcher runs no "nope"` + "\nfix: ssh searcher@HOST with no command"},
-		{program, "logs --lines 5 --lines=6", unread, "", 2, "", "logs: --lines is given twice\n" + logsFix},
-		{program, "logs --follow=yes", unread, "", 2, "", "logs: --follow takes no value\n" + logsFix},
-		{program, "logs --lines", unread, "", 2, "", "logs: --lines needs a value (1-10000)\n" + logsFix},
-		{program, "logs --lines=", unread, "", 2, "", "logs: --lines needs a value (1-10000)\n" + logsFix},
-		{program, "logs --lines 0", unread, "", 2, "", "logs: --lines is 0, outside 1-10000\n" + logsFix},
-		{program, "logs --lines 03", unread, "", 2, "", `logs: --lines is "03", not a decimal number`},
-		{program, "logs --tail 3", unread, "", 2, "", `logs takes no "--tail"` + "\n" + logsFix},
-		{program, "logs 3", unread, "", 2, "", `logs takes no "3"` + "\n" + logsFix},
-		{program, "logs -- --follow", unread, "", 2, "", `logs takes no "--"` + "\n" + logsFix},
-		{program, "toggle", unread, "", 2, "", "toggle needs <mode> (production|stopped|maintenance)\nfix: ssh searcher@HOST toggle <mode>\n"},
-		{program, "toggle tdx", unread, "", 2, "", `toggle: <mode> is "tdx", not one of production|stopped|maintenance`},
-		{program, "toggle production;id", unread, "", 2, "", `not one of`},
+		{operator, "nope", unread, "", 2, "", `operator: operator runs no "nope"` + "\nfix: ssh operator@HOST with no command"},
+		{operator, "logs --lines 5 --lines=6", unread, "", 2, "", "logs: --lines is given twice\n" + logsFix},
+		{operator, "logs --follow=yes", unread, "", 2, "", "logs: --follow takes no value\n" + logsFix},
+		{operator, "logs --lines", unread, "", 2, "", "logs: --lines needs a value (1-10000)\n" + logsFix},
+		{operator, "logs --lines=", unread, "", 2, "", "logs: --lines needs a value (1-10000)\n" + logsFix},
+		{operator, "logs --lines 0", unread, "", 2, "", "logs: --lines is 0, outside 1-10000\n" + logsFix},
+		{operator, "logs --lines 03", unread, "", 2, "", `logs: --lines is "03", not a decimal number`},
+		{operator, "logs --tail 3", unread, "", 2, "", `logs takes no "--tail"` + "\n" + logsFix},
+		{operator, "logs 3", unread, "", 2, "", `logs takes no "3"` + "\n" + logsFix},
+		{operator, "logs -- --follow", unread, "", 2, "", `logs takes no "--"` + "\n" + logsFix},
+		{operator, "toggle", unread, "", 2, "", "toggle needs <mode> (production|stopped|maintenance)\nfix: ssh operator@HOST toggle <mode>\n"},
+		{operator, "toggle tdx", unread, "", 2, "", `toggle: <mode> is "tdx", not one of production|stopped|maintenance`},
+		{operator, "toggle production;id", unread, "", 2, "", `not one of`},
 		{tenant, "debug", mode("sync"), sudo + "/usr/bin/debug", 0, "", ""},
 		{tenant, "debug", mode("production"), "", 1, "", "debug is offered in maintenance, sync only, and production is in force\nfix: switch to maintenance first"},
 		{tenant, "debug", unread, "", 1, "", "the mode in force is unread: permission denied\nfix: mode-switch status"},
@@ -123,7 +151,7 @@ func TestMatchHoldsTheWholeValue(t *testing.T) {
 
 func TestShellIsCompiledOnlyIntoADevelopmentBuild(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	argv, _ := program.run("shell", unread, &stdout, &stderr)
+	argv, _ := operator.run("shell", unread, &stdout, &stderr)
 	if built := argv != nil; built != (shellRow != "") {
 		t.Errorf("shell runs %q in a build whose listing has %q", argv, shellRow)
 	}

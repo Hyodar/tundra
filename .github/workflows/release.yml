@@ -39,18 +39,20 @@ jobs:
       - name: Typecheck
         run: uv run mypy .
 
-      - name: Unit tests
-        run: uv run pytest -m "not integration"
-
       - name: Set up Go for the tools
         uses: actions/setup-go@v6.5.0
         with:
           go-version-file: tools/go.mod
           cache-dependency-path: tools/go.sum
 
+      - name: Unit tests
+        run: uv run pytest -m "not integration"
+
       - name: Go tests of the tools
         working-directory: tools
-        run: go test ./...
+        run: |
+          go test ./...
+          go test -tags dev ./logincli
 
       - name: Check the example image and its committed tree
         run: uv run tundravm check examples/attested-node/image.py --tree examples/attested-node/mkosi
