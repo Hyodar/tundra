@@ -58,7 +58,7 @@ The [control plane](manual.md#the-control-plane) endpoint (`:8745`) generates an
 
 - **Delivery & unlock**: `secrets deliver` and `secrets unlock` establish a fresh attested session, accept each secret once per boot, and reject names not bound by the active profile.
 - **Volume owner**: With `OperatorKey()`, the owner signs writes over the quote binding; the first signed write pins that SSH key in the LUKS2 header (plaintext) and an encrypted copy inside the volume. On TDX, SSH keys are accepted only after unlock confirms the encrypted copy, so unlock first and attest again.
-- **Restricted logins**: `Login` accounts execute only their compiled Go CLI (`PermitTTY no`, `restrict` keys in production) with exact sudoers rules—never a shell.
+- **Restricted logins**: Host SSH runs `dropbear-bin` with `NoNewPrivileges=yes` and `RestrictSUIDSGID=yes`. `Login` accounts execute only the static `logincli` binary over their measured JSON manifest (`/etc/tundravm/cli/<name>.json`, `restrict,command="..."` keys in production), and privileged commands cross the peer-authenticated (`SO_PEERCRED`) `ops-exec` Unix socket over a bounded binary wire protocol (zero untrusted JSON parsing as root) with server-side parameter validation, firewall-mode enforcement, per-UID concurrency limits, and process-group cleanup—no `openssh-server`, no setuid `sudo`, and never a shell.
 - **`AttestedTLS`**: `attest --tls PORT` and `tools/cmd/attested-client` pin the listener's TLS key to the verified quote.
 
 ## Platform limits

@@ -1,0 +1,108 @@
+{
+  "login": "searcher",
+  "help": "operate the flashbox searcher",
+  "commands": [
+    {
+      "name": "logs",
+      "help": "the searcher's delayed output",
+      "params": [
+        {
+          "name": "lines",
+          "option": "--lines",
+          "kind": "int",
+          "min": 1,
+          "max": 10000,
+          "default": "200",
+          "help": "lines from the end"
+        },
+        {
+          "name": "follow",
+          "option": "--follow",
+          "kind": "flag",
+          "help": "keep printing as the file grows"
+        }
+      ],
+      "runs": [
+        "/usr/bin/tail",
+        "--lines",
+        {
+          "parts": [
+            {
+              "param": "lines"
+            }
+          ]
+        },
+        {
+          "flag": "follow",
+          "word": "-f"
+        },
+        "/persistent/data/delayed/output.log"
+      ]
+    },
+    {
+      "name": "reboot",
+      "help": "reboot the VM",
+      "root": true,
+      "modes": [
+        "maintenance"
+      ],
+      "runs": [
+        "/usr/bin/systemctl",
+        "reboot"
+      ]
+    },
+    {
+      "name": "restart-lighthouse",
+      "help": "restart lighthouse",
+      "root": true,
+      "runs": [
+        "/usr/bin/systemctl",
+        "restart",
+        "lighthouse.service"
+      ]
+    },
+    {
+      "name": "shell",
+      "help": "a shell as searcher",
+      "runs": [
+        "/usr/bin/bash"
+      ]
+    },
+    {
+      "name": "status",
+      "help": "the firewall mode in force",
+      "root": true,
+      "runs": [
+        "/usr/bin/mode-switch",
+        "status"
+      ]
+    },
+    {
+      "name": "toggle",
+      "help": "switch the firewall mode",
+      "root": true,
+      "params": [
+        {
+          "name": "mode",
+          "kind": "choices",
+          "choices": [
+            "production",
+            "stopped",
+            "maintenance"
+          ]
+        }
+      ],
+      "runs": [
+        "/usr/bin/mode-switch",
+        "to",
+        {
+          "parts": [
+            {
+              "param": "mode"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

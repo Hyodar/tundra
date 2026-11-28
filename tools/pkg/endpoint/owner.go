@@ -234,8 +234,26 @@ func (s *Server) awaitHeaders(key string) []string {
 	}
 }
 
+func (s *Server) writeLoginSSHKey(key string) error {
+	options := "restrict"
+	if s.cfg.SSH.Pty {
+		options = keyRestrictions
+	}
+	if s.cfg.SSH.Command != "" {
+		options += fmt.Sprintf(",command=%q", s.cfg.SSH.Command)
+	}
+	path := s.cfg.SSH.AuthorizedKeys
+	if path == "" {
+		path = filepath.Join(s.cfg.LoginKeys, s.cfg.SSH.Login)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return writeAtomic(path, []byte(options+" "+key+"\n"), 0o644, "")
+}
+
 // writeSSHKey makes key the one authorized_keys line: root's (and KeyPath's blob), or the
-// login's, restricted (with a terminal when SSH.Pty says so), which sshd reads as that
+// login's, restricted (with a terminal when SSH.Pty says so), which sshd/dropbear reads as that
 // login (0644); and each owner container's, which its sshd reads as the container's user.
 func (s *Server) writeSSHKey(key string) error {
 	for _, c := range s.cfg.Containers {
@@ -250,12 +268,7 @@ func (s *Server) writeSSHKey(key string) error {
 		}
 	}
 	if s.cfg.SSH.Login != "" {
-		options := "restrict"
-		if s.cfg.SSH.Pty {
-			options += ",pty"
-		}
-		path := filepath.Join(s.cfg.LoginKeys, s.cfg.SSH.Login)
-		return writeAtomic(path, []byte(options+" "+key+"\n"), 0o644, "")
+		return s.writeLoginSSHKey(key)
 	}
 	if err := os.MkdirAll(s.cfg.SSH.Dir, 0o700); err != nil {
 		return err

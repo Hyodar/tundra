@@ -6,7 +6,7 @@ Wants=network-online.target tdxs.socket tundravm-volume-owner.service
 [Service]
 Type=notify
 ExecStart=/usr/bin/attested-endpoint --config /etc/tdx/secrets.yaml
-ReadWritePaths=-/etc/ssh/authorized_keys.d -/run/tundravm
+ReadWritePaths=-/home/tenant/.ssh -/run/tundravm
 Restart=on-failure
 RestartSec=5
 ProtectSystem=strict

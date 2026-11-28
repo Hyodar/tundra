@@ -51,7 +51,7 @@ isolated searcher environment (**`bob`**) inside an Intel TDX VM:
 | **Firewall & modes** | `init-firewall.sh` + `nsenter iptables` + `toggle` script (`conntrack -D` loop + RTMR3 extend) | `Network(modes={"production": Mode(), "maintenance": Mode(ingress=[searcher.ssh])})` + `Container(egress=..., modes=...)` | `etc/nftables.conf`, `etc/tundravm/modes.json`, `mode-switch.service` |
 | **One-way input channels** | UDP 27017 (`--sport 27017 -j DROP`) + `input-only-proxy` on TCP 27018 → `/persistent/input/input.sock` + `setup-input-directory.sh` | `UDP(27017, one_way=True)` + `input-proxy` (mutual Ed25519 TLS 1.3 pinned to `bob.host_key` & owner key, stale socket cleanup) | `etc/nftables.conf` (`forward` chain), `input-proxy.service` |
 | **Delayed log & rotation** | `delay-pipe.service` (300s delay) + `logrotate.conf` / `searcher-logrotate.conf` via root cron | `delay-pipe.service` (300s delay) + unprivileged hourly `bob-logrotate.timer` (`User=bob`) and `output-logrotate.timer` (`User=delay-pipe`) | `delay-pipe.service`, `bob-logrotate.{service,timer}`, `output-logrotate.{service,timer}` |
-| **Operator SSH menu** | `dropbear` + C `searchersh` (`status`, `toggle`, `logs`, `restart-lighthouse`, `reboot`) + `/etc/sudoers.d/99-searcher` | `Login("searcher", owner=True, commands=...)` compiled into a typed Go CLI (`logincli`) + exact argv sudoers | `tundravm-cli/searcher/main.go`, `etc/sudoers.d/searcher`, `etc/ssh/sshd_config.d/` |
+| **Operator SSH menu** | `dropbear` + C `searchersh` (`status`, `toggle`, `logs`, `restart-lighthouse`, `reboot`) + `/etc/sudoers.d/99-searcher` | `dropbear-bin` (`NoNewPrivileges=yes`) + static `logincli` over measured manifest + peer-authenticated `ops-exec` socket (no `sudo`) | `etc/tundravm/cli/searcher.json`, `dropbear.service`, `tundravm-ops.service` |
 | **Observability & health rules** | `prometheus` + `node-exporter` (minimal collectors) + `process-exporter` + `flashbox-image-measurement` + Vault GCP IMDS pull (`vault.sh`) + SigV4 remote-write via `10.88.0.100` | `PrometheusRemoteWrite(credential=SigV4(..., Secret("metrics-aws", source=[Vault(..., auth="gcp", role="flashbox").secret("node/metrics"), OperatorPush()])), rules=health_rules(...))` + `Proxy.passthrough("10.88.0.100", 443)` + `image-metrics` + minimal `node-exporter` | `etc/tundravm/metrics-export.json`, `metrics-rules.yml`, `secrets-pull.json`, `tundravm-secret-fetch.service`, `etc/default/prometheus-node-exporter` |
 
 ---
@@ -87,11 +87,14 @@ isolated searcher environment (**`bob`**) inside an Intel TDX VM:
     into `production`. Only `maintenance` opens TCP 10022 to `bob`. Because `modes=` is declared,
     `Network.kernel()` also automatically adds `CONFIG_NF_CONNTRACK_MARK=y` to the kernel config.
 - **Operator login** (`lines 72–84`):
-  - `Login("searcher", owner=True, commands=...)` accepts the owner's SSH key (delivered at
-    attestation) and replaces the login shell with a compiled Go dispatch binary (`logincli`)
-    supporting exactly 5 production commands (`status`, `toggle`, `logs`, `restart-lighthouse`,
-    `reboot`) plus a dev-only `shell`. Each `sudo=True` command gets exact-argv lines in
-    `/etc/sudoers.d/searcher` — no shell expansion, no free-form flags.
+  - `Login("searcher", owner=True, commands=...)` runs under `dropbear-bin` (`NoNewPrivileges=yes`,
+    `RestrictSUIDSGID=yes`), accepts the owner's SSH key (delivered at attestation), and replaces
+    the login shell with the shared static Go dispatcher (`/usr/libexec/tundravm/logincli`) reading
+    the measured manifest (`/etc/tundravm/cli/searcher.json`) supporting exactly 5 production
+    commands (`status`, `toggle`, `logs`, `restart-lighthouse`, `reboot`) plus a dev-only `shell`.
+    Each `sudo=True` command is authorized directly from that measured manifest by
+    `tundravm-ops.service` over `/run/tundravm/ops.sock` (`SO_PEERCRED`, binary wire protocol) —
+    no setuid `sudo`, no shell expansion, no free-form flags.
 - **Observability & Vault pull** (`lines 91–101`, `line 140`):
   - `metrics_vault = Vault("https://vault.flashbox.example", auth="gcp", role="flashbox")` mirrors
     Flashbots' `vault.sh`: on GCP, unprivileged `tundravm-secret-fetch.service` (`User=secret-fetch`,
@@ -225,7 +228,10 @@ bcrypt web config) and are stripped by `write_relabel_configs`.
    `bob-net` → `bob`, `delay-pipe`, `input-proxy`, and the logrotate timers come up in strict
    dependency order.
 5. **Mode switch (`ssh searcher@HOST toggle maintenance`)**:
-   - `logincli` invokes `sudo -n -- /usr/bin/mode-switch to maintenance`.
+   - `logincli` sends a length-prefixed binary request (`toggle`, `maintenance`) over
+     `/run/tundravm/ops.sock` to `ops-exec`, which authenticates the peer UID via `SO_PEERCRED`,
+     validates the argument against the measured `/etc/tundravm/cli/searcher.json` manifest, and
+     execs `/usr/bin/mode-switch to maintenance` directly.
    - `mode-switch` extends the transition into `/sys/class/misc/tdx_guest/measurements/rtmr3:sha384`
      and atomically swaps `current_mode` to `{ 0x00000002 }` and `mode_input` to
      `jump maintenance_input`.
@@ -248,9 +254,12 @@ bcrypt web config) and are stripped by `write_relabel_configs`.
 3. **Nethermind on the host, JSON-RPC relayed into `bob`**: Keeps Engine API (`8551`) and the
    shared `GeneratedKey.hex("jwt", bytes=32)` entirely off the container while giving `bob` local `127.0.0.1:8545`
    JSON-RPC through `systemd-socket-proxyd`.
-4. **Compiled Go `logincli` instead of C `searchersh`**: Generated directly from the Python
-   `Login(commands=...)` declaration alongside exact-argv sudoers rules, eliminating drift
-   between the CLI parser and `/etc/sudoers.d/searcher`.
+4. **Static Go `logincli` + `ops-exec` over `dropbear-bin` instead of C `searchersh` + `sudo`**:
+   Eliminates `openssh-server` and setuid `sudo` from the host TCB so `dropbear.service` runs
+   under `NoNewPrivileges=yes` and `RestrictSUIDSGID=yes`. One measured manifest
+   (`/etc/tundravm/cli/searcher.json`) generated directly from the Python `Login(commands=...)`
+   declaration drives both `logincli` and `ops-exec`, enforcing parameter validation and firewall
+   mode gates on the privileged side over a binary Unix-socket wire.
 5. **Unprivileged logrotate timers instead of root cron**: `bob-logrotate` (`User=bob`) and
    `output-logrotate` (`User=delay-pipe`) rotate only their own directories under
    `ProtectSystem=strict`.

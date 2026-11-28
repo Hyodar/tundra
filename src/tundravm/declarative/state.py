@@ -533,6 +533,8 @@ class StateBuilder:
                 ssh_dir=entry.ssh_directory,
                 key_path=entry.ssh_key_path,
                 ssh_login=entry.ssh_login,
+                ssh_authorized_keys=entry.ssh_authorized_keys,
+                ssh_command=entry.ssh_command,
                 ssh_terminal=entry.ssh_terminal,
                 store_at=_store_name(entry),
                 config_path=config_path,
@@ -1444,7 +1446,12 @@ def _secret_spec(secret: Secret) -> SecretSpec:
             service=target.unit,
         )
         if isinstance(target, SecretEnv)
-        else SecretTarget.file(target.path, mode=_mode(target.mode), owner=target.owner)
+        else SecretTarget.file(
+            target.path,
+            mode=_mode(target.mode),
+            owner=target.owner,
+            key_options=target.key_options,
+        )
         for target in secret.targets
     )
     return SecretSpec(

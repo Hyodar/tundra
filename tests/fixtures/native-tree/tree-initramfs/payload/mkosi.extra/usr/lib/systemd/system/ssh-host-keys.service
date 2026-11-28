@@ -2,12 +2,12 @@
 Description=Generate this instance's SSH host keys
 After=runtime-init-owners.service
 Requires=runtime-init-owners.service
-ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
+ConditionPathExists=!/etc/dropbear/dropbear_ed25519_host_key
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/ssh-keygen -A
+ExecStart=/usr/lib/tundravm/ssh-host-keys
 TimeoutStartSec=5min
 ProtectSystem=yes
 ProtectHome=yes

@@ -794,10 +794,10 @@ def test_the_control_plane_bootstrap_listens_on_the_management_port(
     config = planned.file("/etc/tdx/secrets.yaml").text
     assert f'listen: "0.0.0.0:{MANAGEMENT_PORT}"' in config
     assert "store_at" not in config  # the bootstrap never waits for the volume
-    sshd = planned.file("/etc/ssh/sshd_config.d/50-tundravm.conf").text
-    assert "PasswordAuthentication no" in sshd
-    needs = planned.file("/usr/lib/systemd/system/ssh.service.d/10-tundravm-needs.conf").text
-    assert "runtime-init-secrets.service" not in needs  # the key lands whenever
+    dropbear = planned.file("/usr/lib/systemd/system/dropbear.service").text
+    assert "-s -g" in dropbear and "NoNewPrivileges=yes\n" in dropbear
+    assert "ssh-host-keys.service" in dropbear
+    assert "runtime-init-secrets.service" not in dropbear  # the key lands whenever
     # The evidence service waits for nothing an operator delivers.
     assert not [unit for unit in _after(planned, "tdxs.service") if "runtime-init" in unit]
 

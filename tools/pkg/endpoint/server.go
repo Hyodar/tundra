@@ -281,17 +281,24 @@ func (s *Server) takesLoginKey() bool {
 	return s.mode() == "simulated" || s.confirmedOwner() != ""
 }
 
-// logsIn is whether a credential written to path is a key sshd logs in with.
+// logsIn is whether a credential written to path is a key sshd/dropbear logs in with.
 func (s *Server) logsIn(path string) bool {
+	clean := filepath.Clean(path)
+	if filepath.Base(clean) == authorizedKeys && filepath.Base(filepath.Dir(clean)) == ".ssh" {
+		return true
+	}
 	dirs := []string{s.cfg.LoginKeys}
 	if s.cfg.SSH != nil {
+		if s.cfg.SSH.AuthorizedKeys != "" && clean == filepath.Clean(s.cfg.SSH.AuthorizedKeys) {
+			return true
+		}
 		dirs = append(dirs, s.cfg.SSH.Dir)
 	}
 	for _, c := range s.cfg.Containers {
 		dirs = append(dirs, c.Keys)
 	}
 	for _, dir := range dirs {
-		if dir != "" && strings.HasPrefix(filepath.Clean(path), filepath.Clean(dir)+"/") {
+		if dir != "" && strings.HasPrefix(clean, filepath.Clean(dir)+"/") {
 			return true
 		}
 	}
@@ -462,7 +469,30 @@ func (s *Server) credentials(w http.ResponseWriter, r *http.Request) {
 	for name, value := range values {
 		for _, target := range known[name] {
 			mode, _ := parseMode(target.Mode)
-			tmp, err := stage(target.Path, value, mode, target.Owner)
+			written := value
+			if target.KeyOptions != "" {
+				var lines []string
+				for _, rawLine := range strings.Split(string(value), "\n") {
+					trimmed := strings.TrimSpace(rawLine)
+					if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+						continue
+					}
+					fields := strings.Fields(trimmed)
+					if len(fields) < 2 || !sshKeyPattern.MatchString(fields[0]+" "+fields[1]) {
+						discard(pending)
+						fail(w, http.StatusBadRequest, "%s holds an invalid SSH public key line", name)
+						return
+					}
+					lines = append(lines, target.KeyOptions+" "+fields[0]+" "+fields[1])
+				}
+				if len(lines) == 0 {
+					discard(pending)
+					fail(w, http.StatusBadRequest, "%s holds no SSH public keys", name)
+					return
+				}
+				written = []byte(strings.Join(lines, "\n") + "\n")
+			}
+			tmp, err := stage(target.Path, written, mode, target.Owner)
 			if err != nil {
 				discard(pending)
 				s.log.Error("credential not written", "name", name, "error", err)

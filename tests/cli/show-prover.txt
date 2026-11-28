@@ -33,7 +33,7 @@ Profiles (2):
 Built into production:
   Targets (3): qemu azure gcp
   Kernel command line: mitigations=auto,nosmt spec_store_bypass_disable=on
-  Packages (23): acpid azure-vm-utils busybox ca-certificates chrony cryptsetup curl dmidecode e2fsprogs iproute2 kmod linux-image-amd64 mount nftables nvme-cli openssh-server openssl socat systemd systemd-boot-efi systemd-resolved systemd-sysv udev
+  Packages (23): acpid azure-vm-utils busybox ca-certificates chrony cryptsetup curl dmidecode dropbear-bin e2fsprogs iproute2 kmod linux-image-amd64 mount nftables nvme-cli openssl socat systemd systemd-boot-efi systemd-resolved systemd-sysv udev
   Build packages (3): build-essential git golang
   Sources (4):
     attested-endpoint  local tundravm:tools    pinned=-
@@ -43,13 +43,13 @@ Built into production:
   Files: 41 files (pass --files to list)
   Users (4): app attested-tls-443 box tdxs
   Groups (5): azure-complete-provisioning box gcp-forwarded-ips gcp-hostname tdx
-  Enabled units (26): azure-complete-provisioning.service gcp-hostname.service gcp-forwarded-ips.timer chrony.service systemd-time-wait-sync.service systemd-resolved.service tdxs.socket systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service box-loop.service box.service app.service tundravm-volume-owner.service tundravm-endpoint.service ssh-host-keys.service ssh.service credential-api-token.service attested-tls-443-key.service attested-tls-443.service nftables.service egress-resolve.timer tundravm-root-mode.service tdx-evidence.service tundravm-instance-key.service tundravm-power-button.service
+  Enabled units (26): azure-complete-provisioning.service gcp-hostname.service gcp-forwarded-ips.timer chrony.service systemd-time-wait-sync.service systemd-resolved.service tdxs.socket systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service box-loop.service box.service app.service tundravm-volume-owner.service tundravm-endpoint.service ssh-host-keys.service dropbear.service credential-api-token.service attested-tls-443-key.service attested-tls-443.service nftables.service egress-resolve.timer tundravm-root-mode.service tdx-evidence.service tundravm-instance-key.service tundravm-power-button.service
   Units started on demand (2): gcp-forwarded-ips.service tdxs.service
   Masked units (11): apt-daily.timer apt-daily-upgrade.timer dpkg-db-backup.timer getty@tty1.service acpid.path acpid.service acpid.socket nvmf-autoconnect.service nvmefc-boot-connections.service uuidd.socket uuidd.service
   Firewall (14):
     in    iifname != "lo" ip saddr 127.0.0.0/8                           loopback spoof
     in    iifname != "lo" ip6 saddr ::1                                  loopback spoof
-    in    22/tcp                                                         ssh.service
+    in    22/tcp                                                         dropbear.service
     in    443/tcp                                                        attested-tls-443.service
     in    8745/tcp                                                       attested-endpoint
     in    9000/udp → box                                                 box.service
@@ -76,14 +76,14 @@ Built into production:
     opens and mounts the volumes
     waits for the delivered secrets
     prepares the directories on volume data
-  Debloat: enabled, 30 paths removed, systemd minimize=yes
+  Debloat: enabled, 31 paths removed, systemd minimize=yes
 
 Built into dev, beyond production:
   Packages: +apt +bash-completion +dnsutils +iputils-ping +net-tools +netcat-openbsd +strace +tcpdump +tcpflow +vim
   Files
     + /etc/tdxs/simulator.yaml  0644  80B  sha256:22a565d9e4cc
     + /usr/lib/systemd/system/tdx-evidence.service.d/50-tundravm-execution.conf  0644  53B  sha256:08546e89161d
-    + /usr/lib/tundravm/probe  0755  26287B  sha256:3c498eb67c38
+    + /usr/lib/tundravm/probe  0755  26297B  sha256:e0d906f89613
     + /usr/lib/tundravm/tdxs-issuer  0755  451B  sha256:048d6a4fa0e7
   Enabled units: +serial-getty@ttyS0.service +tundravm-probe.service +tundravm-probe-again.service
   Build steps

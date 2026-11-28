@@ -35,6 +35,7 @@ MODULES_PATH = "/usr/lib/modules"
 """Where a kernel's loadable modules live; the default debloat list removes it."""
 
 DEFAULT_DEBLOAT_PATHS_REMOVE = (
+    "/etc/dropbear/dropbear_*_host_key*",
     "/etc/machine-id",
     "/etc/ssh/ssh_host_*_key*",
     "/usr/lib/modules",
@@ -386,6 +387,7 @@ class SecretTarget:
     scope: Literal["service", "global"] = "service"
     owner: str | None = None
     service: str | None = None
+    key_options: str | None = None
 
     @classmethod
     def file(
@@ -394,8 +396,16 @@ class SecretTarget:
         *,
         mode: str = "0400",
         owner: str | None = None,
+        key_options: str | None = None,
     ) -> SecretTarget:
-        return cls(kind="file", location=path, mode=mode, scope="service", owner=owner)
+        return cls(
+            kind="file",
+            location=path,
+            mode=mode,
+            scope="service",
+            owner=owner,
+            key_options=key_options,
+        )
 
     @classmethod
     def env(

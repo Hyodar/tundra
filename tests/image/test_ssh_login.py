@@ -1,21 +1,26 @@
-"""``SshAccess(login=Login(...))``: a non-root login into its program or a shell, keys
+"""``SshAccess(login=Login(...))``: a non-root login into static ``logincli`` or a shell, keys
 baked, delivered or the owner's, its commands argparse-like (``Command``, ``CommandParam``,
-a ``ParamType``) and offered by firewall mode and by build, the Go program the tree holds
-for them, its ``sudo=True`` commands as the sudoers lines of every argv they produce, what
-``show`` says of it, its probe rows and its lint."""
+a ``ParamType``) and offered by firewall mode and by build, measured JSON manifests
+(``/etc/tundravm/cli/<name>.json``), privileged execution through ``ops-exec``
+(``/etc/tundravm/ops.json``, ``/run/tundravm/ops.sock``, zero ``sudo``), Dropbear hardening,
+what ``show`` says of it, its probe rows and its lint."""
 
 from __future__ import annotations
 
 import json
 import os
+import pwd
+import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.helpers import REPO_ROOT
 from tundravm import Image, Profile, Service
 from tundravm._describe import declared, declared_sections, render_sections
 from tundravm.components.access import (
@@ -27,7 +32,15 @@ from tundravm.components.access import (
 )
 from tundravm.components.network import Mode, Network
 from tundravm.declarative import _login
-from tundravm.declarative.state import source_build
+from tundravm.declarative.utils import (
+    DROPBEAR_UNIT,
+    LOGIN_CLI,
+    LOGIN_CLI_DIR,
+    OPS_EXEC,
+    OPS_GROUP,
+    OPS_SOCKET,
+    OPS_UNIT,
+)
 from tundravm.errors import ValidationError
 from tundravm.ports import TCP
 from tundravm.secrets import Secret
@@ -38,11 +51,10 @@ pytestmark = pytest.mark.usefixtures("isolated_cwd")
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@host"
 STATUS = {"status": Command(runs=["/usr/bin/systemctl", "status", "app"])}
-CONFIG = "/etc/ssh/sshd_config.d/60-tundravm-login-tenant.conf"
-SSHD = "/etc/ssh/sshd_config.d/50-tundravm.conf"
-SUDOERS = "/etc/sudoers.d/tenant"
-PROGRAM = "/usr/libexec/tundravm/cli/tenant"
-BUILD = "tundravm-cli-tenant"
+DROPBEAR = f"/usr/lib/systemd/system/{DROPBEAR_UNIT}"
+OPS_SERVICE = f"/usr/lib/systemd/system/{OPS_UNIT}"
+MANIFEST = "/etc/tundravm/cli/tenant.json"
+NO_FWD = "no-port-forwarding,no-agent-forwarding,no-X11-forwarding"
 DATA = Volume("data", unlock=OperatorKey())
 MODES = Network(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(22)])})
 LINES = CommandParam("--lines", type=int, min=1, max=1000, default=100, help="lines")
@@ -106,26 +118,29 @@ def _postinst(planned: object) -> str:
 
 
 @pytest.mark.parametrize(
-    ("login", "files", "absent", "shell"),
+    ("login", "files", "absent", "shell", "home", "has_ops"),
     [
         (
             Login("tenant", keys=[KEY], commands=STATUS),
             {
-                "/etc/ssh/authorized_keys.d/tenant": f'restrict,command="{PROGRAM}" {KEY}\n',
-                CONFIG: f"    PermitTTY no\n    ForceCommand {PROGRAM}\n",
+                "/etc/tundravm/ssh/tenant/.ssh/authorized_keys": (
+                    f'restrict,command="{LOGIN_CLI}" {KEY}\n'
+                ),
             },
-            [SUDOERS],
-            PROGRAM,
+            [OPS_SERVICE],
+            LOGIN_CLI,
+            "/etc/tundravm/ssh/tenant",
+            False,
         ),
         (
             Login("tenant", keys=[KEY], shell="/usr/bin/menu", home=True),
             {
-                "/etc/ssh/authorized_keys.d/tenant": f"restrict,pty {KEY}\n",
-                CONFIG: "    AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u\n"
-                "    DisableForwarding yes\n",
+                "/home/tenant/.ssh/authorized_keys": f"{NO_FWD} {KEY}\n",
             },
-            [SUDOERS],
+            [MANIFEST, OPS_SERVICE],
             "/usr/bin/menu",
+            "/home/tenant",
+            False,
         ),
         (
             Login(
@@ -133,86 +148,95 @@ def _postinst(planned: object) -> str:
                 owner=True,
                 commands={"web": Command(runs=["/usr/bin/systemctl", "restart"], sudo=True)},
             ),
-            {SUDOERS: "tenant ALL=(root) NOPASSWD: /usr/bin/systemctl restart\n"},
-            ["/etc/ssh/authorized_keys.d/tenant"],
-            PROGRAM,
+            {},
+            ["/etc/tundravm/ssh/tenant/.ssh/authorized_keys"],
+            LOGIN_CLI,
+            "/etc/tundravm/ssh/tenant",
+            True,
         ),
     ],
 )
 def test_a_login_lowers_to_its_account_keys_program_and_rules(
-    login: Login, files: dict[str, str], absent: list[str], shell: str
+    login: Login,
+    files: dict[str, str],
+    absent: list[str],
+    shell: str,
+    home: str,
+    has_ops: bool,
 ) -> None:
     planned = plan(_image(login), "production")
     for path, text in files.items():
         assert text in planned.file(path).text, path
     for path in absent:
         assert path not in planned.files, path
+    assert "/etc/tundravm/ops.json" not in planned.files
     user = planned.users["tenant"]
-    assert (user.shell, user.home) == (shell, "/home/tenant" if login.home else None)
+    assert (user.shell, user.home) == (shell, home)
+    assert user.groups == ((OPS_GROUP,) if has_ops else ())
+    assert "dropbear-bin" in planned.packages
+    assert "openssh-server" not in planned.packages
+    assert "sudo" not in planned.packages
     assert "systemd-user-sessions.service" in _postinst(planned)
-    assert (BUILD in planned.builds) == (login.commands is not None)
-    if login.sudoers_file:
-        assert planned.file(SUDOERS).mode == 0o440
-        assert f"mkosi-chroot visudo -c -f {SUDOERS}" in _postinst(planned)
+    dropbear = planned.file(DROPBEAR).text
+    assert "NoNewPrivileges=yes\n" in dropbear
+    assert "RestrictSUIDSGID=yes\n" in dropbear
+    assert ("logincli" in planned.builds) == (login.commands is not None)
+    assert ("ops-exec" in planned.builds) == has_ops
+    if login.commands is not None:
+        manifest = json.loads(planned.file(MANIFEST).text)
+        assert manifest["login"] == "tenant"
+        assert "ops_socket" not in manifest
+    if has_ops:
+        assert OPS_UNIT in dropbear
+        ops_unit = planned.file(OPS_SERVICE).text
+        assert f"{OPS_EXEC} --dir {LOGIN_CLI_DIR} --socket {OPS_SOCKET}" in ops_unit
 
 
 @pytest.mark.parametrize(
-    ("login", "from_delivery", "ssh", "root"),
+    ("login", "from_delivery", "ssh", "refuses_root"),
     [
-        (Login("tenant", owner=True, commands=STATUS), False, 'ssh:\n  login: "tenant"\n', "no"),
-        (Login("tenant", keys=[KEY], commands=STATUS), False, None, "no"),
-        (Login("tenant", keys=[KEY], commands=STATUS), True, 'ssh:\n  dir: "/root/.ssh"\n', None),
+        (
+            Login("tenant", owner=True, commands=STATUS),
+            False,
+            'ssh:\n  login: "tenant"\n'
+            '  authorized_keys: "/etc/tundravm/ssh/tenant/.ssh/authorized_keys"\n'
+            f'  command: "{LOGIN_CLI}"\n',
+            True,
+        ),
+        (Login("tenant", keys=[KEY], commands=STATUS), False, None, True),
+        (Login("tenant", keys=[KEY], commands=STATUS), True, 'ssh:\n  dir: "/root/.ssh"\n', False),
     ],
 )
 def test_the_owners_key_goes_to_the_owner_login_and_root_takes_none_without_asking(
-    login: Login, from_delivery: bool, ssh: str | None, root: str | None
+    login: Login, from_delivery: bool, ssh: str | None, refuses_root: bool
 ) -> None:
     planned = plan(_image(login, from_delivery=from_delivery), "production")
     config = planned.file("/etc/tdx/secrets.yaml").text
     assert (ssh in config) if ssh else ("ssh:" not in config)
-    assert f"PermitRootLogin {root or 'prohibit-password'}\n" in planned.file(SSHD).text
+    dropbear = planned.file(DROPBEAR).text
+    assert (" -w\n" in dropbear or " -w " in dropbear) is refuses_root
     if login.owner:
-        assert "-/etc/ssh/authorized_keys.d" in planned.unit("tundravm-endpoint.service").text
+        assert "-/etc/tundravm/ssh" in planned.unit("tundravm-endpoint.service").text
 
 
 @pytest.mark.parametrize(
-    ("command", "rules"),
+    ("command", "expected_runs", "expected_modes"),
     [
-        (Command(runs=["/usr/bin/toggle"], sudo=True), ['/usr/bin/toggle ""']),
-        (Command(runs=["/usr/bin/x", "a=b,c"], sudo=True), ["/usr/bin/x a\\=b\\,c"]),
-        (Command(runs=["/usr/bin/x", "a#b", "#c"], sudo=True), ["/usr/bin/x a\\#b \\#c"]),
-        (Command(runs=["/usr/bin/x", "^a", "b$"], sudo=True), ["/usr/bin/x \\^a b$"]),
+        (Command(runs=["/usr/bin/toggle"], sudo=True), ["/usr/bin/toggle"], []),
         (
-            Command(params=[LINES], runs=["/usr/bin/a=b#c", "{{lines}}"], sudo=True),
-            ["/usr/bin/a\\=b\\#c ^[0-9]+$"],
+            Command(runs=["/usr/bin/x", "*"], sudo=True),
+            ["/usr/bin/x", "*"],
+            [],
         ),
         (
-            Command(params=[MODE], runs=["/usr/bin/x", "to", "{{mode}}"], sudo=True),
-            ["/usr/bin/x to a", "/usr/bin/x to b"],
+            Command(params=[LINES], runs=["/usr/bin/x", "--n={{lines}}"], sudo=True),
+            ["/usr/bin/x", {"parts": [{"lit": "--n="}, {"param": "lines"}]}],
+            [],
         ),
         (
-            Command(params=[FOLLOW], runs=["/usr/bin/x", "{{#follow}}-f{{/follow}}"], sudo=True),
-            ["/usr/bin/x -f", '/usr/bin/x ""'],
-        ),
-        (
-            Command(params=[LINES], runs=["/usr/bin/x", "-n", "{{lines}}", "a.log"], sudo=True),
-            ["/usr/bin/x ^-n [0-9]+ a[.]log$"],
-        ),
-        (
-            Command(
-                params=[CommandParam("digest", type=Hex(64))],
-                runs=["/usr/bin/x", "{{digest}}"],
-                sudo=True,
-            ),
-            ["/usr/bin/x ^[0-9a-f]{64}$"],
-        ),
-        (
-            Command(
-                params=[CommandParam("unit", type=Pattern("^[a-z][a-z.-]*$"))],
-                runs=["/usr/bin/x", "{{unit}}"],
-                sudo=True,
-            ),
-            ["/usr/bin/x ^[a-z][a-z.-]*$"],
+            Command(params=[LINES], runs=["/usr/bin/x", "{{lines}}", "{{lines}}"], sudo=True),
+            ["/usr/bin/x", {"parts": [{"param": "lines"}]}, {"parts": [{"param": "lines"}]}],
+            [],
         ),
         (
             Command(
@@ -220,44 +244,76 @@ def test_the_owners_key_goes_to_the_owner_login_and_root_takes_none_without_aski
                 runs=["/usr/bin/x", "{{mode}}", "{{#follow}}-f{{/follow}}", "--to={{mode}}"],
                 sudo=True,
             ),
-            ["/usr/bin/x a -f --to\\=a", "/usr/bin/x a --to\\=a"]
-            + ["/usr/bin/x b -f --to\\=b", "/usr/bin/x b --to\\=b"],
+            [
+                "/usr/bin/x",
+                {"parts": [{"param": "mode"}]},
+                {"flag": "follow", "word": "-f"},
+                {"parts": [{"lit": "--to="}, {"param": "mode"}]},
+            ],
+            [],
         ),
         (
             Command(
-                params=[FOLLOW],
-                runs=["/usr/bin/x", "{{#follow}}-f{{/follow}}", "{{#follow}}-v{{/follow}}"],
+                params=[CommandParam("digest", type=Hex(64))],
+                runs=["/usr/bin/x", "{{digest}}"],
                 sudo=True,
             ),
-            ["/usr/bin/x -f -v", '/usr/bin/x ""'],
+            ["/usr/bin/x", {"parts": [{"param": "digest"}]}],
+            [],
         ),
-        (Command(runs=["/usr/bin/x"], modes=["maintenance"], sudo=True), ['/usr/bin/x ""']),
-        (Command(runs=["/x", "b" * 1021], sudo=True), ["/x " + "b" * 1021]),
-        (Command(runs=["/usr/bin/x"]), []),
+        (
+            Command(runs=["/usr/bin/x"], modes=["maintenance"], sudo=True),
+            ["/usr/bin/x"],
+            ["maintenance"],
+        ),
+        (Command(runs=["/usr/bin/x"]), None, []),
     ],
 )
-def test_a_root_command_is_the_sudoers_lines_of_every_argv(
-    command: Command, rules: list[str]
+def test_a_root_command_lowers_to_the_ops_allowlist(
+    command: Command, expected_runs: list[object] | None, expected_modes: list[str]
 ) -> None:
     login = Login("tenant", keys=[KEY], commands={"run": command, **STATUS})
-    assert login.sudo_rules() == tuple(f"tenant ALL=(root) NOPASSWD: {r}" for r in rules)
+    assert login.has_root_commands is (expected_runs is not None)
+    manifest = json.loads(login.manifest())
+    root_cmds = [c for c in manifest["commands"] if c.get("root")]
+    if expected_runs is None:
+        assert root_cmds == []
+        return
+    [spec] = root_cmds
+    assert spec["name"] == "run"
+    assert spec["root"] is True
+    assert spec["runs"] == expected_runs
+    assert spec.get("modes", []) == expected_modes
 
 
 @pytest.mark.parametrize(
-    ("words", "params", "go", "shown"),
+    ("words", "params", "spec_words", "shown"),
     [
-        (["/x", "lit"], [], '"/x", "lit"', "/x lit"),
-        (["/x", "{{mode}}"], [MODE], '"/x", v.Get("mode")', "/x <mode>"),
-        (["/x", "--n={{lines}}"], [LINES], '"/x", "--n="+v.Get("lines")', "/x --n=<lines>"),
-        (["/x", "{{#follow}}-f{{/follow}}"], [FOLLOW], '"/x", v.If("follow", "-f")', "/x [-f]"),
+        (["/x", "lit"], [], ["/x", "lit"], "/x lit"),
+        (["/x", "{{mode}}"], [MODE], ["/x", {"parts": [{"param": "mode"}]}], "/x <mode>"),
+        (
+            ["/x", "--n={{lines}}"],
+            [LINES],
+            ["/x", {"parts": [{"lit": "--n="}, {"param": "lines"}]}],
+            "/x --n=<lines>",
+        ),
+        (
+            ["/x", "{{#follow}}-f{{/follow}}"],
+            [FOLLOW],
+            ["/x", {"flag": "follow", "word": "-f"}],
+            "/x [-f]",
+        ),
     ],
 )
-def test_each_template_form_is_a_word_of_the_program(
-    words: list[str], params: list[CommandParam], go: str, shown: str
+def test_each_template_form_is_a_word_of_the_manifest(
+    words: list[str],
+    params: list[CommandParam],
+    spec_words: list[object],
+    shown: str,
 ) -> None:
     command = Command(params=params, runs=words)
-    main = Login("tenant", keys=[KEY], commands={"run": command}).program()["main.go"]
-    assert f"return Words({go})" in main
+    manifest = json.loads(Login("tenant", keys=[KEY], commands={"run": command}).manifest())
+    assert manifest["commands"][0]["runs"] == spec_words
     assert command.shown() == shown
 
 
@@ -276,74 +332,98 @@ class Checked(ParamType):
 
 
 @pytest.mark.parametrize(
-    ("check", "written"),
+    ("check", "expected"),
     [
-        ('Match(value, "^[0-9a-f]{64}$")', True),
-        ("Int(value, 1, 100)", True),
-        ('OneOf(value, "a", "say \\"hi\\"")', True),
-        ("nil", False),
+        ('Match(value, "^[0-9a-f]{64}$")', {"kind": "pattern", "pattern": "^[0-9a-f]{64}$"}),
+        ("Int(value, 1, 100)", {"kind": "int", "min": 1, "max": 100}),
+        ('OneOf(value, "a", "say \\"hi\\"")', {"kind": "choices", "choices": ["a", 'say "hi"']}),
+        ("nil", None),
         (
             'Match(value, "^a$") }}; func init() { panic("x") }; var _ = func() error { return nil',
-            False,
+            None,
         ),
-        ('Match(value, "a\nb")', False),
-        ("Match(value, `^a$`)", False),
-        ('os.RemoveAll("/")', False),
+        ('Match(value, "a\nb")', None),
+        ("Match(value, `^a$`)", None),
+        ('os.RemoveAll("/")', None),
     ],
 )
-def test_a_params_check_is_one_runtime_call_on_literals(check: str, written: bool) -> None:
+def test_a_params_check_is_one_runtime_call_on_literals(
+    check: str, expected: dict[str, Any] | None
+) -> None:
     command = Command(params=[CommandParam("v", type=Checked(check))], runs=["/x", "{{v}}"])
     login = Login("tenant", keys=[KEY], commands={"run": command})
-    if written:
-        assert f"return {check} }}" in login.program()["main.go"]
+    if expected is not None:
+        manifest = json.loads(login.manifest())
+        param = manifest["commands"][0]["params"][0]
+        for key, value in expected.items():
+            assert param[key] == value
     else:
         with pytest.raises(ValidationError, match="not one call"):
-            login.program()
+            login.manifest()
 
 
-@pytest.mark.parametrize(
-    ("source", "named"),
-    [("image.py", "image.py"), ('a\n}\nfunc init() { panic("x") }\n//.py', "a\\n}\\nfunc init")],
-)
-def test_the_declaring_file_stays_in_the_programs_first_comment(source: str, named: str) -> None:
-    main, _ = _login.program("tenant", None, STATUS, source)
-    first, second = main.splitlines()[:2]
-    assert first.startswith(f"// Code generated by tundravm from {named}")
-    assert second == "package main"
-
-
-def test_the_program_is_the_four_files_the_build_compiles() -> None:
-    login = Login(
+def test_the_static_binaries_are_shared_across_logins() -> None:
+    first = Login(
         "tenant",
         owner=True,
-        commands={**STATUS, "shell": Command(runs=["/bin/sh"], dev=True)},
+        commands={
+            **STATUS,
+            "toggle": Command(runs=["/usr/bin/mode-switch", "to", "production"], sudo=True),
+            "shell": Command(runs=["/bin/sh"], dev=True),
+        },
     )
-    planned = plan(_image(login), "production")
-    tree = {e.path for e in planned.tree.entries}
-    names = ["cli.go", "dev.go", "go.mod", "main.go"]
-    assert {f"payload/tundravm-cli/tenant/{name}" for name in names} <= tree
-    build = planned.builds[BUILD]
-    assert [step.destination for step in build.install] == [PROGRAM]
-    hook = source_build(build).render("0" * 64)
-    developed, production = hook.split("\nelse\n")
-    assert hook.split("\n")[1] == 'if [[ " ${PROFILES:-} " == *" dev "* ]]; then'
-    assert "-tags dev" in developed and "-tags" not in production
-    assert '"$SRCDIR/payload/tundravm-cli/tenant"' in production
+    second = Login("viewer", keys=[KEY], commands=STATUS)
+    planned = plan(_image(first, second), "production")
+    tree_paths = {e.path for e in planned.tree.entries}
+    assert not any("tundravm-cli" in p for p in tree_paths)
+    assert [step.destination for step in planned.builds["logincli"].install] == [LOGIN_CLI]
+    assert [step.destination for step in planned.builds["ops-exec"].install] == [OPS_EXEC]
+    assert "/etc/tundravm/cli/tenant.json" in planned.files
+    assert "/etc/tundravm/cli/viewer.json" in planned.files
+    assert "shell" not in json.dumps(json.loads(planned.file("/etc/tundravm/cli/tenant.json").text))
+    dev_manifest = json.loads(
+        plan(_image(first, second), "dev").file("/etc/tundravm/cli/tenant.json").text
+    )
+    assert "shell" in [c["name"] for c in dev_manifest["commands"]]
 
 
-def test_generated_program_compiles_and_runs_against_runtime(tmp_path: Path) -> None:
+def test_static_logincli_and_ops_exec_compile_and_run_end_to_end(tmp_path: Path) -> None:
     go = shutil.which("go")
     if go is None:
-        pytest.skip("no go on PATH to vet and build generated login CLI")
+        pytest.skip("no go on PATH to build logincli and ops-exec")
+    me = pwd.getpwuid(os.geteuid()).pw_name
+    if me == "root" or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", me):
+        pytest.skip(f"current user {me!r} is not a valid Login account name")
+
+    cli_bin = tmp_path / "logincli"
+    prod_cli_bin = tmp_path / "logincli-prod"
+    ops_bin = tmp_path / "ops-exec"
+    for target, extra, pkg in (
+        (cli_bin, ("-tags", "testcli"), "./cmd/logincli"),
+        (prod_cli_bin, (), "./cmd/logincli"),
+        (ops_bin, (), "./cmd/ops-exec"),
+    ):
+        done = subprocess.run(
+            [go, "build", "-C", str(REPO_ROOT / "tools"), *extra, "-o", str(target), pkg],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode == 0, f"go build {pkg}: {done.stdout}{done.stderr}"
+
+    sock = tmp_path / "ops.sock"
+    events = tmp_path / "events"
+    events.write_text("tundravm:mode:production:1\n", encoding="utf-8")
+
     login = Login(
-        "operator",
+        me,
         keys=[KEY],
         help="operate the service",
         commands={
             "logs": Command(
                 params=[LINES, FOLLOW],
                 runs=[
-                    "/usr/bin/tail",
+                    "/bin/echo",
                     "--lines",
                     "{{lines}}",
                     "{{#follow}}-f{{/follow}}",
@@ -351,59 +431,100 @@ def test_generated_program_compiles_and_runs_against_runtime(tmp_path: Path) -> 
                 ],
                 help="show logs",
             ),
-            "hash": Command(
-                params=[CommandParam("id", type=Hex(8))], runs=["/usr/bin/show", "{{id}}"]
-            ),
-            "toggle": Command(
+            "hash": Command(params=[CommandParam("id", type=Hex(8))], runs=["/bin/echo", "{{id}}"]),
+            "elevated": Command(
                 params=[MODE],
-                runs=["/usr/bin/mode-switch", "to", "{{mode}}"],
+                runs=["/bin/echo", "root-ran", "{{mode}}"],
                 sudo=True,
                 modes=["maintenance"],
+                help="privileged echo",
             ),
             "shell": Command(runs=["/usr/bin/bash"], dev=True, help="a shell"),
         },
     )
-    for name, content in login.program().items():
-        (tmp_path / name).write_text(content, encoding="utf-8")
 
-    for argv in (("vet", "."), ("vet", "-tags", "dev", ".")):
-        done = subprocess.run(
-            [go, *argv], cwd=tmp_path, capture_output=True, text=True, check=False
-        )
-        assert done.returncode == 0, f"go {' '.join(argv)}: {done.stdout}{done.stderr}"
-
-    prod_bin, dev_bin = tmp_path / "operator-prod", tmp_path / "operator-dev"
-    for target, extra in ((prod_bin, ()), (dev_bin, ("-tags", "dev"))):
-        done = subprocess.run(
-            [go, "build", *extra, "-o", str(target), "."],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert done.returncode == 0, f"go build {extra}: {done.stdout}{done.stderr}"
-
-    base_env = {**os.environ, "SSH_ORIGINAL_COMMAND": ""}
-    prod_list = subprocess.run(
-        [str(prod_bin)], env=base_env, capture_output=True, text=True, check=False
+    prod_dir = tmp_path / "prod-cli"
+    dev_dir = tmp_path / "dev-cli"
+    prod_dir.mkdir()
+    dev_dir.mkdir()
+    (prod_dir / f"{me}.json").write_text(
+        _login.manifest(me, login.help, login.entries, ops_socket=str(sock)), encoding="utf-8"
     )
-    dev_list = subprocess.run(
-        [str(dev_bin)], env=base_env, capture_output=True, text=True, check=False
+    dev_login = login.development()
+    (dev_dir / f"{me}.json").write_text(
+        _login.manifest(me, dev_login.help, dev_login.entries, ops_socket=str(sock)),
+        encoding="utf-8",
     )
+
+    # 1. Production logincli binary ignores TUNDRAVM_CLI_DIR env override (fixed paths only).
+    prod_env = {
+        **os.environ,
+        "TUNDRAVM_CLI_DIR": str(prod_dir),
+        "TUNDRAVM_EVENTS_PATH": str(events),
+        "SSH_ORIGINAL_COMMAND": "",
+    }
+    prod_locked = subprocess.run([str(prod_cli_bin)], env=prod_env, capture_output=True, text=True)
+    assert prod_locked.returncode == 2
+    assert "/etc/tundravm/cli/" in prod_locked.stderr
+
+    # 2. Listing & --help on production vs dev manifests (including Dropbear -c form).
+    dev_env = {**prod_env, "TUNDRAVM_CLI_DIR": str(dev_dir)}
+    prod_list = subprocess.run([str(cli_bin)], env=prod_env, capture_output=True, text=True)
+    dev_list = subprocess.run([str(cli_bin)], env=dev_env, capture_output=True, text=True)
     assert prod_list.returncode == 0 and dev_list.returncode == 0
-    assert "operator: operate the service" in prod_list.stdout
+    assert f"{me}: operate the service" in prod_list.stdout
     assert "shell" not in prod_list.stdout
     assert "shell" in dev_list.stdout
 
+    dropbear_env = {k: v for k, v in prod_env.items() if k != "SSH_ORIGINAL_COMMAND"}
     help_run = subprocess.run(
-        [str(prod_bin)],
-        env={**os.environ, "SSH_ORIGINAL_COMMAND": "logs --help"},
+        [str(cli_bin), "-c", "logs --help"],
+        env=dropbear_env,
         capture_output=True,
         text=True,
-        check=False,
     )
     assert help_run.returncode == 0
-    assert "runs: /usr/bin/tail --lines <lines> [-f] /var/log/app.log" in help_run.stdout
+    assert "runs: /bin/echo --lines <lines> [-f] /var/log/app.log" in help_run.stdout
+
+    # 3. Live ops-exec over binary Unix socket reading the exact same prod_dir manifest.
+    server = subprocess.Popen(
+        [str(ops_bin), "--dir", str(prod_dir), "--socket", str(sock), "--events", str(events)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        for _ in range(100):
+            if sock.exists():
+                break
+            time.sleep(0.02)
+        assert sock.exists(), "ops-exec did not create socket"
+
+        # Refused in production mode (both client and server enforce mode gate).
+        denied = subprocess.run(
+            [str(cli_bin)],
+            env={**prod_env, "SSH_ORIGINAL_COMMAND": "elevated a"},
+            capture_output=True,
+            text=True,
+        )
+        assert denied.returncode == 1
+        assert "maintenance only" in denied.stderr
+
+        # Switch to maintenance mode -> succeeds via ops-exec socket.
+        events.write_text(
+            "tundravm:mode:production:1\ntundravm:mode:maintenance:2\n", encoding="utf-8"
+        )
+        allowed = subprocess.run(
+            [str(cli_bin)],
+            env={**prod_env, "SSH_ORIGINAL_COMMAND": "elevated b"},
+            capture_output=True,
+            text=True,
+        )
+        assert allowed.returncode == 0, allowed.stderr
+        assert allowed.stdout.strip() == "root-ran b"
+    finally:
+        server.terminate()
+        server.wait(timeout=5)
 
 
 @pytest.mark.parametrize(
@@ -428,15 +549,15 @@ def test_a_command_names_only_modes_the_firewall_declares(
 
 
 @pytest.mark.parametrize(
-    ("profile", "sudoers", "terminal"),
+    ("profile", "has_ops", "terminal"),
     [
-        ("production", None, False),
-        ("staging", None, False),
-        ("dev", 'tenant ALL=(root) NOPASSWD: /usr/bin/debug ""\n', True),
+        ("production", False, False),
+        ("staging", False, False),
+        ("dev", True, True),
     ],
 )
 def test_a_dev_command_exists_in_development_builds_only(
-    profile: str, sudoers: str | None, terminal: bool
+    profile: str, has_ops: bool, terminal: bool
 ) -> None:
     login = Login(
         "tenant",
@@ -451,15 +572,22 @@ def test_a_dev_command_exists_in_development_builds_only(
         "guest", keys=[KEY], commands={**STATUS, "sh": Command(runs=["/bin/sh"], dev=True)}
     )
     planned = plan(_image(login, baked), profile)
-    pty = ",pty" if terminal else ""
-    assert f"    PermitTTY {'yes' if terminal else 'no'}\n" in planned.file(CONFIG).text
-    assert planned.file("/etc/ssh/authorized_keys.d/guest").text.startswith(f"restrict{pty},")
+    guest_keys = planned.file("/etc/tundravm/ssh/guest/.ssh/authorized_keys").text
+    expected_prefix = (
+        f'{NO_FWD},command="{LOGIN_CLI}" ' if terminal else f'restrict,command="{LOGIN_CLI}" '
+    )
+    assert guest_keys.startswith(expected_prefix)
     assert ("  pty: true\n" in planned.file("/etc/tdx/secrets.yaml").text) == terminal
-    if sudoers is None:
-        assert SUDOERS not in planned.files
+    assert "sudo" not in planned.packages
+    manifest = json.loads(planned.file(MANIFEST).text)
+    names = [cmd["name"] for cmd in manifest["commands"]]
+    assert ("debug" in names and "shell" in names) is has_ops
+    if not has_ops:
+        assert OPS_SERVICE not in planned.files
+        assert [c["name"] for c in manifest["commands"] if c.get("root")] == []
     else:
-        assert sudoers in planned.file(SUDOERS).text
-        assert "sudo" in planned.packages
+        assert [c["name"] for c in manifest["commands"] if c.get("root")] == ["debug"]
+        assert OPS_SERVICE in planned.files
 
 
 def test_a_dev_command_needs_a_development_profile() -> None:
@@ -495,7 +623,7 @@ def test_show_prints_each_logins_listing_and_what_each_command_runs() -> None:
     shown = render_sections(declared_sections(report))
     assert '"toggle": firewall.commands.switch' in shown
     assert shown.split("Logins (1):\n")[1] == (
-        f"  tenant  the owner's key, {PROGRAM}\n"
+        f"  tenant  the owner's key, {LOGIN_CLI}\n"
         "    tenant: run the app\n"
         "    ssh tenant@HOST COMMAND\n"
         "      debug                        (as root, maintenance only)\n"
@@ -542,8 +670,13 @@ def test_the_dev_probe_checks_each_login_its_program_and_root() -> None:
     logs = Command(params=[LINES], runs=["/bin/x", "{{lines}}"], sudo=True)
     login = Login("tenant", owner=True, commands={"logs": logs})
     probe = plan(_image(login), "dev").file("/usr/lib/tundravm/probe").text
-    assert f"probe_login tenant /etc/sudoers.d/tenant '-' '{PROGRAM}'\n" in probe
-    assert f"probe_menu tenant {PROGRAM} /etc/sudoers.d/tenant 'logs --lines 1001' logs\n" in probe
+    assert (
+        f"probe_login tenant '{LOGIN_CLI}' '/etc/tundravm/ssh/tenant/.ssh/authorized_keys' '-'\n"
+        in probe
+    )
+    assert (
+        f"probe_menu tenant {LOGIN_CLI} {MANIFEST} {OPS_SOCKET} 'logs --lines 1001' logs\n" in probe
+    )
     assert "check=ssh:root\nprobe_no_root\n" in probe
 
 
@@ -559,10 +692,6 @@ def test_a_production_shell_login_warns(shell: bool, production: bool, found: bo
     )
     codes = {d.code for d in plan(_image(login), "production" if production else "dev").lint()}
     assert ("ssh-login-shell" in codes) is found
-
-
-def _choices(count: int) -> CommandParam:
-    return CommandParam("--m", choices=[f"v{n}" for n in range(count)], default="v0")
 
 
 @pytest.mark.parametrize(
@@ -607,11 +736,6 @@ def _choices(count: int) -> CommandParam:
         (lambda: Command(runs=["/x"], modes="maintenance"), "not a list"),
         (lambda: Command(runs=["/x"], modes=["tdx"]), "security mode"),
         (lambda: Command(runs=["/x"], modes=["Maint"]), "not a firewall mode"),
-        (lambda: Command(runs=["/x", "*"], sudo=True), "wildcard"),
-        (
-            lambda: Command(params=[LINES], runs=["/x", "--n={{lines}}"], sudo=True),
-            "part of a sudoers pattern",
-        ),
         *(
             (
                 lambda pattern=pattern: Command(
@@ -631,26 +755,6 @@ def _choices(count: int) -> CommandParam:
             ),
             "has no pattern",
         ),
-        (
-            lambda: Command(
-                params=[_choices(9), CommandParam("--n", choices=[*"abcdefgh"], default="a")],
-                runs=["/x", "{{m}}", "{{n}}"],
-                sudo=True,
-            ),
-            "login-sudo-lines",
-        ),
-        (
-            lambda: Command(params=[LINES], runs=["/x", "{{lines}}", "{{lines}}"], sudo=True),
-            "names {{lines}} twice",
-        ),
-        (
-            lambda: Command(
-                params=[CommandParam(f"--f{at}", type=bool) for at in range(64)],
-                runs=["/x", *(f"{{{{#f{at}}}}}-{at}{{{{/f{at}}}}}" for at in range(64))],
-                sudo=True,
-            ),
-            "produces 18446744073709551616 argvs",
-        ),
         *(
             (lambda kind=kind: CommandParam("v", type=kind), "login-param-option-like")
             for kind in (
@@ -660,11 +764,6 @@ def _choices(count: int) -> CommandParam:
                 Checked('Match(value, "[0-9-]+")'),
             )
         ),
-        (
-            lambda: Command(params=[LINES], runs=["/x", "{{lines}}", "a" * 1020], sudo=True),
-            "login-sudo-line-length",
-        ),
-        (lambda: Command(runs=["/x", "b" * 1022], sudo=True), "login-sudo-line-length"),
         (lambda: CommandParam("n", type=int), "takes min= and max="),
         (lambda: CommandParam("n", type=int, min=9, max=1), "min first"),
         (lambda: CommandParam("n"), "takes choices="),

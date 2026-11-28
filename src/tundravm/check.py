@@ -208,6 +208,7 @@ in ``/usr/bin`` and ``/usr/sbin``: every image has them, whatever it lists."""
 _PACKAGE_BINARIES: Mapping[str, frozenset[str]] = {
     "bind9-dnsutils": frozenset({"dig", "nslookup"}),
     "dnsutils": frozenset({"dig", "nslookup"}),
+    "dropbear-bin": frozenset({"dbclient", "dropbear", "dropbearconvert", "dropbearkey"}),
     "e2fsprogs": frozenset({"e2fsck", "mkfs.ext4", "resize2fs"}),
     "iproute2": frozenset({"bridge", "ip", "ss", "tc"}),
     "iputils-ping": frozenset({"ping"}),
@@ -246,6 +247,8 @@ a converted unit runs (``python3``, ``node``, ``ruby``; ``perl``, ``bash`` and `
 essential)."""
 
 _PROGRAM_PACKAGE = {
+    "dropbear": "dropbear-bin",
+    "dropbearkey": "dropbear-bin",
     "node": "nodejs",
     "python3": "python3",
     "ruby": "ruby",

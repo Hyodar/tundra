@@ -47,13 +47,13 @@ ENDPOINT_UNIT = "tundravm-endpoint.service"
 """The attested endpoint's unit: the control plane, which no runtime-init step holds up."""
 QUOTE_SOCKET = "/var/tdxs.sock"
 """The evidence service's socket the endpoint asks for quotes."""
-SSH_HOST_KEYS = "/etc/ssh/ssh_host_*_key.pub"
+SSH_HOST_KEYS = "/etc/dropbear/dropbear_*_host_key.pub"
 """The SSH host public keys every quote binds (none in an image without SSH)."""
 INSTANCE_PUBLIC_KEY = "/run/tundravm/instance-key.pub"
 """The instance public key every quote binds, in an image that generates one."""
 RUNTIME = "/run/tundravm"
-LOGIN_KEYS = "/etc/ssh/authorized_keys.d"
-"""Each login's authorized keys, where the endpoint writes the owner login's (its default)."""
+LOGIN_KEYS = "/etc/tundravm/ssh"
+"""Default root-owned base directory for non-root login authorized keys."""
 MODE_FILE = "/run/tundravm/mode"
 """What the execution gate recorded, which the evidence carries."""
 
@@ -119,6 +119,8 @@ class SecretDelivery(Module):
     ssh_dir: str | None = "/root/.ssh"
     key_path: str | None = "/etc/root_key"
     ssh_login: str | None = None
+    ssh_authorized_keys: str | None = None
+    ssh_command: str | None = None
     ssh_terminal: bool = False
     store_at: str | DiskSpec | None = "disk_persistent"
     config_path: str = SECRET_DELIVERY_DEFAULT_CONFIG_PATH
@@ -189,12 +191,12 @@ class SecretDelivery(Module):
         """Whether something other than the attested endpoint writes the targets."""
         return self.provider != BUILTIN_SECRET_PROVIDER
 
-    def files(self) -> list[tuple[str, str, str, str | None]]:
-        """``(name, location, mode, owner)`` of each ``file`` target the endpoint writes."""
+    def files(self) -> list[tuple[str, str, str, str | None, str | None]]:
+        """``(name, location, mode, owner, key_options)`` of each file target."""
         if self.external:
             return []
         return [
-            (spec.name, target.location, target.mode, target.owner)
+            (spec.name, target.location, target.mode, target.owner, target.key_options)
             for spec in sorted(self.secrets, key=lambda s: s.name)
             for target in spec.targets
             if target.kind == "file"
@@ -259,12 +261,15 @@ class SecretDelivery(Module):
         ``authorized_keys.d``, which the image makes."""
         found = {RUNTIME}
         if self.ssh_login is not None:
-            found.add(LOGIN_KEYS)
+            if self.ssh_authorized_keys is not None:
+                found.add(posixpath.dirname(self.ssh_authorized_keys))
+            else:
+                found.add(LOGIN_KEYS)
         elif self.ssh_dir is not None:
             found.add(posixpath.dirname(self.ssh_dir.rstrip("/")) or "/")
             if self.key_path:
                 found.add(posixpath.dirname(self.key_path))
-        found.update(posixpath.dirname(location) for _, location, _, _ in self.files())
+        found.update(posixpath.dirname(location) for _, location, _, _, _ in self.files())
         found.update(posixpath.dirname(pipe) for _, pipe in self.volumes)
         outermost = [p for p in found if not any(p.startswith(f"{o}/") for o in found)]
         return tuple(f"-{path}" for path in sorted(outermost))
@@ -284,6 +289,23 @@ class SecretDelivery(Module):
             self.secrets, method=self.method, host=self.host, port=self.port, env_file=self.env_file
         )
 
+    def _render_ssh_lines(self) -> list[str]:
+        if self.ssh_login is not None:
+            out = ["ssh:", f'  login: "{self.ssh_login}"']
+            if self.ssh_authorized_keys is not None:
+                out.append(f'  authorized_keys: "{self.ssh_authorized_keys}"')
+            if self.ssh_command is not None:
+                out.append(f'  command: "{self.ssh_command}"')
+            if self.ssh_terminal:
+                out.append("  pty: true")
+            return out
+        if self.ssh_dir is not None:
+            out = ["ssh:", f'  dir: "{self.ssh_dir}"']
+            if self.key_path:
+                out.append(f'  key_path: "{self.key_path}"')
+            return out
+        return []
+
     def render_config(self) -> str:
         """The endpoint's YAML config: where it listens, what it binds and where it writes."""
         if self.method != "http_post":
@@ -298,21 +320,16 @@ class SecretDelivery(Module):
             f'ssh_host_keys: "{SSH_HOST_KEYS}"',
             f'instance_key: "{INSTANCE_PUBLIC_KEY}"',
             f'mode_file: "{MODE_FILE}"',
+            *self._render_ssh_lines(),
         ]
-        if self.ssh_login is not None:
-            lines.extend(("ssh:", f'  login: "{self.ssh_login}"'))
-            if self.ssh_terminal:
-                lines.append("  pty: true")
-        elif self.ssh_dir is not None:
-            lines.extend(("ssh:", f'  dir: "{self.ssh_dir}"'))
-            if self.key_path:
-                lines.append(f'  key_path: "{self.key_path}"')
         files = self.files()
         lines.append("credentials:" if files else "credentials: []")
-        for name, location, mode, owner in files:
+        for name, location, mode, owner, key_options in files:
             lines.extend((f'  - name: "{name}"', f'    path: "{location}"', f'    mode: "{mode}"'))
             if owner is not None:
                 lines.append(f'    owner: "{owner}"')
+            if key_options is not None:
+                lines.append(f"    key_options: {json.dumps(key_options)}")
         lines.append("volumes:" if self.volumes else "volumes: []")
         for name, pipe in self.volumes:
             lines.extend((f'  - name: "{name}"', f'    pipe: "{pipe}"'))

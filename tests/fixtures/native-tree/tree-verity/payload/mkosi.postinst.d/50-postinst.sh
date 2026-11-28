@@ -2,6 +2,7 @@
 set -euo pipefail
 
 mkosi-chroot groupadd --system tdx
+mkosi-chroot groupadd --system tundravm-ops
 mkosi-chroot groupadd --system azure-complete-provisioning
 mkosi-chroot groupadd --system gcp-hostname
 mkosi-chroot groupadd --system gcp-forwarded-ips
@@ -10,7 +11,7 @@ mkosi-chroot useradd --system --shell /usr/sbin/nologin web
 mkosi-chroot useradd --system --shell /usr/sbin/nologin web-loopback
 mkosi-chroot useradd --system --shell /usr/sbin/nologin web-loopback-ready
 mkosi-chroot useradd --system --shell /usr/sbin/nologin greeter
-mkosi-chroot useradd --home-dir /home/tenant --create-home --shell /usr/libexec/tundravm/cli/tenant tenant
+mkosi-chroot useradd --home-dir /home/tenant --create-home --shell /usr/libexec/tundravm/logincli --groups tundravm-ops tenant
 mkosi-chroot useradd --system --shell /usr/sbin/nologin attested-tls-8443
 mkosi-chroot systemctl enable azure-complete-provisioning.service
 mkosi-chroot systemctl enable gcp-hostname.service
@@ -29,7 +30,8 @@ mkosi-chroot systemctl enable greeter.service
 mkosi-chroot systemctl enable tundravm-volume-owner.service
 mkosi-chroot systemctl enable tundravm-endpoint.service
 mkosi-chroot systemctl enable ssh-host-keys.service
-mkosi-chroot systemctl enable ssh.service
+mkosi-chroot systemctl enable tundravm-ops.service
+mkosi-chroot systemctl enable dropbear.service
 mkosi-chroot systemctl enable systemd-user-sessions.service
 mkosi-chroot systemctl enable attested-tls-8443-key.service
 mkosi-chroot systemctl enable attested-tls-8443.service
@@ -59,7 +61,8 @@ ln -sf "/usr/lib/systemd/system/greeter.service" "$BUILDROOT/etc/systemd/system/
 ln -sf "/usr/lib/systemd/system/tundravm-volume-owner.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/tundravm-volume-owner.service"
 ln -sf "/usr/lib/systemd/system/tundravm-endpoint.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/tundravm-endpoint.service"
 ln -sf "/usr/lib/systemd/system/ssh-host-keys.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/ssh-host-keys.service"
-ln -sf "/usr/lib/systemd/system/ssh.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/ssh.service"
+ln -sf "/usr/lib/systemd/system/tundravm-ops.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/tundravm-ops.service"
+ln -sf "/usr/lib/systemd/system/dropbear.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/dropbear.service"
 ln -sf "/usr/lib/systemd/system/systemd-user-sessions.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/systemd-user-sessions.service"
 ln -sf "/usr/lib/systemd/system/attested-tls-8443-key.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/attested-tls-8443-key.service"
 ln -sf "/usr/lib/systemd/system/attested-tls-8443.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/attested-tls-8443.service"
@@ -74,8 +77,7 @@ ln -sf "/usr/lib/systemd/system/tundravm-held.target" "$BUILDROOT/etc/systemd/sy
 # resolv.conf is systemd-resolved's stub file, which forwards every lookup over TLS
 ln -sfn ../run/systemd/resolve/stub-resolv.conf "$BUILDROOT/etc/resolv.conf"
 
-mkdir -p "$BUILDROOT/etc/ssh/authorized_keys.d"
-mkosi-chroot visudo -c -f /etc/sudoers.d/tenant
+mkdir -p -m 0755 "$BUILDROOT/home/tenant/.ssh"
 mkosi-chroot systemctl mask apt-daily.timer apt-daily-upgrade.timer dpkg-db-backup.timer getty@tty1.service acpid.path acpid.service acpid.socket nvmf-autoconnect.service nvmefc-boot-connections.service uuidd.socket uuidd.service
 
 # Debloat: remove unwanted systemd binaries

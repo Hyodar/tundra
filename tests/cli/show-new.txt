@@ -34,10 +34,10 @@ Built into production:
     builds tdxs from source
     points /etc/resolv.conf at systemd-resolved's stub
     removes IMAGE_VERSION from os-release, so a rebuild matches
-  Debloat: enabled, 30 paths removed, systemd minimize=yes
+  Debloat: enabled, 31 paths removed, systemd minimize=yes
 
 Built into dev, beyond production:
-  Packages: +apt +bash-completion +curl +dnsutils +iputils-ping +net-tools +netcat-openbsd +openssh-server +socat +strace +tcpdump +tcpflow +vim
+  Packages: +apt +bash-completion +curl +dnsutils +iputils-ping +net-tools +netcat-openbsd +socat +strace +tcpdump +tcpflow +vim
   Files
     + /etc/tdxs/simulator.yaml  0644  80B  sha256:22a565d9e4cc
     + /usr/lib/systemd/system/tdx-evidence.service.d/50-tundravm-execution.conf  0644  53B  sha256:08546e89161d

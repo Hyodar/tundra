@@ -47,8 +47,8 @@ class SshAccess(Component):
     of an ``OperatorKey()`` volume confirmed, so a TDX image without one gets no delivered
     key at all: bake it with *keys*. *login* is an account other than root, or a list of
     them: a :class:`Login` gets in with its own keys, or the owner's (``owner=True``), into
-    the program of its commands, its root commands through exact sudoers lines, and
-    nothing else. An
+    the static ``logincli`` dispatcher over its measured manifest, with privileged commands
+    running through the ``ops-exec`` Unix socket (no ``sudo``). An
     image whose ``SshAccess`` declares a login hands root no delivered key unless
     *from_delivery* says so, and root without a key never logs in. A key or a login is
     required. The port is opened in the firewall; host keys are generated per instance at
@@ -89,7 +89,7 @@ class SshAccess(Component):
 
     @property
     def port(self) -> TCP:
-        """The port ``sshd`` listens on."""
+        """The port Dropbear listens on."""
         return TCP(self.listen_port)
 
     def compose(self) -> Iterator[object]:
@@ -108,8 +108,7 @@ class SshAccess(Component):
         return self.login
 
     def built_in(self, development: Sequence[str]) -> SshAccess:
-        """The access in an image whose *development* profiles compile each login's
-        ``dev=True`` commands into its program."""
+        """Return ``self`` (development profiles ship their own measured CLI manifests)."""
         return replace(self, login=tuple(login.built_in(development) for login in self.logins))
 
     def development(self) -> SshAccess:

@@ -785,51 +785,42 @@ probe_root() {
     fi
 }
 probe_login() {
-    if ! entry=$(getent shadow "$1"); then
-        fail "no user $1: the image's useradd for it did not run; read the build log"
+    name=$1 want_shell=$2 keys=$3 options=$4
+    if ! entry=$(getent shadow "$name"); then
+        fail "no user $name: the image's useradd for it did not run; read the build log"
         return
     fi
     hash=$(echo "$entry" | cut -d: -f2)
     case $hash in
         '!'* | '*'*) ;;
-        *) fail "$1 has a password: a login has none; something set one (chpasswd, usermod -p)"; return ;;
+        *) fail "$name has a password: a login has none; something set one (chpasswd, usermod -p)"; return ;;
     esac
-    if [ "$2" != - ] && ! said=$(visudo -c -f "$2" 2>&1); then
-        fail "visudo -c -f $2: $(echo "$said" | tail -n 1): sudo refuses the file, so no rule runs"
+    shell=$(getent passwd "$name" | cut -d: -f7)
+    if [ "$shell" != "$want_shell" ]; then
+        fail "$name shell is '$shell', declared '$want_shell'"
         return
     fi
-    if ! effective=$(sshd -T -C "user=$1,host=probe,addr=127.0.0.1" 2>&1); then
-        fail "sshd -T: $(echo "$effective" | tail -n 1)"
-        return
-    fi
-    forced=$(echo "$effective" | sed -n 's/^forcecommand //p')
-    if [ "$forced" != "$4" ]; then
-        fail "sshd forces '$forced' for $1, declared '$4': another sshd_config.d file overrides its Match block"
-        return
-    fi
-    if ! echo "$effective" | grep -qx 'disableforwarding yes'; then
-        fail "sshd lets $1 forward: another sshd_config.d file overrides its Match block"
-        return
-    fi
-    keys=/etc/ssh/authorized_keys.d/$1
-    if [ "$3" != - ] && [ -e "$keys" ]; then
+    if [ "$options" != - ] && [ "$keys" != - ] && [ -e "$keys" ]; then
         while read -r line; do
             case $line in
-                "$3 "*) ;;
-                *) fail "a key in $keys lacks '$3': the file is not the one the image declares"; return ;;
+                "$options "*) ;;
+                *) fail "a key in $keys lacks '$options': the file is not the one the image declares"; return ;;
             esac
         done <"$keys"
     fi
-    parsed=
-    [ "$2" = - ] || parsed="; $2 parses"
-    ok "password locked; sshd forces $4, no forwarding$parsed"
+    ok "password locked; shell is $want_shell"
 }
 probe_menu() {
-    name=$1 file=$2 sudoers=$3 bad=$4
-    shift 4
+    name=$1 file=$2 manifest=$3 ops=$4 bad=$5
+    shift 5
     said=$(stat -c '%U:%G %a' "$file" 2>&1)
     if [ "$said" != "root:root 755" ]; then
         fail "$file is $said, not root:root 755: the login could change its own program"
+        return
+    fi
+    msaid=$(stat -c '%U:%G %a' "$manifest" 2>&1)
+    if [ "$msaid" != "root:root 644" ]; then
+        fail "$manifest is $msaid, not root:root 644"
         return
     fi
     as_login() { setpriv --reuid "$name" --regid "$name" --init-groups env -i SSH_ORIGINAL_COMMAND="$1" "$file" 2>&1; }
@@ -851,25 +842,24 @@ probe_menu() {
         fail "$file as $name ran '$bad', outside its bounds: $said"
         return
     fi
-    sudo=
-    if [ "$sudoers" != - ]; then
-        got=$(sudo -n -l -U "$name" 2>&1 | sed -n 's/^ *(root) //p')
-        want=$(sed -n "s/^$name ALL=(root) //p" "$sudoers")
-        if [ "$got" != "$want" ]; then
-            fail "sudo -l -U $name lists '$got', $sudoers holds '$want'"
+    ops_note=
+    if [ "$ops" != - ]; then
+        if [ ! -S "$ops" ]; then
+            fail "$ops missing: tundravm-ops.service is not listening"
             return
         fi
-        sudo="; sudo -l lists its $(printf '%s\n' "$want" | grep -c .) lines and no other"
+        osaid=$(stat -c '%U:%G %a' "$ops" 2>&1)
+        if [ "$osaid" != "root:tundravm-ops 660" ]; then
+            fail "$ops is $osaid, not root:tundravm-ops 660"
+            return
+        fi
+        ops_note="; $ops root:tundravm-ops 0660"
     fi
-    ok "$file root:root 0755; lists $*; refuses sh${bad:+ and '$bad'}$sudo"
+    ok "$file root:root 0755; lists $*; refuses sh${bad:+ and '$bad'}$ops_note"
 }
 probe_no_root() {
-    if ! effective=$(sshd -T -C "user=root,host=probe,addr=127.0.0.1" 2>&1); then
-        fail "sshd -T: $(echo "$effective" | tail -n 1)"
-        return
-    fi
-    if ! echo "$effective" | grep -qx 'permitrootlogin no'; then
-        fail "sshd lets root in ($(echo "$effective" | grep '^permitrootlogin')): another sshd_config.d file overrides SshAccess's"
+    if ! grep -q -- ' -w' /usr/lib/systemd/system/dropbear.service 2>/dev/null; then
+        fail "dropbear.service lacks -w: root login is not disabled"
         return
     fi
     for keys in /root/.ssh/authorized_keys /etc/ssh/authorized_keys.d/root; do
@@ -878,7 +868,7 @@ probe_no_root() {
             return
         fi
     done
-    ok "sshd says permitrootlogin no; no authorized_keys for root"
+    ok "dropbear runs with -w; no authorized_keys for root"
 }
 probe_firewall_mode() {
     if said=$(/usr/bin/mode-switch status 2>&1); then
@@ -1051,13 +1041,13 @@ probe_hardening ledger.service 2.5 static
 check=kernel:modules
 probe_modules aesni_intel algif_hash algif_skcipher button configfs crc32c_generic crc32c_intel dm_crypt dm_verity efivarfs erofs ext4 gve hv_netvsc hv_storvsc hv_utils hv_vmbus loop mana nf_tables nft_chain_nat nft_ct nft_masq nft_nat nft_reject_inet nvme overlay pci_hyperv sd_mod tdx_guest veth virtio_blk virtio_net virtio_scsi xts
 check=host-keys
-probe_keys /etc/ssh/ssh_host_ed25519_key
+probe_keys /etc/dropbear/dropbear_ed25519_host_key
 check=root
 probe_root
 check=login:tenant
-probe_login tenant /etc/sudoers.d/tenant '-' '/usr/libexec/tundravm/cli/tenant'
+probe_login tenant '/usr/libexec/tundravm/logincli' '/home/tenant/.ssh/authorized_keys' '-'
 check=menu:tenant
-probe_menu tenant /usr/libexec/tundravm/cli/tenant /etc/sudoers.d/tenant 'logs 1001' greeting logs seen switch web
+probe_menu tenant /usr/libexec/tundravm/logincli /etc/tundravm/cli/tenant.json /run/tundravm/ops.sock 'logs 1001' greeting logs seen switch web
 check=ssh:root
 probe_no_root
 check=key:instance

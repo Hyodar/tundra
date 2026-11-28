@@ -22,7 +22,6 @@ EXPECTED_PACKAGES = {
     "iputils-ping",
     "net-tools",
     "netcat-openbsd",
-    "openssh-server",
     "socat",
     "strace",
     "tcpdump",

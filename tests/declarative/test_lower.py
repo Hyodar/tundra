@@ -138,8 +138,8 @@ def declarative_recipe() -> Recipe:
     )
 
 
-EQUIVALENCE_TREE = "59d62cb8369965763093e020985a372ed33c50cb3352d34793e058a2f5b286c9"
-EQUIVALENCE_RECIPE = "6cbd71cf8929ff27b733ae66b338e76cbc005e442c170de3a8ef11ed4f8a1353"
+EQUIVALENCE_TREE = "ae1b3d28b137db149eb791ae0e08a7f49f7209317868161f1f8109e4aa3d8bfc"
+EQUIVALENCE_RECIPE = "a44946af6c1001d70c36e224405bec883347a02752d3cbd2c5e2edaa86b9f760"
 """The tree and recipe digests :func:`declarative_recipe` lowers to, recorded when the tree
 became mkosi-native (one payload, its cloud glue for every target, ``azure`` a profile
 overlay), and re-recorded when the ESP became a fixed 128M FAT32 and when the unpinned
@@ -148,9 +148,9 @@ every profile gained the execution gate, then the instance key, when the initram
 ESP became sized from the UKI's ceiling, and when the endpoint's configuration gained
 its ``attested_tls`` list, when the cloud glue gained its own groups, when the Azure
 glue gained ``azure-vm-utils``, and when every image gained the power button and kept
-its poweroff units, when the wants links named the unit files, and when the instance key
-wrote its environment file. The recipe digest covers the compiler version: ``checkout``,
-as this checkout runs."""
+its poweroff units, when the wants links named the unit files, when the instance key
+wrote its environment file, and when default debloat also cleared Dropbear host keys.
+The recipe digest covers the compiler version: ``checkout``, as this checkout runs."""
 
 
 def test_lowered_recipe_compiles_to_the_recorded_tree(tmp_path: Path) -> None:

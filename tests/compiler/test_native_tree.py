@@ -211,9 +211,6 @@ def test_tree_has_the_native_shape() -> None:
         "payload/mkosi.profiles/dev/mkosi.postinst.d/50-postinst.sh",
         "payload/mkosi.profiles/production/mkosi.build.d/50-build.sh",
         "payload/mkosi.profiles/production/mkosi.postinst.d/50-postinst.sh",
-        "payload/tundravm-cli/tenant/cli.go",
-        "payload/tundravm-cli/tenant/go.mod",
-        "payload/tundravm-cli/tenant/main.go",
     ]
     for script in (
         "mkosi.images/azure/mkosi.postoutput.d/vhd",
@@ -399,7 +396,7 @@ def test_dev_profile_is_an_overlay_with_public_keys_only() -> None:
         + "    systemd-journal-remote\n"
         + "ExtraTrees=%O/box.raw:/usr/lib/tundravm/containers/box.raw\n"
     )
-    assert not list((FIXTURE / "tree-initramfs").rglob("authorized_keys.d/root"))
+    assert not list((FIXTURE / "tree-initramfs").rglob("root/.ssh/authorized_keys"))
     private = re.compile(r"PRIVATE KEY")
     assert not any(
         private.search(p.read_text(encoding="utf-8", errors="replace"))
@@ -602,7 +599,7 @@ def test_the_attested_node_tree_resolves_every_node() -> None:
     assert images["payload"]["Format"] == "disk"
     assert images["payload"]["Dependencies"] == ["default-initrd"]
     assert images["payload"]["ImageId"] == "attested-node-dev"
-    assert "openssh-server" in images["payload"]["Packages"]
+    assert "dropbear-bin" in images["payload"]["Packages"]
     assert images["main"]["Dependencies"] == ["payload", "azure", "gcp"]
     for name in ("azure", "gcp"):
         assert images[name]["Dependencies"] == ["payload"]

@@ -640,7 +640,7 @@ probe_symbols bond_create fuse_conn_init hibernate __io_uring_cancel l2tp_tunnel
 check=kernel:modules
 probe_modules
 check=host-keys
-probe_keys /etc/ssh/ssh_host_ed25519_key
+probe_keys /etc/dropbear/dropbear_ed25519_host_key
 check=root
 probe_root
 check=key:instance

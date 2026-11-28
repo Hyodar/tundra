@@ -1,0 +1,27 @@
+# tundravm SshAccess: Dropbear public keys only; root never logs in
+[Unit]
+Description=Dropbear SSH server
+After=network-online.target ssh-host-keys.service tundravm-ops.service
+Requires=ssh-host-keys.service tundravm-ops.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/dropbear -F -E -s -g -m -j -k -T 3 -K 15 -r /etc/dropbear/dropbear_ed25519_host_key -p 22 -w
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=minimal.target

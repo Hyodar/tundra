@@ -50,9 +50,7 @@ jobs:
 
       - name: Go tests of the tools
         working-directory: tools
-        run: |
-          go test ./...
-          go test -tags dev ./logincli
+        run: go test ./...
 
       - name: Check the example image and its committed tree
         run: uv run tundravm check examples/attested-node/image.py --tree examples/attested-node/mkosi

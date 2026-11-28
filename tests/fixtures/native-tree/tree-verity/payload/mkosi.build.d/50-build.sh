@@ -21,6 +21,9 @@ echo 'tundravm: source build disk-encryption is not pinned: run tundravm lock, t
 # tundravm build: {"build":{"env":{},"kind":"go","ldflags":"-s -w -buildid=","output":"attested-endpoint","package":"./cmd/attested-endpoint","packages":["golang"],"tags":[]},"install":[{"dest":"/usr/bin/attested-endpoint","kind":"artifact","mode":"0755"}],"name":"attested-endpoint","source":{"kind":"local","path":"tundravm:tools"}}
 # unpinned: tundravm:tools
 echo 'tundravm: source build attested-endpoint is not pinned: run tundravm lock, then tundravm build' >&2 && exit 1
-# tundravm build: {"build":{"development":["dev"],"digest":"3710a0abd7450a68b001bee229870f822e3f970fc19dcc9797c04476ee04f575","env":{},"kind":"go","ldflags":"-s -w -buildid=","output":"tenant","package":".","packages":["golang"],"tags":[],"tree":"tundravm-cli/tenant"},"install":[{"dest":"/usr/libexec/tundravm/cli/tenant","kind":"file","mode":"0755","path":"build/tenant"}],"name":"tundravm-cli-tenant","source":{"kind":"local","path":"tundravm:tools"}}
+# tundravm build: {"build":{"env":{},"kind":"go","ldflags":"-s -w -buildid=","output":"logincli","package":"./cmd/logincli","packages":["golang"],"tags":[]},"install":[{"dest":"/usr/libexec/tundravm/logincli","kind":"file","mode":"0755","path":"build/logincli"}],"name":"logincli","source":{"kind":"local","path":"tundravm:tools"}}
 # unpinned: tundravm:tools
-echo 'tundravm: source build tundravm-cli-tenant is not pinned: run tundravm lock, then tundravm build' >&2 && exit 1
+echo 'tundravm: source build logincli is not pinned: run tundravm lock, then tundravm build' >&2 && exit 1
+# tundravm build: {"build":{"env":{},"kind":"go","ldflags":"-s -w -buildid=","output":"ops-exec","package":"./cmd/ops-exec","packages":["golang"],"tags":[]},"install":[{"dest":"/usr/libexec/tundravm/ops-exec","kind":"file","mode":"0755","path":"build/ops-exec"}],"name":"ops-exec","source":{"kind":"local","path":"tundravm:tools"}}
+# unpinned: tundravm:tools
+echo 'tundravm: source build ops-exec is not pinned: run tundravm lock, then tundravm build' >&2 && exit 1

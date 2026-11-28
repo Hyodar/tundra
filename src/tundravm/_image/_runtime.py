@@ -72,6 +72,7 @@ from ._storage import TPM_PLATFORMS, OperatorKey, TpmSeal, Volume, VolumeDirecto
 from ._values import MANAGEMENT_PORT, Egress, egress_host, host_entries
 
 if TYPE_CHECKING:
+    from tundravm.components.access import Login
     from tundravm.components.container import Container
 
 __all__ = [
@@ -239,19 +240,19 @@ def _containers(items: Iterable[object]) -> Iterator[Container]:
             yield from _containers(composed(item))
 
 
-def key_files(image: object) -> tuple[tuple[str, str], ...]:
-    """``(secret, path)`` for each ``Login(keys=Secret(...))`` and
+def key_files(image: object) -> tuple[tuple[str, str, str | None], ...]:
+    """``(secret, path, key_options)`` for each ``Login(keys=Secret(...))`` and
     ``ContainerSsh(keys=Secret(...))``: the attested endpoint also writes that secret, a
-    public key list, to the login's ``authorized_keys.d`` file or the container's keys
-    directory."""
+    public key list, to the login's ``authorized_keys`` file (with its options) or the
+    container's keys directory."""
     items = _image_items(image)
     logins = [
-        (login.keys.name, login.key_file)
+        (login.keys.name, login.key_file, login.options)
         for login in _logins(items)
         if isinstance(login.keys, Secret)
     ]
     containers = [
-        (container.ssh.keys.name, container_ssh.authorized_keys(container.name))
+        (container.ssh.keys.name, container_ssh.authorized_keys(container.name), None)
         for container in _containers(items)
         if container.ssh is not None and isinstance(container.ssh.keys, Secret)
     ]
@@ -410,9 +411,9 @@ class Runtime:
     services: tuple[Service, ...]
     tools: dm.Git | dm.Local
     rootfs: str
-    key_files: tuple[tuple[str, str], ...] = ()
-    """``(secret, path)``: a login's or a container's delivered keys, written to its
-    ``authorized_keys`` file (``0644``: sshd reads it as the login) beside the secret's own
+    key_files: tuple[tuple[str, str, str | None], ...] = ()
+    """``(secret, path, key_options)``: a login's or a container's delivered keys, written to its
+    ``authorized_keys`` file (``0644``: Dropbear/sshd reads it as the login) beside the secret's own
     location."""
     containers: tuple[tuple[str, int], ...] = ()
     """``(name, port)`` of each container's sshd, whose host keys the quote binds."""
@@ -435,14 +436,20 @@ class Runtime:
     its manifest records; every other profile edits them to its own (:meth:`changes`)."""
 
     @property
-    def owner_login(self) -> str | None:
+    def owner_login_obj(self) -> Login | None:
         """The ``Login(owner=True)`` of the image's ``SshAccess``, which takes the owner's key
         instead of root."""
         from tundravm.components.access import SshAccess
 
         if not isinstance(self.ssh, SshAccess):
             return None
-        return next((login.name for login in self.ssh.logins if login.owner), None)
+        return next((login for login in self.ssh.logins if login.owner), None)
+
+    @property
+    def owner_login(self) -> str | None:
+        """The name of :attr:`owner_login_obj`, or ``None``."""
+        owner = self.owner_login_obj
+        return owner.name if owner is not None else None
 
     def terminal(self, development: bool) -> bool:
         """Whether the owner login's delivered key may have a terminal: in a *development*
@@ -770,13 +777,16 @@ class Runtime:
         has none, so the boot completes without it."""
         from tundravm.components.access import SshAccess
 
+        owner = self.owner_login_obj
         yield dm.Secrets(
             CONTROL_PLANE,
             entries=self.entries(self.read.secrets),
             port=MANAGEMENT_PORT,
             ssh_directory="/root/.ssh" if self.root_delivery else None,
             ssh_key_path=None,
-            ssh_login=self.owner_login,
+            ssh_login=owner.name if owner is not None else None,
+            ssh_authorized_keys=owner.key_file if owner is not None else None,
+            ssh_command=owner.program_path if owner is not None else None,
             attested_tls=tuple(way.port for way in self.attested),
             containers=self.containers,
             container_owners=self.container_owners,
@@ -795,7 +805,11 @@ class Runtime:
                 secret.name,
                 (
                     dm.SecretFile(secret.location, mode=0o600),
-                    *(dm.SecretFile(p, mode=0o644) for s, p in self.key_files if s == secret.name),
+                    *(
+                        dm.SecretFile(p, mode=0o644, key_options=opts)
+                        for s, p, opts in self.key_files
+                        if s == secret.name
+                    ),
                 ),
                 required=secret.required,
             )
@@ -839,7 +853,7 @@ class Runtime:
                 "required": secret.required,
                 "location": secret.location,
                 "allows_push": secret.allows_push,
-                "key_files": [p for s, p in self.key_files if s == secret.name],
+                "key_files": [p for s, p, _ in self.key_files if s == secret.name],
                 "sources": [source.manifest() for source in secret.pull_sources],
             }
             if secret.refresh_seconds is not None:
@@ -928,7 +942,7 @@ class Runtime:
         pulled_names = {secret.name for secret in read.secrets if secret.pull_sources}
         key_dirs = tuple(
             dict.fromkeys(
-                posixpath.dirname(path) for name, path in self.key_files if name in pulled_names
+                posixpath.dirname(path) for name, path, _ in self.key_files if name in pulled_names
             )
         )
         write_paths = (

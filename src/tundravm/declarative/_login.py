@@ -1,30 +1,25 @@
-"""A login's commands as argparse spells them, and the Go program tundravm writes for them.
+"""A login's commands as argparse spells them, and JSON manifests for ``logincli``/``ops-exec``.
 
 ``CommandParam`` is ``add_argument``, ``Command`` a subparser whose ``runs`` is the argv
-template over its params, and a ``ParamType`` says how a value is checked in the program,
-admitted by sudo and spelled in the help. :func:`program` renders the login's
-``main.go`` and ``dev.go`` against the runtime ``tools/logincli/cli.go``; the sudoers lines
-of a ``sudo=True`` command are every argv it can produce (:meth:`Command.sudoers`).
+template over its params, and a ``ParamType`` says how a value is checked and spelled in
+the help. :func:`manifest` renders each login's measured ``/etc/tundravm/cli/<login>.json``
+consumed by both the static ``logincli`` binary and ``ops-exec`` (root commands only).
 """
 
 from __future__ import annotations
 
 import ast
 import builtins
-import itertools
 import json
-import math
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, overload
 
 from tundravm.errors import ValidationError
 
 if TYPE_CHECKING:
-    from importlib.resources.abc import Traversable
-
     from tundravm._image._component import Component, ServiceRef
     from tundravm._image._service import Service
 
@@ -39,32 +34,23 @@ _RUNTIME_HELP = frozenset({"help", "-h", "--help"})
 _INT_MAX = 999_999_999
 _TEMPLATE = re.compile(r"\{\{([^{}]*)\}\}")
 _FLAG_WORD = re.compile(r"\{\{#([^{}]*)\}\}(.*)\{\{/([^{}]*)\}\}", re.DOTALL)
-_SUDO_REFUSED = frozenset("*?[]\\\"'")
-_SUDO_ESCAPED = re.compile(r"([,:=#])")
-_PATTERN_LITERAL = re.compile(r"[A-Za-z0-9/_.+-]*")
 _PATTERN_REFUSED = frozenset(" \t\n\\,:=\"'")
 _PATTERN_BRACKET = re.compile(r"\[\]?[^]]*\]")
 _GO_LITERAL = r'[0-9]+|"(?:[^"\\\x00-\x1f\x7f]|\\[^\x00-\x1f\x7f])*"'
 _CHECK_CALL = re.compile(rf"(?:Int|OneOf|Match)\(value(?:, (?:{_GO_LITERAL}))*\)")
 _MATCH_CALL = re.compile(rf"Match\(value, ({_GO_LITERAL})\)")
 _SAFE_ESCAPES = frozenset("dws")
-SUDO_LINES = 64
-"""The most sudoers lines one ``sudo=True`` command may take (``login-sudo-lines``)."""
-SUDO_LINE_LENGTH = 1024
-"""The longest sudoers command one line may hold, sudo's limit on a regular expression
-(``login-sudo-line-length``)."""
 
 
 class ParamType(ABC):
-    """The domain of a :class:`CommandParam`: how the generated program checks a value, what
-    a root command's sudoers line admits, and how the help spells it.
+    """The domain of a :class:`CommandParam`: how ``logincli`` and ``ops-exec`` check a
+    value, what a privileged command admits, and how the help spells it.
 
     ``type=int`` (with ``min=`` and ``max=``), ``type=str`` (with ``choices=``) and
     ``type=bool`` pick the built-in ones; pass an instance of a subclass for another
-    domain. :meth:`check` is compiled into the login's program, so it is one call of the
-    runtime's ``Int``, ``OneOf`` or ``Match`` with literal arguments (anything else is
-    refused), and a :meth:`pattern` looser than :meth:`check` lets sudo admit what the
-    program refuses: keep the two the same set.
+    domain. :meth:`check` is parsed into the measured JSON manifest, so it must be one
+    call of ``Int``, ``OneOf`` or ``Match`` with literal arguments (anything else is
+    refused); keep :meth:`pattern` and :meth:`check` matching the same set.
     """
 
     __slots__ = ()
@@ -75,13 +61,13 @@ class ParamType(ABC):
 
     @abstractmethod
     def check(self) -> str:
-        """A Go expression over the string ``value`` yielding an ``error``:
-        ``Match(value, "^[0-9a-f]{64}$")``."""
+        """A single call expression over ``value``: ``Match(value, "^[0-9a-f]{64}$")``,
+        ``Int(value, low, high)``, or ``OneOf(value, "a", "b")``."""
 
     @abstractmethod
     def pattern(self) -> str | None:
-        """The anchored regular expression a root command's sudoers line admits the value
-        with (``^[0-9a-f]{64}$``), or ``None`` for a type sudo cannot take."""
+        """The anchored regular expression a root command admits the value with
+        (``^[0-9a-f]{64}$``), or ``None`` for a type privileged commands refuse."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,7 +93,8 @@ class _Choices(ParamType):
         return "|".join(self.values)
 
     def check(self) -> str:
-        return f"OneOf(value, {', '.join(map(_go, self.values))})"
+        quoted = ", ".join(json.dumps(v, ensure_ascii=False) for v in self.values)
+        return f"OneOf(value, {quoted})"
 
     def pattern(self) -> None:
         return None
@@ -155,11 +142,6 @@ def _restart_unit(target: object) -> str:
         f"Command.restart: {target!r} is not a service, single-service component, or unit name.",
         hint='Pass a Service, component, or unit name such as Command.restart("lighthouse").',
     )
-
-
-def _go(text: str) -> str:
-    """*text* as a Go string literal."""
-    return json.dumps(text, ensure_ascii=False)
 
 
 def _param_hint(name: str) -> str:
@@ -551,12 +533,15 @@ class _Word:
             return "".join(text for _, text in self.parts)
         return None
 
-    def go(self) -> str:
-        """The word as a Go expression over ``v Values``."""
+    def to_spec(self) -> str | dict[str, object]:
+        """The word as a normalized JSON entry for static ``logincli`` and ``ops-exec``."""
         if self.flag is not None:
-            return f"v.If({_go(self.flag)}, {_go(self.parts[0][1])})"
-        pieces = [f"v.Get({_go(text)})" if named else _go(text) for named, text in self.parts]
-        return "+".join(pieces)
+            return {"flag": self.flag, "word": self.parts[0][1]}
+        if not self.names:
+            return "".join(text for _, text in self.parts)
+        return {
+            "parts": [{"param": text} if named else {"lit": text} for named, text in self.parts]
+        }
 
     def shown(self) -> str:
         """The word as ``runs:`` prints it: ``<name>`` for a value, ``[word]`` for a flag's."""
@@ -623,11 +608,11 @@ class Command:
     ``{{#flag}}...{{/flag}}``, which exists only when the client gives the flag. A word is
     never split and nothing passes through a shell; every param is in *runs*, and every
     ``{{name}}`` names a param (``login-param-unused``, ``login-param-unknown``).
-    *sudo* runs it as root through ``sudo -n``, which ``/etc/sudoers.d/<login>`` admits for
-    exactly the argvs it can produce: each flag given and not, one line per choice, a
-    type's pattern for any other value (named once), at most 64 lines
-    (``login-sudo-lines``) of at most 1024 characters each (``login-sudo-line-length``).
-    *modes* offers it in those ``Firewall(modes=)`` modes only; *dev* makes it exist in
+    *sudo* runs it as root through the privileged ``ops-exec`` Unix-socket daemon (never
+    ``sudo``), which authenticates the caller via ``SO_PEERCRED``, checks *modes* and every
+    parameter against the measured ``/etc/tundravm/cli/<name>.json`` manifest, and execs the
+    exact argv directly with ``/dev/null`` stdin and streamed stdout/stderr (non-interactive).
+    *modes* offers it in those ``Network(modes=)`` modes only; *dev* makes it exist in
     development builds only, the profiles whose ``production=`` is ``False``. *help* is
     its line in the listing.
     """
@@ -953,113 +938,27 @@ class Command:
             )
 
     def _check_sudo(self) -> None:
-        """Refuse a root command sudoers would read as more than it says."""
+        """Refuse a root command whose parameter type is unbounded."""
         where = f"{self._where} (sudo=True)"
         params = {p.dest: p for p in self.params}
-        patterned = any(
-            params[name].type.pattern() is not None for word in self.words for name in word.names
-        )
-        named = [n for w in self.words for n in w.names]
-        for at, word in enumerate(self.words):
-            literal = "".join(text for is_name, text in word.parts if not is_name)
-            refused = "".join(sorted(_SUDO_REFUSED & set(literal)))
-            if refused:
-                raise ValidationError(
-                    f"{where}: {self.runs[at]!r} holds {refused!r}, which sudoers reads as a "
-                    "wildcard or a quote, so the line would allow more than it says.",
-                    hint="Write each word literally, one argv word per word.",
-                )
-            if patterned and at and not _PATTERN_LITERAL.fullmatch(literal):
-                raise ValidationError(
-                    f"{where}: {self.runs[at]!r} becomes part of a sudoers pattern, which takes "
-                    "only letters, digits and /_.+- beside a value.",
-                    hint='Spell the option apart from its value: "--lines", "{{lines}}".',
-                )
+        for word in self.words:
             for name in word.names:
                 kind = params[name].type
                 pattern = kind.pattern()
-                if pattern is not None and named.count(name) > 1:
-                    raise ValidationError(
-                        f"{where}: runs= names {{{{{name}}}}} twice, and a sudoers pattern cannot "
-                        "say both are the same value, so the line would admit two different ones.",
-                        hint=f"Name {{{{{name}}}}} once in a root command's runs=.",
-                    )
                 if pattern is None and not isinstance(kind, _Choices):
                     raise ValidationError(
                         f"{where}: {params[name].name}'s type {params[name].kind} has no "
-                        "pattern, so no sudoers line can admit its value.",
-                        hint="Return the anchored regular expression its check admits from "
-                        "the type's pattern(): '^[0-9a-f]{64}$'.",
+                        "pattern, so a root command refuses unbounded values.",
+                        hint="Return an anchored regular expression from the type's pattern(): "
+                        "'^[0-9a-f]{64}$'.",
                     )
-                if pattern is not None and not _sudo_pattern(pattern):
+                if pattern is not None and not _bounded_pattern(pattern):
                     raise ValidationError(
                         f"{where}: {params[name].name}'s pattern {pattern!r} is not an anchored "
-                        "regular expression of one word sudoers reads as written.",
+                        "regular expression of one word.",
                         hint="Anchor it (^...$), match no space (no . and no [^...]) and leave out "
                         "quotes, \\ , : and =: '^[0-9a-f]{64}$'.",
                     )
-        count = math.prod(len(v) for p in self.params if (v := _spelled(p)) is not None)
-        if count > SUDO_LINES:
-            raise ValidationError(
-                f"{where} produces {count} argvs, one sudoers line each (login-sudo-lines).",
-                hint=f"Keep it to {SUDO_LINES}: fewer flags or choices, or split the command.",
-                context={"rule": "login-sudo-lines"},
-            )
-        longest = max(self.sudoers(), key=len)
-        if len(longest) > SUDO_LINE_LENGTH:
-            raise ValidationError(
-                f"{where} has a sudoers line of {len(longest)} characters, which sudo refuses "
-                f"at run time past {SUDO_LINE_LENGTH} (login-sudo-line-length).",
-                hint="Shorten its literals or offer fewer choices.",
-                context={"rule": "login-sudo-line-length"},
-            )
-
-    def sudoers(self) -> list[str]:
-        """The sudoers commands admitting every argv it can produce: each flag given and not,
-        one line per choice value, a param one value in every word that names it, a type's
-        pattern where it has one (then the line is one anchored regular expression over the
-        arguments)."""
-        params = {p.dest: p for p in self.params}
-        spelled = {n: v for n in self._named() if (v := _spelled(params[n])) is not None}
-        lines: list[list[tuple[bool, str]]] = []
-        for values in itertools.product(*spelled.values()):
-            given = dict(zip(spelled, values, strict=True))
-            line: list[tuple[bool, str]] = []
-            for word in self.words:
-                if word.flag is not None:
-                    if given[word.flag]:
-                        line.append((False, word.parts[0][1]))
-                    continue
-                parts: list[tuple[bool, str]] = []
-                for named, text in word.parts:
-                    if not named:
-                        parts.append((False, text))
-                    elif text in given:
-                        parts.append((False, str(given[text])))
-                    else:
-                        core = (params[text].type.pattern() or "^$")[1:-1]
-                        parts.append((True, f"({core})" if "|" in core else core))
-                line.append(_joined(parts))
-            lines.append(line)
-        found = []
-        for line in lines:
-            path, rest = line[0][1], line[1:]
-            if any(pattern for pattern, _ in rest):
-                spelt = [
-                    text if pattern else re.sub(r"([.+])", r"[\1]", text) for pattern, text in rest
-                ]
-                found.append(f"{_sudo_word(path)} ^{' '.join(spelt)}$")
-                continue
-            words = [_sudo_word(text) for _, text in line]
-            if rest and words[1].startswith("^"):
-                words[1] = f"\\{words[1]}"
-            found.append(" ".join(words if rest else [*words, '""']))
-        return found
-
-    def _named(self) -> list[str]:
-        """The params *runs* names, in the order it first names each."""
-        found = [n for w in self.words for n in (*w.names, *([w.flag] if w.flag else []))]
-        return list(dict.fromkeys(found))
 
     def usage(self, name: str) -> str:
         """The command as the client types it: ``logs [--lines N] [--follow]``."""
@@ -1104,29 +1003,6 @@ class Command:
             "modes": list(self.modes),
             "profiles": list(profiles),
         }
-
-
-def _spelled(param: CommandParam) -> tuple[bool, ...] | tuple[str, ...] | None:
-    """What the sudoers lines spell *param* as, one line each: a flag given and not, each
-    choice; ``None`` for a value its type's pattern admits."""
-    if param.is_flag:
-        return (True, False)
-    return param.type.values if isinstance(param.type, _Choices) else None
-
-
-def _sudo_word(text: str) -> str:
-    """*text* as sudoers reads it literally: ``,``, ``:``, ``=`` and ``#`` (a comment to the
-    end of the line otherwise) escaped."""
-    return _SUDO_ESCAPED.sub(r"\\\1", text)
-
-
-def _joined(parts: Sequence[tuple[bool, str]]) -> tuple[bool, str]:
-    """One sudoers word of *parts*: a pattern when any part is, else the literal."""
-    if any(pattern for pattern, _ in parts):
-        return True, "".join(
-            text if pattern else re.sub(r"([.+])", r"[\1]", text) for pattern, text in parts
-        )
-    return False, "".join(text for _, text in parts)
 
 
 def _go_text(literal: str) -> str:
@@ -1214,10 +1090,8 @@ def _admits_dash(atom: str) -> bool:
     return False
 
 
-def _sudo_pattern(pattern: object) -> bool:
-    """Whether *pattern* is anchored, holds nothing sudoers would read otherwise and matches
-    no space: sudo matches the arguments joined by spaces, so a pattern that could match one
-    would admit an argv of more words than the program passes."""
+def _bounded_pattern(pattern: object) -> bool:
+    """Whether *pattern* is anchored and matches one non-space token."""
     if not isinstance(pattern, str) or len(pattern) < 3:
         return False
     if not (pattern.startswith("^") and pattern.endswith("$")):
@@ -1250,89 +1124,8 @@ def annotated(help: str | None, notes: Sequence[str]) -> str:  # noqa: A002 - th
     return f"{help or ''} ({', '.join(notes)})".strip()
 
 
-GENERATED = "// Code generated by tundravm from {source}; do not edit.\n"
-"""The first line of a login's ``main.go``, naming the file that declares the login."""
-
-
-def program(
-    login: str,
-    help: str | None,
-    commands: Mapping[str, Command],
-    source: str,  # noqa: A002
-) -> tuple[str, str | None]:
-    """``(main.go, dev.go)`` of *login*'s program: every command but a ``dev=True`` one in
-    ``main.go``, those in ``dev.go`` (``//go:build dev``, ``None`` without one), each
-    sorted by name. *source* is the file that declares the login, escaped as a JSON string
-    is so it stays on the comment's line."""
-    shipped = [(n, c) for n, c in sorted(commands.items()) if not c.dev]
-    developed = [(n, c) for n, c in sorted(commands.items()) if c.dev]
-    named = GENERATED.format(source=json.dumps(source)[1:-1])
-    lines = [named + "package main", "", "var program = Program{"]
-    lines.append(f"\tLogin: {_go(login)},")
-    if help is not None:
-        lines.append(f"\tHelp:  {_go(help)},")
-    lines.append("\tCommands: []Command{")
-    for name, command in shipped:
-        lines += _listed(name, command)
-    lines += ["\t},", "}", "", "func main() { Main(program) }", ""]
-    main = "\n".join(lines)
-    if not developed:
-        return main, None
-    dev = ["//go:build dev", "", "package main", "", "func init() {"]
-    for at, (name, command) in enumerate(developed):
-        opening = (
-            "\tprogram.Commands = append(program.Commands, Command{" if not at else "\t}, Command{"
-        )
-        dev.append(opening)
-        dev += _fields(name, command, "\t\t")
-    dev += ["\t})", "}", ""]
-    return main, "\n".join(dev)
-
-
-def _head(name: str, command: Command) -> str:
-    fields = [f"Name: {_go(name)}"]
-    if command.help is not None:
-        fields.append(f"Help: {_go(command.help)}")
-    if command.sudo:
-        fields.append("Sudo: true")
-    if command.modes:
-        fields.append(f"Modes: []string{{{', '.join(map(_go, command.modes))}}}")
-    return ", ".join(fields)
-
-
-_ONE_LINE = 100
-"""gofmt keeps a function literal on one line while its signature and body fit in this."""
-_CHECK = "func(value string) error"
-_RUN = "func(v Values) []string"
-
-
-def _func(indent: str, lead: str, signature: str, statement: str, close: str) -> list[str]:
-    """``lead`` and a function literal at *indent*, as gofmt lays it out: on one line when
-    it fits, else its statement on a line of its own; *close* ends the last line."""
-    if len(signature) + len(statement) <= _ONE_LINE:
-        return [f"{indent}{lead}{signature} {{ {statement} }}{close}"]
-    return [f"{indent}{lead}{signature} {{", f"{indent}\t{statement}", f"{indent}}}{close}"]
-
-
-def _param(param: CommandParam) -> tuple[str, str | None]:
-    """``(head fields, check statement)`` of a param's literal."""
-    fields = [f"Name: {_go(param.dest)}"]
-    if param.option:
-        fields.append(f"Option: {_go(param.name)}")
-    if param.is_flag:
-        fields.append("Flag: true")
-    elif param.type.usage():
-        fields.append(f"Usage: {_go(param.type.usage())}")
-    if param.default is not None:
-        fields.append(f"Default: {_go(param.default)}")
-    if param.help is not None:
-        fields.append(f"Help: {_go(param.help)}")
-    return ", ".join(fields), None if param.is_flag else f"return {_checked(param)}"
-
-
-def _checked(param: CommandParam) -> str:
-    """The param's check, refused unless it is one call of the runtime's ``Int``, ``OneOf``
-    or ``Match`` on ``value`` with literal arguments, so no other Go reaches the program."""
+def _parse_check(param: CommandParam) -> dict[str, object]:
+    """Parse a custom ``ParamType.check()`` call into structured JSON validator fields."""
     check = param.type.check()
     if not isinstance(check, str) or not _CHECK_CALL.fullmatch(check):
         raise ValidationError(
@@ -1341,120 +1134,89 @@ def _checked(param: CommandParam) -> str:
             hint='Return Match(value, "^[0-9a-f]{64}$"), Int(value, 1, 100) or OneOf(value, '
             '"a", "b"), each string a Go literal (json.dumps(text)).',
         )
-    return check
+    tree = ast.parse(check, mode="eval").body
+    assert isinstance(tree, ast.Call) and isinstance(tree.func, ast.Name)
+    fn = tree.func.id
+    args = [ast.literal_eval(arg) for arg in tree.args[1:]]
+    if fn == "Int":
+        if len(args) != 2 or not all(isinstance(v, int) and not isinstance(v, bool) for v in args):
+            raise ValidationError(
+                f"CommandParam {param.name}: Int() takes two integer bounds, got {check!r}.",
+                hint="Return Int(value, 1, 100).",
+            )
+        return {"kind": "int", "min": args[0], "max": args[1]}
+    if fn == "OneOf":
+        if not args or not all(isinstance(v, str) for v in args):
+            raise ValidationError(
+                f"CommandParam {param.name}: OneOf() takes string choices, got {check!r}.",
+                hint='Return OneOf(value, "a", "b").',
+            )
+        return {"kind": "choices", "choices": list(args)}
+    if fn == "Match":
+        if len(args) != 1 or not isinstance(args[0], str):
+            raise ValidationError(
+                f"CommandParam {param.name}: Match() takes one regex string, got {check!r}.",
+                hint='Return Match(value, "^[0-9a-f]{64}$").',
+            )
+        return {"kind": "pattern", "pattern": args[0]}
+    raise ValidationError(
+        f"CommandParam {param.name}: unsupported check {check!r}.",
+        hint='Return Match(value, "..."), Int(value, lo, hi) or OneOf(value, ...).',
+    )
 
 
-def _params(params: Sequence[CommandParam], indent: str) -> list[str]:
-    """``Params: []Param{...},`` at *indent*: one param written inline, more one per line."""
-    if len(params) == 1:
-        head, check = _param(params[0])
-        if check is None:
-            return [f"{indent}Params: []Param{{{{{head}}}}},"]
-        opening = f"{indent}Params: []Param{{{{{head},"
-        return [opening, *_func(f"{indent}\t", "Check: ", _CHECK, check, "}},")]
-    lines = [f"{indent}Params: []Param{{"]
-    for param in params:
-        head, check = _param(param)
-        if check is None:
-            lines.append(f"{indent}\t{{{head}}},")
-        else:
-            lines += [
-                f"{indent}\t{{{head},",
-                *_func(f"{indent}\t\t", "Check: ", _CHECK, check, "},"),
-            ]
-    return [*lines, f"{indent}}},"]
-
-
-def _run(command: Command) -> str:
-    return f"return Words({', '.join(word.go() for word in command.words)})"
-
-
-def _listed(name: str, command: Command) -> list[str]:
-    """One command in ``main.go``'s list: inline with at most one param, else one field
-    per line."""
-    if len(command.params) > 1:
-        return [
-            "\t\t{",
-            f"\t\t\t{_head(name, command)},",
-            *_params(command.params, "\t\t\t"),
-            f"\t\t\tRun: {_RUN} {{",
-            f"\t\t\t\t{_run(command)}",
-            "\t\t\t},",
-            "\t\t},",
-        ]
-    entries = [] if not command.params else [("Params", _params(command.params, "\t\t\t"), True)]
-    entries.append(("Run", _func("\t\t\t", "Run: ", _RUN, _run(command), "},"), True))
-    return [f"\t\t{{{_head(name, command)},", *_aligned("\t\t\t", entries)]
-
-
-def _fields(name: str, command: Command, indent: str) -> list[str]:
-    """A ``dev.go`` command's fields at *indent*."""
-    head = _head(name, command)
-    entries = [("Name", [f"{indent}{head},"], ", " not in head)]
-    if command.params:
-        entries.append(("Params", _params(command.params, indent), True))
-    entries.append(("Run", _func(indent, "Run: ", _RUN, _run(command), ","), True))
-    return _aligned(indent, entries)
-
-
-def _aligned(indent: str, entries: Sequence[tuple[str, list[str], bool]]) -> list[str]:
-    """The lines of a literal's *entries* (``(key, lines, alone on its line)`` each), the
-    values of a run of one-line entries aligned as gofmt aligns them: each but the last of
-    the run the only pair on its line."""
-    found: list[str] = []
-    at = 0
-    while at < len(entries):
-        last = at
-        while (
-            last + 1 < len(entries)
-            and len(entries[last][1]) == 1
-            and entries[last][2]
-            and len(entries[last + 1][1]) == 1
-        ):
-            last += 1
-        run = entries[at : last + 1]
-        if len(run) == 1:
-            found += run[0][1]
-        else:
-            width = max(len(key) for key, _, _ in run)
-            for key, (line,), _ in run:
-                spaced = f"{indent}{key}:{' ' * (width - len(key) + 1)}"
-                found.append(line.replace(f"{indent}{key}: ", spaced, 1))
-        at = last + 1
-    return found
-
-
-RUNTIME_FILES = {"cli.go": "logincli/cli.go", "go.mod": "go.mod"}
-"""The files a login's program takes from ``tools/``, by the name the installed package
-ships each under in :data:`PACKAGED_RUNTIME`: the runtime, and the ``go.mod`` whose ``go``
-line it takes. ``pyproject.toml`` force-includes them."""
-PACKAGED_RUNTIME = "_logincli"
-"""The directory of the installed package holding :data:`RUNTIME_FILES`."""
-
-
-def runtime() -> tuple[str, str]:
-    """``(cli.go, go)``: the runtime and the ``go`` line of the tools' ``go.mod``, read from
-    the checkout tundravm runs from, else from the copy the installed package ships."""
-    from importlib.resources import files
-
-    from tundravm._modules.base import tools_checkout
-
-    tools = tools_checkout()
-    cli: Traversable
-    mod: Traversable
-    if tools is not None:
-        cli, mod = (tools / RUNTIME_FILES[name] for name in ("cli.go", "go.mod"))
+def _param_spec(param: CommandParam) -> dict[str, object]:
+    """One :class:`CommandParam` as a structured JSON object for ``logincli`` / ``ops-exec``."""
+    spec: dict[str, object] = {"name": param.dest}
+    if param.option:
+        spec["option"] = param.name
+    if param.is_flag:
+        spec["kind"] = "flag"
+    elif isinstance(param.type, _Int):
+        spec["kind"] = "int"
+        spec["min"] = param.type.low
+        spec["max"] = param.type.high
+    elif isinstance(param.type, _Choices):
+        spec["kind"] = "choices"
+        spec["choices"] = list(param.type.values)
     else:
-        packaged = files("tundravm").joinpath(PACKAGED_RUNTIME)
-        cli, mod = (packaged.joinpath(name) for name in ("cli.go", "go.mod"))
-    try:
-        runtime, module = cli.read_text(encoding="utf-8"), mod.read_text(encoding="utf-8")
-    except OSError:
-        raise ValidationError(
-            f"This tundravm install lacks the login runtime ({cli}), so it cannot write a "
-            "Login's program.",
-            hint="Reinstall tundravm (uv tool install --reinstall git+...), or run it from a "
-            "checkout of its repository.",
-        ) from None
-    go = next(line.split()[1] for line in module.splitlines() if line.startswith("go "))
-    return runtime, go
+        spec.update(_parse_check(param))
+        if param.type.usage():
+            spec["usage"] = param.type.usage()
+    if param.default is not None:
+        spec["default"] = param.default
+    if param.help is not None:
+        spec["help"] = param.help
+    return spec
+
+
+def command_spec(name: str, command: Command) -> dict[str, object]:
+    """One :class:`Command` as a structured JSON object for ``logincli`` / ``ops-exec``."""
+    spec: dict[str, object] = {"name": name}
+    if command.help is not None:
+        spec["help"] = command.help
+    if command.sudo:
+        spec["root"] = True
+    if command.modes:
+        spec["modes"] = list(command.modes)
+    if command.params:
+        spec["params"] = [_param_spec(p) for p in command.params]
+    spec["runs"] = [w.to_spec() for w in command.words]
+    return spec
+
+
+def manifest(
+    login: str,
+    help: str | None,  # noqa: A002
+    entries: Sequence[tuple[str, Command]],
+    *,
+    ops_socket: str | None = None,
+) -> str:
+    """Measured ``/etc/tundravm/cli/<login>.json`` consumed by ``logincli`` and ``ops-exec``."""
+    payload: dict[str, object] = {"login": login}
+    if help is not None:
+        payload["help"] = help
+    if ops_socket is not None:
+        payload["ops_socket"] = ops_socket
+    payload["commands"] = [command_spec(name, cmd) for name, cmd in entries]
+    return json.dumps(payload, indent=2) + "\n"

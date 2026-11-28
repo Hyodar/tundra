@@ -148,7 +148,7 @@ Pass `ssh=operator` to `Image(...)`, then invoke commands over SSH:
 $ tundravm ssh attested-node-1 logs --lines 500 --follow
 ```
 
-tundravm compiles a dedicated Go CLI as the login's forced command—no shell in production, exact sudoers rules for `sudo=True`, and `dev=True` commands excluded from production builds.
+tundravm runs Dropbear (`dropbear-bin`) with the shared static `logincli` binary as the login's forced command over a measured JSON manifest—no shell in production, privileged commands executed via `ops-exec` over `/run/tundravm/ops.sock` (no `sudo`), and `dev=True` commands excluded from production manifests.
 
 ### Export only boolean health metrics
 

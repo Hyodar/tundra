@@ -440,12 +440,12 @@ def test_dev_access_is_a_non_production_profile_with_public_keys_only() -> None:
     assert {v.name: v.release for v in recipe.variants} == {"production": True, "dev": False}
 
     dev = plan(image, "dev")
-    assert dev.file("/etc/ssh/authorized_keys.d/root").text.strip() == KEY
-    config = dev.file("/etc/ssh/sshd_config.d/50-tundravm.conf").text
-    assert "PasswordAuthentication no" in config
-    assert "PermitRootLogin prohibit-password" in config
-    assert "openssh-server" in dev.packages
-    assert "openssh-server" not in plan(image, "production").packages
+    assert KEY in dev.file("/root/.ssh/authorized_keys").text
+    unit = dev.file("/usr/lib/systemd/system/dropbear.service").text
+    assert "-s -g" in unit and " -w" not in unit
+    assert "NoNewPrivileges=yes\n" in unit
+    assert "dropbear-bin" in dev.packages
+    assert "dropbear-bin" not in plan(image, "production").packages
 
 
 def test_dev_access_reads_a_public_key_file(tmp_path) -> None:  # type: ignore[no-untyped-def]

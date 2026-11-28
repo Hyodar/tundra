@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 from . import manifest as mf
 from ._modules import container_ssh
 from .builds import Build
-from .declarative.utils import SSH_LOGIN_CONFIG
+from .declarative.utils import LOGIN_CLI_CONFIG
 from .errors import StateError, ValidationError
 from .instances import SSH_PORT, Instance, known_hosts
 
@@ -42,18 +42,34 @@ class Account:
         return self.name if self.container is None else f"{self.name} (container, :{self.port})"
 
 
+def _in_profile(tree: Path, path: Path, profile: str) -> bool:
+    parts = path.relative_to(tree).parts
+    return "mkosi.profiles" not in parts or parts[parts.index("mkosi.profiles") + 1] == profile
+
+
 def accounts(build: Build) -> tuple[Account, ...]:
     """The build's accounts: its profile's ``Login`` names, sorted, then each container's
-    sshd user, as the tree's sshd configurations name them."""
+    sshd user."""
     tree = build.path / mf.TREE
-    login = PurePosixPath(SSH_LOGIN_CONFIG)
-    prefix, suffix = login.name.split("{name}")
-    names = set()
-    for path in tree.glob(f"**/mkosi.extra{login.parent}/{prefix}*{suffix}"):
-        parts = path.relative_to(tree).parts
-        if "mkosi.profiles" in parts and parts[parts.index("mkosi.profiles") + 1] != build.profile:
+    cli = PurePosixPath(LOGIN_CLI_CONFIG)
+    prefix, suffix = cli.name.split("{name}")
+    names: set[str] = set()
+    for path in tree.glob(f"**/mkosi.extra{cli.parent}/{prefix}*{suffix}"):
+        if _in_profile(tree, path, build.profile):
+            names.add(path.name.removeprefix(prefix).removesuffix(suffix))
+    for pattern in (
+        "**/mkosi.extra/etc/tundravm/ssh/*/.ssh/authorized_keys",
+        "**/mkosi.extra/home/*/.ssh/authorized_keys",
+    ):
+        for path in tree.glob(pattern):
+            if _in_profile(tree, path, build.profile):
+                names.add(path.parent.parent.name)
+    for path in tree.glob("**/mkosi.extra/etc/tdx/secrets.yaml"):
+        if not _in_profile(tree, path, build.profile):
             continue
-        names.add(path.name.removeprefix(prefix).removesuffix(suffix))
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith('  login: "') and line.endswith('"'):
+                names.add(line.removeprefix('  login: "').removesuffix('"'))
     found = [Account(name) for name in sorted(names)]
     for container in sorted(build.manifest.get("containers") or {}):
         configs = sorted(

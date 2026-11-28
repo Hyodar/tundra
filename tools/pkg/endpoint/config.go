@@ -67,11 +67,14 @@ type Listener struct {
 }
 
 // Credential is one delivered value: written to Path (mode Mode, owned by Owner).
+// When KeyOptions is set, each non-empty OpenSSH public key line is prefixed with
+// KeyOptions before writing (for restricted Dropbear/SSH authorized_keys files).
 type Credential struct {
-	Name  string `yaml:"name"`
-	Path  string `yaml:"path"`
-	Mode  string `yaml:"mode"`
-	Owner string `yaml:"owner"`
+	Name       string `yaml:"name"`
+	Path       string `yaml:"path"`
+	Mode       string `yaml:"mode"`
+	Owner      string `yaml:"owner"`
+	KeyOptions string `yaml:"key_options,omitempty"`
 }
 
 // Volume is one volume whose passphrase goes into key-gen's FIFO at Pipe. Owner, set for
@@ -85,7 +88,7 @@ type Volume struct {
 }
 
 // SSHConfig is where the operator's SSH key goes: root's Dir, or the file of the Login
-// the owner's key logs in as (LoginKeys/<login>), never both.
+// the owner's key logs in as (AuthorizedKeys, or LoginKeys/<login>), never both.
 type SSHConfig struct {
 	// Dir holds root's authorized_keys.
 	Dir string `yaml:"dir"`
@@ -93,8 +96,14 @@ type SSHConfig struct {
 	KeyPath string `yaml:"key_path"`
 	// Login is the account the key logs in as instead of root.
 	Login string `yaml:"login"`
+	// AuthorizedKeys is the absolute path of Login's authorized_keys file (e.g.
+	// /home/<login>/.ssh/authorized_keys or /etc/tundravm/ssh/<login>/.ssh/authorized_keys).
+	// When empty, falls back to LoginKeys/<login>.
+	AuthorizedKeys string `yaml:"authorized_keys,omitempty"`
+	// Command, when set, stamps command="<Command>" onto the login's authorized_keys line.
+	Command string `yaml:"command,omitempty"`
 	// Pty lets the login's key have a terminal: a development build's, whose login has
-	// dev-only commands and whose Match User block says PermitTTY yes.
+	// dev-only commands.
 	Pty bool `yaml:"pty"`
 }
 
@@ -161,11 +170,17 @@ func (c *Config) Validate() error {
 		}
 	}
 	if c.LoginKeys == "" {
-		c.LoginKeys = "/etc/ssh/authorized_keys.d"
+		c.LoginKeys = "/etc/tundravm/ssh"
 	}
 	if c.SSH != nil && c.SSH.Login != "" {
 		if c.SSH.Dir != "" || c.SSH.KeyPath != "" || !loginPattern.MatchString(c.SSH.Login) {
 			return fmt.Errorf("ssh.login %q is not an account name, or comes with dir or key_path", c.SSH.Login)
+		}
+		if c.SSH.AuthorizedKeys != "" && !filepath.IsAbs(c.SSH.AuthorizedKeys) {
+			return fmt.Errorf("ssh.authorized_keys %q is not absolute", c.SSH.AuthorizedKeys)
+		}
+		if c.SSH.Command != "" && !filepath.IsAbs(c.SSH.Command) {
+			return fmt.Errorf("ssh.command %q is not absolute", c.SSH.Command)
 		}
 	} else if c.SSH != nil && !filepath.IsAbs(c.SSH.Dir) {
 		return fmt.Errorf("ssh.dir %q is not absolute", c.SSH.Dir)

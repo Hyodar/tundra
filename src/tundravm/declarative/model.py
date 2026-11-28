@@ -2061,6 +2061,7 @@ class SecretFile:
     path: str
     mode: int = 0o400
     owner: str | None = None
+    key_options: str | None = None
 
     def __post_init__(self) -> None:
         _require_absolute(self, self.path)
@@ -2224,9 +2225,11 @@ class Secrets(Declared):
     :class:`ExternalDelivery` that writes it. *attested_tls* names the attested TLS ports
     whose certificate key, made at boot under ``/run/tundravm/attested-tls/<port>``, every
     quote binds after the instance key, in port order. The operator's SSH key goes to
-    root's *ssh_directory*, or to the ``authorized_keys.d`` file of *ssh_login* instead;
-    with neither the endpoint takes none. *ssh_terminal* lets that login's key have a
-    terminal (``pty``), as a development build's dev commands do. *containers* are the
+    root's *ssh_directory*, or to *ssh_authorized_keys*
+    (or ``/etc/tundravm/ssh/<login>/.ssh/authorized_keys``) of *ssh_login* instead; with
+    neither the endpoint takes none. *ssh_command* stamps ``command="..."`` on the delivered
+    key, and *ssh_terminal* omits ``restrict`` so the login keeps a terminal (as a
+    development build's dev commands do). *containers* are the
     ``(name, port)`` of each container's sshd, whose host keys, made at boot under
     ``/run/tundravm/containers/<name>``, every quote binds before the attested TLS keys;
     the operator's SSH key goes to the keys directory of each of *container_owners* too.
@@ -2241,6 +2244,8 @@ class Secrets(Declared):
     ssh_directory: str | None = "/root/.ssh"
     ssh_key_path: str | None = "/etc/root_key"
     ssh_login: str | None = None
+    ssh_authorized_keys: str | None = None
+    ssh_command: str | None = None
     ssh_terminal: bool = False
     delivery: ExternalDelivery | None = None
     attested_tls: tuple[int, ...] = ()
@@ -2323,6 +2328,10 @@ class Secrets(Declared):
             _require_absolute(self, self.ssh_directory, "ssh_directory")
         if self.ssh_key_path is not None:
             _require_absolute(self, self.ssh_key_path, "ssh_key_path")
+        if self.ssh_authorized_keys is not None:
+            _require_absolute(self, self.ssh_authorized_keys, "ssh_authorized_keys")
+        if self.ssh_command is not None:
+            _require_absolute(self, self.ssh_command, "ssh_command")
 
     @property
     def ready(self) -> Ready:

@@ -132,9 +132,14 @@ def _misses(payload: Path, layers: list[Path]) -> list[str]:
             return
         misses.append(f"{why} runs {program}")
 
+    container_units = {
+        path.split(".d/")[0]
+        for path, source in files.items()
+        if ".service.d/" in path and "RootImage=" in source.read_text(encoding="utf-8")
+    }
     for path, source in sorted(files.items()):
         text = source.read_text(encoding="utf-8")
-        if not _UNIT.search(path) or "RootImage=" in text:
+        if not _UNIT.search(path) or "RootImage=" in text or path in container_units:
             continue
         for key, _, value in (line.partition("=") for line in text.splitlines()):
             if not key.startswith("Exec") or not value.strip():

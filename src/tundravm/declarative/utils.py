@@ -25,7 +25,7 @@ from tundravm._modules import devtools as _devtools
 from tundravm._modules import tdxs as _tdxs
 from tundravm._modules.base import tools_source as _tools_source
 from tundravm._modules.init import OWNERS_STEP
-from tundravm._source import FrozenMap, LocalSource, TreeGoBuild
+from tundravm._source import FrozenMap, LocalSource
 from tundravm.errors import MeasurementError, ValidationError
 from tundravm.measure.policy import (
     approved_registers,
@@ -1042,27 +1042,81 @@ class TeeBase(Composite):
         )
 
 
-SSH_CONFIG = "/etc/ssh/sshd_config.d/50-tundravm.conf"
-"""The sshd drop-in :class:`SshAccess` ships; ``sshd_config`` includes it before its own lines."""
-SSH_AUTHORIZED_KEYS_DIR = "/etc/ssh/authorized_keys.d"
-"""Where :class:`SshAccess` bakes ``authorized_keys=``, one file per user (``root``)."""
-SSH_HOST_KEY = "/etc/ssh/ssh_host_ed25519_key"
+SSH_HOST_KEY = "/etc/dropbear/dropbear_ed25519_host_key"
+"""The Ed25519 host key Dropbear uses, generated per instance at boot."""
+SSH_HOST_KEY_PUB = "/etc/dropbear/dropbear_ed25519_host_key.pub"
+"""The OpenSSH-format public host key bound into TDX quotes by ``attested-endpoint``."""
+SSH_KEYGEN_SCRIPT = "/usr/lib/tundravm/ssh-host-keys"
+"""Boot helper that generates :data:`SSH_HOST_KEY` and exports :data:`SSH_HOST_KEY_PUB`."""
+SSH_LOGIN_HOME = "/etc/tundravm/ssh/{name}"
+"""Root-owned home directory for a :class:`Login` with ``home=False``."""
+SSH_ROOT_AUTHORIZED_KEYS = "/root/.ssh/authorized_keys"
+"""Where baked or delivered root SSH keys live for Dropbear."""
+DROPBEAR_UNIT = "dropbear.service"
+"""The Dropbear SSH daemon unit :class:`SshAccess` ships."""
+LOGIN_CLI = "/usr/libexec/tundravm/logincli"
+"""The static restricted-SSH dispatch binary shared by all command logins (``root:root 0755``)."""
+LOGIN_CLI_DIR = "/etc/tundravm/cli"
+"""Directory holding each command login's measured JSON manifest (``<name>.json``)."""
+LOGIN_CLI_CONFIG = f"{LOGIN_CLI_DIR}/{{name}}.json"
+"""Measured JSON manifest per login, read by :data:`LOGIN_CLI` and :data:`OPS_EXEC`."""
+OPS_EXEC = "/usr/libexec/tundravm/ops-exec"
+"""The privileged Unix-socket executor for ``Command(sudo=True)`` (replaces ``sudo``)."""
+OPS_SOCKET = "/run/tundravm/ops.sock"
+"""Unix socket where :data:`LOGIN_CLI` delegates privileged commands to :data:`OPS_EXEC`."""
+OPS_GROUP = "tundravm-ops"
+"""Group owning :data:`OPS_SOCKET` (``0660``); logins with root commands join it."""
+OPS_UNIT = "tundravm-ops.service"
+"""Systemd unit running :data:`OPS_EXEC`."""
 _SSH_PUBLIC_KEY = re.compile(
     r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com"
     r"|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+={0,3}( [^\n]*)?"
 )
 
+_DROPBEAR_KEYGEN = f"""\
+#!/bin/sh
+set -eu
+mkdir -p -m 0700 /etc/dropbear
+/usr/bin/dropbearkey -t ed25519 -f {SSH_HOST_KEY} >/dev/null
+chmod 0600 {SSH_HOST_KEY}
+/usr/bin/dropbearkey -y -f {SSH_HOST_KEY} | grep '^ssh-' > {SSH_HOST_KEY_PUB}
+chmod 0644 {SSH_HOST_KEY_PUB}
+"""
 
-SSH_LOGIN_CONFIG = "/etc/ssh/sshd_config.d/60-tundravm-login-{name}.conf"
-"""Each :class:`Login`'s ``Match User`` block, one file each: a ``Match`` in an included
-file ends with that file, so Debian's own lines after the ``Include`` stay global."""
-SUDOERS_DIRECTORY = "/etc/sudoers.d"
-"""Where a :class:`Login` with ``sudo=True`` commands gets their lines, one file per login
-(``0440``)."""
-LOGIN_CLI = "/usr/libexec/tundravm/cli/{name}"
-"""Each command login's program: its shell and sshd's forced command (``root:root 0755``)."""
-LOGIN_CLI_TREE = "tundravm-cli/{name}"
-"""Where in the tree's ``payload/`` a login's program is written, which the build compiles."""
+_OPS_UNIT_TEXT = f"""\
+# tundravm privileged login command executor: enforces peer UID, parameter checks and
+# firewall mode gates as root over {OPS_SOCKET}, replacing sudo.
+[Unit]
+Description=Privileged executor for restricted SSH login commands
+DefaultDependencies=no
+After=local-fs.target
+Before=shutdown.target
+
+[Service]
+Type=notify
+ExecStart={OPS_EXEC} --dir {LOGIN_CLI_DIR} --socket {OPS_SOCKET} --group {OPS_GROUP}
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=minimal.target
+"""
+
 NOLOGIN = "/usr/sbin/nologin"
 _LOGIN_NAME = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 _ENTRY_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
@@ -1099,29 +1153,31 @@ class Login(Keywords):
     Command(runs=["/usr/bin/app-status"])})``.
 
     The account has no password and no other way in. *keys* are public keys baked into the
-    image (``/etc/ssh/authorized_keys.d/<name>``), or a ``Secret`` the attested endpoint
-    writes there once ``tundravm secrets deliver`` verified a quote binding the host keys.
+    image (``/etc/tundravm/ssh/<name>/.ssh/authorized_keys``, or
+    ``/home/<name>/.ssh/authorized_keys`` when ``home=True``), or a ``Secret`` the attested
+    endpoint writes there once ``tundravm secrets deliver`` verified a quote binding the host
+    keys.
     On a TDX boot the endpoint writes it only from an owner the encrypted copy of an
     ``OperatorKey()`` volume confirmed, so a TDX image without one gets no delivered key
     at all: bake them as a list in *keys*.
     *owner* makes the owner's key its only key instead: the key ``attest`` hands over, from
     the owner an ``OperatorKey()`` volume pins (in a simulated boot, the first). Root then
     takes no delivered key. *commands* maps each name the client may type to the
-    :class:`Command` it runs, as the login or with ``sudo=True`` as root; ``modes=`` and
-    ``dev=`` say in which firewall modes and builds it exists, and at least one exists in
-    every build. tundravm writes a Go program for them into the tree
-    (``payload/tundravm-cli/<name>``), which the image build compiles to
-    ``/usr/libexec/tundravm/cli/<name>``: the account's shell and sshd's forced command,
-    which lists the commands and their help (*help* is its description), refuses
-    anything they do not declare and never reaches a shell. A development build compiles
-    its ``dev=True`` commands in too (``-tags dev``); the production build never holds them.
+    :class:`Command` it runs, as the login or with ``sudo=True`` as root through the
+    privileged ``ops-exec`` Unix socket (no ``sudo``); ``modes=`` and ``dev=`` say in which
+    firewall modes and builds it exists, and at least one exists in every build.
+    All command logins share one static binary (``/usr/libexec/tundravm/logincli``) that
+    reads each login's measured manifest (``/etc/tundravm/cli/<name>.json``), lists the
+    commands and their help (*help* is its description), refuses anything they do not
+    declare and never reaches a shell. A development build's manifest holds its
+    ``dev=True`` commands too; the production build's manifest never holds them.
     *shell* is the escape hatch: a login shell the image ships, with a terminal and no
-    sudo. One of them is required. Every key is ``restrict``-ed and sshd's ``Match User``
-    block disables forwarding, reads only those keys and gives the program no terminal
-    (``PermitTTY no``); a development build of a login with ``dev=True`` commands lifts
-    both locks (``pty``, ``PermitTTY yes``), so ``ssh -t`` hands the command a terminal.
-    *home* makes ``/home/<name>``, which the ``owners`` runtime-init step hands to the
-    login at boot.
+    privileged commands. One of them is required. Every key disables forwarding (``restrict``
+    without a terminal in production; ``no-port-forwarding,no-agent-forwarding,no-X11-forwarding``
+    with a terminal for a shell login or a development build of a login with ``dev=True``
+    commands), and forces ``command="/usr/libexec/tundravm/logincli"`` on command logins.
+    *home* makes ``/home/<name>``, which the ``owners`` boot step hands to the login at
+    boot while keeping ``/home/<name>/.ssh`` root-owned.
     """
 
     name: str
@@ -1133,11 +1189,11 @@ class Login(Keywords):
     help: str | None = None
     terminal: bool = field(default=False, init=False, repr=False)
     """Whether this is the login as a development build holds it (:meth:`development`): its
-    ``dev=True`` commands' sudoers lines, and a terminal."""
+    ``dev=True`` commands included in the measured manifest, and a terminal."""
     development_profiles: tuple[str, ...] = field(default=(), init=False, repr=False)
-    """The profiles whose build compiles its ``dev=True`` commands (:meth:`built_in`)."""
+    """The profiles whose build holds its ``dev=True`` commands (:meth:`built_in`)."""
     source: str = field(default="", init=False, repr=False, compare=False)
-    """The file that declares it, which its program's first line names."""
+    """The file that declares it."""
 
     def __post_init__(self) -> None:
         location = caller_location().rpartition(":")[0]
@@ -1260,9 +1316,9 @@ class Login(Keywords):
         return login
 
     def development(self) -> Login:
-        """The login as a development build holds it: its ``dev=True`` commands' sudoers
-        lines too, and a terminal for whichever command the client asks one for
-        (``ssh -t``). Its program is the same; the build compiles ``dev.go`` in."""
+        """The login as a development build holds it: its ``dev=True`` commands included in
+        its measured manifest, and a terminal for whichever command the client asks one for
+        (``ssh -t``)."""
         return self._copy(terminal=True) if self.developed else self
 
     def built_in(self, development: Sequence[str]) -> Login:
@@ -1276,139 +1332,101 @@ class Login(Keywords):
         return self.owner or not isinstance(self.keys, tuple)
 
     @property
+    def home_dir(self) -> str:
+        """The login's home directory: ``/home/<name>`` when ``home=True``, else a root-owned
+        directory under ``/etc/tundravm/ssh/<name>`` so Dropbear reads
+        ``~/.ssh/authorized_keys``."""
+        return f"/home/{self.name}" if self.home else SSH_LOGIN_HOME.format(name=self.name)
+
+    @property
     def key_file(self) -> str:
-        """Where its keys are read: ``/etc/ssh/authorized_keys.d/<name>``."""
-        return f"{SSH_AUTHORIZED_KEYS_DIR}/{self.name}"
+        """Where its keys are read: ``<home_dir>/.ssh/authorized_keys``."""
+        return f"{self.home_dir}/.ssh/authorized_keys"
 
     @property
     def program_path(self) -> str | None:
-        """``/usr/libexec/tundravm/cli/<name>``, or ``None`` for a shell login."""
-        return LOGIN_CLI.format(name=self.name) if self.commands is not None else None
+        """``/usr/libexec/tundravm/logincli``, or ``None`` for a shell login."""
+        return LOGIN_CLI if self.commands is not None else None
+
+    @property
+    def cli_config_path(self) -> str | None:
+        """``/etc/tundravm/cli/<name>.json``, or ``None`` for a shell login."""
+        return LOGIN_CLI_CONFIG.format(name=self.name) if self.commands is not None else None
+
+    @property
+    def has_root_commands(self) -> bool:
+        """Whether this build of the login has any ``sudo=True`` commands."""
+        return any(command.sudo for _, command in self.entries)
 
     @property
     def options(self) -> str:
-        """The ``authorized_keys`` options every baked key carries: the program's allow a
-        terminal (``pty``) only with :attr:`terminal`."""
+        """Dropbear- and OpenSSH-compatible ``authorized_keys`` options for this login."""
+        no_fwd = "no-port-forwarding,no-agent-forwarding,no-X11-forwarding"
         if self.commands is None:
-            return "restrict,pty"
-        return f'restrict{",pty" if self.terminal else ""},command="{self.program_path}"'
+            return no_fwd
+        if self.terminal:
+            return f'{no_fwd},command="{self.program_path}"'
+        return f'restrict,command="{self.program_path}"'
 
     @property
     def account_shell(self) -> str:
-        """The login shell: its program, else *shell*."""
+        """The login shell: static ``logincli``, else *shell*."""
         return self.program_path or str(self.shell)
 
-    @property
-    def sudoers_file(self) -> str | None:
-        """``/etc/sudoers.d/<name>``, or ``None`` without a root command."""
-        if any(command.sudo for _, command in self.entries):
-            return f"{SUDOERS_DIRECTORY}/{self.name}"
-        return None
-
-    def config(self) -> str:
-        """The ``sshd_config.d`` file: its own keys only, no forwarding, its program if any,
-        with a terminal only in a development build (:attr:`terminal`)."""
-        lines = [
-            f"# tundravm Login {self.name}: its own keys, no forwarding"
-            + (", its program only" if self.commands is not None else ""),
-            f"Match User {self.name}",
-            f"    AuthorizedKeysFile {SSH_AUTHORIZED_KEYS_DIR}/%u",
-            "    DisableForwarding yes",
-        ]
-        if self.commands is not None:
-            tty = "yes" if self.terminal else "no"
-            lines += [f"    PermitTTY {tty}", f"    ForceCommand {self.program_path}"]
-        return "\n".join(lines) + "\n"
-
-    def program(self) -> dict[str, str]:
-        """The files of its program, by name: ``main.go``, ``dev.go`` with ``dev=True``
-        commands, ``cli.go`` (the runtime, ``tools/logincli/cli.go``, which the package
-        ships) and ``go.mod`` (no dependency, the tools' ``go`` line)."""
+    def manifest(self) -> str:
+        """The measured JSON manifest ``/etc/tundravm/cli/<name>.json`` for this build."""
         assert self.commands is not None
-        main, dev = _login.program(self.name, self.help, self.commands, self.source or "image.py")
-        runtime, go = _login.runtime()
-        files = {"main.go": main, "cli.go": runtime, "go.mod": f"module {self.name}\n\ngo {go}\n"}
-        if dev is not None:
-            files["dev.go"] = dev
-        return dict(sorted(files.items()))
+        return _login.manifest(self.name, self.help, self.entries)
 
     def listing(self) -> list[str]:
-        """What its program prints for an empty request, every command of this build."""
+        """What ``logincli`` prints for an empty request, every command of this build."""
         head = f"{self.name}: {self.help}" if self.help else self.name
         rows = [(c.usage(n), _login.annotated(c.help, c.notes(True))) for n, c in self.entries]
         return [head, f"ssh {self.name}@HOST COMMAND", *_login.table(rows)]
 
-    def sudo_rules(self) -> tuple[str, ...]:
-        """The ``sudoers`` lines: every argv each root command of this build can produce."""
-        return tuple(
-            f"{self.name} ALL=(root) NOPASSWD: {line}"
-            for _, command in self.entries
-            if command.sudo
-            for line in command.sudoers()
-        )
-
-    def sudoers(self) -> str:
-        """The ``sudoers.d`` file: exactly :meth:`sudo_rules`."""
-        rules = "".join(f"{rule}\n" for rule in self.sudo_rules())
-        return f"# tundravm Login {self.name}: its root commands, nothing else\n{rules}"
-
     def declarations(self) -> Iterator[Declaration]:
-        """The account, its sshd block, its keys, its program and its sudo lines."""
-        home = f"/home/{self.name}" if self.home else None
+        """The account, its authorized keys (or directory), and its measured CLI manifest."""
         owner = f"Login({self.name!r})"
-        yield User(self.name, system=False, home=home, shell=self.account_shell, owner=owner)
-        if home is not None:
-            chown = shlex.join(["chown", "-R", f"{self.name}:{self.name}", home])
+        groups = (OPS_GROUP,) if self.has_root_commands else ()
+        yield User(
+            self.name,
+            system=False,
+            home=self.home_dir,
+            shell=self.account_shell,
+            groups=groups,
+            owner=owner,
+        )
+        if self.home:
+            # Own /home/<name> by the login, keeping /home/<name>/.ssh root-owned.
+            chown = shlex.join(["chown", f"{self.name}:{self.name}", self.home_dir])
             yield BootStep(f"{OWNERS_STEP}-login-{self.name}", f"{chown}\n")
-        yield File.text(SSH_LOGIN_CONFIG.format(name=self.name), self.config())
         if isinstance(self.keys, tuple) and not self.owner:
             keys = "".join(f"{self.options} {key.strip()}\n" for key in self.keys)
             yield File.text(self.key_file, keys, mode=0o644)
         else:
-            # the endpoint may write only an existing directory (ReadWritePaths=-...)
-            script = f'mkdir -p "$BUILDROOT{SSH_AUTHORIZED_KEYS_DIR}"'
+            # Ensure ~/.ssh exists root:root 0755 for attested-endpoint / secret-fetch.
+            ssh_dir = posixpath.dirname(self.key_file)
+            script = f'mkdir -p -m 0755 "$BUILDROOT{ssh_dir}"'
             yield Hook(f"ssh-login-{self.name}-keys", "postinst", script)
-        if self.program_path is not None:
-            go = TreeGoBuild(
-                output=self.name,
-                tree=LOGIN_CLI_TREE.format(name=self.name),
-                development=self.development_profiles,
-                files=tuple(self.program().items()),
-                origin=self,
-            )
-            install = (Install(go.artifact, self.program_path),)
-            yield Build(f"tundravm-cli-{self.name}", tools_source(), using=go, install=install)
-        if self.sudoers_file is not None:
-            yield Package("sudo")
-            yield File.text(self.sudoers_file, self.sudoers(), mode=0o440)
-            check = f"mkosi-chroot visudo -c -f {self.sudoers_file}"
-            yield Hook(f"ssh-login-{self.name}-sudoers", "postinst", check)
+        if self.cli_config_path is not None:
+            yield File.text(self.cli_config_path, self.manifest(), mode=0o644)
 
 
 @component
 class SshAccess(Composite):
-    """Root logs in over SSH with a public key, and with nothing else.
+    """SSH access via Dropbear (``dropbear-bin``), static ``logincli``, and ``ops-exec``.
 
-    Installs ``openssh-server`` and enables Debian's ``ssh.service`` under the boot target,
-    listening on *port*: the image's ``Firewall`` opens it and ``tundravm run`` forwards it
-    from ``127.0.0.1`` (an image without ``SshAccess`` gets no SSH forward).
-    The image carries no host keys (the build removes them): the ``ssh-host-keys`` task
-    generates this instance's at boot (``ssh-keygen -A``, skipped when they exist) and sshd
-    starts after it. A ``Login`` also enables ``systemd-user-sessions.service``: the boot
-    target does not pull it, and until it runs ``/run/nologin`` turns every account but root
-    away. ``sshd_config.d/50-tundravm.conf`` allows public-key authentication
-    only and root by key only (``PermitRootLogin prohibit-password``): root is the account
-    the attested endpoint takes a key for, so refusing root would refuse the operator, while
-    a password is never accepted.
-    *authorized_keys* are public keys baked into the image
-    (``/etc/ssh/authorized_keys.d/root``); *from_secrets* accepts the key the image's
-    ``Secrets`` endpoint takes once the operator verified a quote binding these host keys
-    (``/root/.ssh/authorized_keys``, read at each login, so sshd waits only for its host
-    keys). *logins* are the other accounts (:class:`Login`), each with its own
-    ``sshd_config.d/60-tundravm-login-<name>.conf``; at most one takes the owner's key
-    (``owner=True``), and then root takes none. Without a key for root, root does not log
-    in at all (``PermitRootLogin no``). A key or a login is required.
-    Component name: ``ssh-access``.
+    Installs ``dropbear-bin`` and enables ``dropbear.service`` on *port* with public-key
+    auth only, forwarding disabled (``-j -k``), and ``NoNewPrivileges=yes``. Host keys
+    are generated per instance at boot by ``ssh-host-keys.service`` (``dropbearkey -t
+    ed25519``) and exported in OpenSSH ``.pub`` format for TDX quote binding.
+    *authorized_keys* are baked into ``/root/.ssh/authorized_keys``; *from_secrets*
+    accepts the delivered owner key there. *logins* are non-root :class:`Login` accounts;
+    without root keys or *from_secrets*, Dropbear runs with ``-w`` (root logins refused).
+    When any login declares commands, the image builds a single static ``logincli`` binary
+    (``/usr/libexec/tundravm/logincli``) reading per-login measured JSON manifests; when
+    any login declares ``sudo=True`` commands, the image builds ``ops-exec`` and runs
+    ``tundravm-ops.service`` (never installing ``sudo``). Component name: ``ssh-access``.
     """
 
     port: int = 22
@@ -1461,14 +1479,15 @@ class SshAccess(Composite):
                 ),
                 hint="Keep owner=True on one Login, and drop from_delivery=True.",
             )
-        yield Package("openssh-server")
-        yield File.text(SSH_CONFIG, self.config())
+        yield Package("dropbear-bin")
+        yield File.text(SSH_KEYGEN_SCRIPT, _DROPBEAR_KEYGEN, mode=0o755)
         if self.authorized_keys:
-            keys = "".join(f"{key.strip()}\n" for key in self.authorized_keys)
-            yield File.text(f"{SSH_AUTHORIZED_KEYS_DIR}/root", keys, mode=0o644)
+            no_fwd = "no-port-forwarding,no-agent-forwarding,no-X11-forwarding"
+            keys = "".join(f"{no_fwd} {key.strip()}\n" for key in self.authorized_keys)
+            yield File.text(SSH_ROOT_AUTHORIZED_KEYS, keys, mode=0o600)
         host_keys = Task(
             "ssh-host-keys",
-            "/usr/bin/ssh-keygen -A",
+            SSH_KEYGEN_SCRIPT,
             description="Generate this instance's SSH host keys",
             user=Root(),
             needs=(),
@@ -1477,7 +1496,35 @@ class SshAccess(Composite):
             conditions=(Condition.path_exists(SSH_HOST_KEY, negate=True),),
         )
         yield host_keys
-        yield Unit("ssh.service", enabled=True, needs=(host_keys.ready,), ports=(self.port,))
+        has_commands = any(login.commands is not None for login in self.logins)
+        root_logins = {
+            login.name: login.entries for login in self.logins if login.has_root_commands
+        }
+        if has_commands:
+            cli_go = Go(package="./cmd/logincli", output="logincli")
+            yield Build(
+                "logincli",
+                tools_source(),
+                using=cli_go,
+                install=(Install(cli_go.artifact, LOGIN_CLI),),
+            )
+        if root_logins:
+            yield Group(OPS_GROUP)
+            ops_go = Go(package="./cmd/ops-exec", output="ops-exec")
+            yield Build(
+                "ops-exec",
+                tools_source(),
+                using=ops_go,
+                install=(Install(ops_go.artifact, OPS_EXEC),),
+            )
+            yield Unit(OPS_UNIT, _OPS_UNIT_TEXT, enabled=True, needs=())
+        yield Unit(
+            DROPBEAR_UNIT,
+            self.unit_text(with_ops=bool(root_logins)),
+            enabled=True,
+            needs=(host_keys.ready,),
+            ports=(self.port,),
+        )
         if self.logins:
             yield Unit("systemd-user-sessions.service", enabled=True)
         for login in self.logins:
@@ -1488,31 +1535,66 @@ class SshAccess(Composite):
         """Whether root has a key to log in with: baked, or the delivered one."""
         return bool(self.authorized_keys) or self.from_secrets
 
-    def config(self) -> str:
-        """The ``sshd_config.d`` drop-in: keys only, root by key only or not at all, and
-        bounded unauthenticated connections per source (OpenSSH 10's ``PerSourcePenalties``
-        is on by default beside them)."""
+    def exec_args(self) -> tuple[str, ...]:
+        """The ``/usr/sbin/dropbear`` argv for this SSH configuration."""
+        args = [
+            "/usr/sbin/dropbear",
+            "-F",
+            "-E",
+            "-s",
+            "-g",
+            "-m",
+            "-j",
+            "-k",
+            "-T",
+            "3",
+            "-K",
+            "15",
+            "-r",
+            SSH_HOST_KEY,
+            "-p",
+            str(self.port),
+        ]
+        if not self.takes_root:
+            args.append("-w")
+        return tuple(args)
+
+    def unit_text(self, *, with_ops: bool = False) -> str:
+        """The ``dropbear.service`` unit file: public keys only, no forwarding, no setuid."""
         said = "root logs in by key, never by password" if self.takes_root else "root never logs in"
+        after = "network-online.target ssh-host-keys.service"
+        requires = "ssh-host-keys.service"
+        if with_ops:
+            after += f" {OPS_UNIT}"
+            requires += f" {OPS_UNIT}"
         return (
-            f"# tundravm SshAccess: public keys only; {said}\n"
-            f"Port {self.port}\n"
-            "AuthenticationMethods publickey\n"
-            "PubkeyAuthentication yes\n"
-            "PasswordAuthentication no\n"
-            "KbdInteractiveAuthentication no\n"
-            "PermitEmptyPasswords no\n"
-            f"PermitRootLogin {'prohibit-password' if self.takes_root else 'no'}\n"
-            f"AuthorizedKeysFile .ssh/authorized_keys {SSH_AUTHORIZED_KEYS_DIR}/%u\n"
-            "X11Forwarding no\n"
-            "PermitTunnel no\n"
-            "MaxAuthTries 3\n"
-            "LoginGraceTime 30\n"
-            "# a login may face the network in every mode: bound what one source asks\n"
-            "MaxStartups 10:30:60\n"
-            "PerSourceMaxStartups 4\n"
-            "MaxSessions 1\n"
-            "ClientAliveInterval 15\n"
-            "ClientAliveCountMax 4\n"
+            f"# tundravm SshAccess: Dropbear public keys only; {said}\n"
+            "[Unit]\n"
+            "Description=Dropbear SSH server\n"
+            f"After={after}\n"
+            f"Requires={requires}\n"
+            "Wants=network-online.target\n"
+            "\n"
+            "[Service]\n"
+            "Type=simple\n"
+            f"ExecStart={shlex.join(self.exec_args())}\n"
+            "Restart=on-failure\n"
+            "RestartSec=2s\n"
+            "NoNewPrivileges=yes\n"
+            "RestrictSUIDSGID=yes\n"
+            "ProtectKernelTunables=yes\n"
+            "ProtectKernelModules=yes\n"
+            "ProtectKernelLogs=yes\n"
+            "ProtectControlGroups=yes\n"
+            "ProtectClock=yes\n"
+            "ProtectHostname=yes\n"
+            "RestrictRealtime=yes\n"
+            "LockPersonality=yes\n"
+            "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\n"
+            "SystemCallArchitectures=native\n"
+            "\n"
+            "[Install]\n"
+            "WantedBy=minimal.target\n"
         )
 
 
@@ -1688,16 +1770,22 @@ __all__ = [
     "Composite",
     "ConfigFile",
     "DevTools",
+    "DROPBEAR_UNIT",
     "EfiStub",
     "Export",
     "Firewall",
     "GoBinary",
     "HttpEndpoint",
     "LOGIN_CLI",
-    "LOGIN_CLI_TREE",
+    "LOGIN_CLI_CONFIG",
+    "LOGIN_CLI_DIR",
     "Login",
     "NETWORK_FILE",
     "Network",
+    "OPS_EXEC",
+    "OPS_GROUP",
+    "OPS_SOCKET",
+    "OPS_UNIT",
     "ParamType",
     "Port",
     "RUN_STAGES",
@@ -1705,10 +1793,11 @@ __all__ = [
     "RunStage",
     "RuntimeDirectory",
     "RuntimeFile",
-    "SSH_AUTHORIZED_KEYS_DIR",
-    "SSH_CONFIG",
-    "SSH_LOGIN_CONFIG",
-    "SUDOERS_DIRECTORY",
+    "SSH_HOST_KEY",
+    "SSH_HOST_KEY_PUB",
+    "SSH_KEYGEN_SCRIPT",
+    "SSH_LOGIN_HOME",
+    "SSH_ROOT_AUTHORIZED_KEYS",
     "SshAccess",
     "StaticAddress",
     "TEE_HYPERVISOR_CLOCKS",

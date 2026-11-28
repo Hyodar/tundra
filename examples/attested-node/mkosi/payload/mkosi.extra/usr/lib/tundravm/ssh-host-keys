@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+mkdir -p -m 0700 /etc/dropbear
+/usr/bin/dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key >/dev/null
+chmod 0600 /etc/dropbear/dropbear_ed25519_host_key
+/usr/bin/dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key | grep '^ssh-' > /etc/dropbear/dropbear_ed25519_host_key.pub
+chmod 0644 /etc/dropbear/dropbear_ed25519_host_key.pub

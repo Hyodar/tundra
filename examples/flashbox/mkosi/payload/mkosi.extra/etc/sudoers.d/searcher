@@ -1,7 +1,0 @@
-# tundravm Login searcher: its root commands, nothing else
-searcher ALL=(root) NOPASSWD: /usr/bin/systemctl reboot
-searcher ALL=(root) NOPASSWD: /usr/bin/systemctl restart lighthouse.service
-searcher ALL=(root) NOPASSWD: /usr/bin/mode-switch status
-searcher ALL=(root) NOPASSWD: /usr/bin/mode-switch to production
-searcher ALL=(root) NOPASSWD: /usr/bin/mode-switch to stopped
-searcher ALL=(root) NOPASSWD: /usr/bin/mode-switch to maintenance

@@ -24,7 +24,9 @@ TOOL_PROGRAMS: Mapping[str, Mapping[str, str]] = {
     },
     "image-metrics": {"systemctl": "systemd"},
     "key-gen": {},
+    "logincli": {},
     "mode-switch": {"nft": "nftables"},
+    "ops-exec": {},
     "secret-fetch": {},
     "tdxs": {},
 }

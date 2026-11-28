@@ -254,7 +254,7 @@ table inet filter {
 		icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
 		udp sport 67 udp dport 68 accept comment "DHCPv4 replies"
 		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment "DHCPv6 replies"
-		tcp dport 22 accept comment "ssh.service"
+		tcp dport 22 accept comment "dropbear.service"
 		tcp dport 8745 accept comment "attested-endpoint"
 	}
 	chain forward {
@@ -292,7 +292,7 @@ table inet filter {
 == staging/mkosi.extra/etc/tdx/secrets.yaml
 listen: "0.0.0.0:8745"
 quote_socket: "/var/tdxs.sock"
-ssh_host_keys: "/etc/ssh/ssh_host_*_key.pub"
+ssh_host_keys: "/etc/dropbear/dropbear_*_host_key.pub"
 instance_key: "/run/tundravm/instance-key.pub"
 mode_file: "/run/tundravm/mode"
 ssh:

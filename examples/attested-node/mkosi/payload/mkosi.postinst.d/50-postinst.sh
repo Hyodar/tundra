@@ -49,7 +49,7 @@ mkosi-chroot systemctl enable tundravm-volume-owner.service
 mkosi-chroot systemctl enable tundravm-endpoint.service
 mkosi-chroot systemctl enable tundravm-generated-jwt.service
 mkosi-chroot systemctl enable ssh-host-keys.service
-mkosi-chroot systemctl enable ssh.service
+mkosi-chroot systemctl enable dropbear.service
 mkosi-chroot systemctl enable attested-tls-8546-key.service
 mkosi-chroot systemctl enable attested-tls-8546.service
 mkosi-chroot systemctl enable nftables.service
@@ -83,7 +83,7 @@ ln -sf "/usr/lib/systemd/system/tundravm-volume-owner.service" "$BUILDROOT/etc/s
 ln -sf "/usr/lib/systemd/system/tundravm-endpoint.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/tundravm-endpoint.service"
 ln -sf "/usr/lib/systemd/system/tundravm-generated-jwt.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/tundravm-generated-jwt.service"
 ln -sf "/usr/lib/systemd/system/ssh-host-keys.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/ssh-host-keys.service"
-ln -sf "/usr/lib/systemd/system/ssh.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/ssh.service"
+ln -sf "/usr/lib/systemd/system/dropbear.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/dropbear.service"
 ln -sf "/usr/lib/systemd/system/attested-tls-8546-key.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/attested-tls-8546-key.service"
 ln -sf "/usr/lib/systemd/system/nftables.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/nftables.service"
 ln -sf "/usr/lib/systemd/system/egress-resolve.timer" "$BUILDROOT/etc/systemd/system/minimal.target.wants/egress-resolve.timer"

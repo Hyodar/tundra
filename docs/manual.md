@@ -126,12 +126,12 @@ Import everything for everyday image authoring from top-level `tundravm`, or fro
 
 ### Restricted SSH logins
 
-`Image(..., ssh=Login("tenant", owner=True, commands={...}))` creates a non-root account with no shell, no forwarding, and a compiled Go CLI (`/usr/libexec/tundravm/cli/<name>`) as its `ForceCommand`:
+`Image(..., ssh=Login("tenant", owner=True, commands={...}))` runs Dropbear (`dropbear-bin`, `NoNewPrivileges=yes`, `RestrictSUIDSGID=yes`) and creates a non-root account with no shell, no forwarding, and the shared static Go dispatcher (`/usr/libexec/tundravm/logincli`) reading the login's measured manifest (`/etc/tundravm/cli/<name>.json`):
 
 - `Command.tail(path)`, `Command.reboot()`, and `Command.shell()` cover common operations; custom commands take `Command(["/usr/bin/app", CommandParam.int("--n", ...).arg(), ...])` (or `params=` + `{{name}}` templates).
-- `sudo=True` generates exact `/etc/sudoers.d/<name>` lines (capped at 64 lines; validated with `visudo`).
-- `modes=["maintenance"]` restricts a command to specific firewall modes; `dev=True` compiles it only into development builds.
-- `shell="/usr/bin/bash"` is the escape hatch (warns `ssh-login-shell` in production, never gets sudo).
+- `sudo=True` runs the command as root via `tundravm-ops.service` (`ops-exec`) over `/run/tundravm/ops.sock` (`SO_PEERCRED`, bounded binary wire protocol) reading the same measured `/etc/tundravm/cli/<name>.json` manifests at startup — eliminating setuid `sudo` and `/etc/sudoers.d` completely (root commands run non-interactively with `/dev/null` stdin and streamed stdout/stderr).
+- `modes=["maintenance"]` restricts a command to specific firewall modes (enforced on the privileged `ops-exec` side for root commands too); `dev=True` includes it only in development builds' manifests.
+- `shell="/usr/bin/bash"` is the escape hatch (warns `ssh-login-shell` in production, never gets privileged commands).
 
 ### Containers
 

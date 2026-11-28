@@ -251,8 +251,8 @@ def test_dev_access_joins_the_control_plane_sshd_instead_of_a_second_one() -> No
     key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@host"
     image = stack(dev=DevAccess(ssh_keys=[key]))
     dev = plan(image, "dev")
-    assert key in dev.file("/etc/ssh/authorized_keys.d/root").text
-    assert "/etc/ssh/authorized_keys.d/root" not in plan(image, "production").files
+    assert key in dev.file("/root/.ssh/authorized_keys").text
+    assert "/root/.ssh/authorized_keys" not in plan(image, "production").files
     with pytest.raises(ValidationError, match="does not exist"):
         DevAccess(ssh_keys=["missing.pub"]).public_keys()
 

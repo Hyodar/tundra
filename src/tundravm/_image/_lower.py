@@ -27,7 +27,11 @@ from tundravm._platforms.gcp import KERNEL_PATCH as GCP_KERNEL_PATCH
 from tundravm.declarative import model as dm
 from tundravm.declarative._network import EGRESS_RESOLVE_UNIT
 from tundravm.declarative.systemd import Hardening, target_unit
-from tundravm.declarative.utils import SSH_AUTHORIZED_KEYS_DIR, Backports
+from tundravm.declarative.utils import (
+    DROPBEAR_UNIT,
+    SSH_ROOT_AUTHORIZED_KEYS,
+    Backports,
+)
 from tundravm.errors import ValidationError
 from tundravm.models import inrelease_variable
 
@@ -1037,18 +1041,42 @@ class _Lowering:
         """``dev=DevAccess(...)`` as a non-production profile.
 
         When the image already runs SSH for its control plane, the dev keys join it
-        (``authorized_keys.d/root``) instead of a second ``sshd``."""
+        (``/root/.ssh/authorized_keys``) instead of a second Dropbear instance."""
         dev = self.image.dev
         assert dev is not None
         switched, switched_in = self.switch(
             _forms([self.image.observability, *self.developed()], local=False), (False, True)
         )
         items: list[dm.Declaration | dm.Fragment] = list(switched_in)
+        extra_changes: list[dm.Edit | dm.Remove] = []
         if self.runtime.control_plane:
             keys = dev.public_keys()
             if keys:
-                text = "".join(f"{key}\n" for key in keys)
-                items.append(dm.File.text(f"{SSH_AUTHORIZED_KEYS_DIR}/root", text))
+                no_fwd = "no-port-forwarding,no-agent-forwarding,no-X11-forwarding"
+                text = "".join(f"{no_fwd} {key}\n" for key in keys)
+                items.append(dm.File.text(SSH_ROOT_AUTHORIZED_KEYS, text, mode=0o600))
+                if not self.runtime.root_delivery:
+                    from tundravm.components.access import SshAccess
+                    from tundravm.declarative import utils as du
+
+                    ssh = self.runtime.ssh
+                    if isinstance(ssh, SshAccess) and not ssh.keys:
+                        has_ops = any(login.development().has_root_commands for login in ssh.logins)
+                        dev_ssh = du.SshAccess(
+                            port=ssh.listen_port,
+                            authorized_keys=keys,
+                            from_secrets=False,
+                            logins=tuple(login.development() for login in ssh.logins),
+                        )
+                        dropbear_ref = dm.Unit.ref(DROPBEAR_UNIT)
+                        switched = [
+                            c
+                            for c in switched
+                            if not (isinstance(c, dm.Edit) and c.target == dropbear_ref)
+                        ]
+                        extra_changes.append(
+                            dropbear_ref.edit(content=dev_ssh.unit_text(with_ops=has_ops))
+                        )
             for tool in dev.tools():
                 assert isinstance(tool, dm.Fragment)
                 items.append(tool)
@@ -1065,7 +1093,7 @@ class _Lowering:
             DEV_PROFILE,
             inherits=BASE_PROFILE,
             add=dm.Fragment(DEV_PROFILE, items=tuple(items)),
-            changes=(*switched, *runtime, *egress),
+            changes=(*switched, *extra_changes, *runtime, *egress),
             release=False,
         )
 

@@ -144,7 +144,6 @@ if TYPE_CHECKING:
         EgressRule,
         Firewall,
     )
-    from tundravm.declarative.utils import Command, Login
 
 UNIT = "tundravm-probe.service"
 SCRIPT_PATH = "/usr/lib/tundravm/probe"
@@ -767,43 +766,31 @@ def _metadata(items: Sequence[Declaration], glue: Sequence[Declaration]) -> list
 
 
 def _logins(items: Sequence[Declaration]) -> Iterator[Check]:
-    """``login:NAME`` for each ``Login``'s ``sshd_config.d`` file in *items*, ``menu:NAME``
-    for each with commands, and ``ssh:root`` where sshd lets root in by no key."""
-    from tundravm._source import TreeGoBuild
-    from tundravm.declarative.model import Build, File
+    """``login:NAME`` for each ``Login`` account in *items*, ``menu:NAME`` for each with a
+    CLI manifest, and ``ssh:root`` where Dropbear refuses root logins (``-w``)."""
+    import json as _json
+
+    from tundravm.declarative.model import File, Unit, User
     from tundravm.declarative.utils import (
-        SSH_AUTHORIZED_KEYS_DIR,
-        SSH_CONFIG,
-        SSH_LOGIN_CONFIG,
-        SUDOERS_DIRECTORY,
-        Login,
+        DROPBEAR_UNIT,
+        LOGIN_CLI,
+        LOGIN_CLI_CONFIG,
+        OPS_UNIT,
     )
 
     files = {item.path: item for item in items if isinstance(item, File)}
-    programs = {
-        item.using.origin.name: item.using.origin
-        for item in items
-        if isinstance(item, Build)
-        and isinstance(item.using, TreeGoBuild)
-        and isinstance(item.using.origin, Login)
-    }
-    prefix, _, suffix = SSH_LOGIN_CONFIG.partition("{name}")
-    for path, item in files.items():
-        if not (path.startswith(prefix) and path.endswith(suffix)):
+    units = {item.name: item for item in items if isinstance(item, Unit)}
+
+    for item in items:
+        if not isinstance(item, User) or not item.owner or not item.owner.startswith("Login("):
             continue
-        name = path[len(prefix) : -len(suffix)]
-        config = item.content if isinstance(item.content, str) else ""
-        forced = next(
-            (line.split(None, 1)[1] for line in config.splitlines() if "ForceCommand" in line),
-            "none",
-        )
-        sudoers = f"{SUDOERS_DIRECTORY}/{name}"
-        keys = files.get(f"{SSH_AUTHORIZED_KEYS_DIR}/{name}")
+        name = item.name
+        shell = item.shell
+        key_path = f"{item.home}/.ssh/authorized_keys" if item.home else "-"
+        keys = files.get(key_path)
         text = keys.content if keys is not None and isinstance(keys.content, str) else ""
         options = text.split(" ssh-", 1)[0] if text else "-"
-        what = [f"{name} exists, password locked", f"sshd forces {forced}, no forwarding"]
-        if sudoers in files:
-            what.append(f"{sudoers} parses")
+        what = [f"{name} exists, password locked", f"shell is {shell}"]
         if options != "-":
             what.append(f"its keys carry {options}")
         yield Check(
@@ -813,72 +800,86 @@ def _logins(items: Sequence[Declaration]) -> Iterator[Check]:
                 [
                     "probe_login",
                     name,
-                    sudoers if sudoers in files else "-",
+                    _quote(shell),
+                    _quote(key_path),
                     _quote(options),
-                    _quote(forced),
                 ]
             ),
             "login",
             ("ssh-host-keys.service",),
         )
-        login = programs.get(name)
-        if login is not None:
-            developed = "PermitTTY yes" in config
-            yield _menu(login.development() if developed else login, sudoers in files)
-    sshd = files.get(SSH_CONFIG)
-    if sshd is not None and "PermitRootLogin no\n" in str(sshd.content):
+        manifest_path = LOGIN_CLI_CONFIG.format(name=name)
+        manifest_file = files.get(manifest_path)
+        if manifest_file is not None and isinstance(manifest_file.content, str):
+            data = _json.loads(manifest_file.content)
+            commands = data.get("commands", [])
+            has_ops = any(cmd.get("root") for cmd in commands)
+            yield _menu_from_manifest(name, LOGIN_CLI, manifest_path, commands, has_ops, OPS_UNIT)
+
+    dropbear = units.get(DROPBEAR_UNIT)
+    if dropbear is not None and isinstance(dropbear.content, str) and " -w" in dropbear.content:
         yield Check(
             "ssh:root",
-            "sshd refuses root; root has no authorized keys",
+            "dropbear refuses root (-w); root has no authorized keys",
             "probe_no_root",
             "noroot",
             ("ssh-host-keys.service",),
         )
 
 
-def _menu(login: Login, sudo: bool) -> Check:
-    """``menu:NAME``: what the login's program lists and refuses as the login, and the sudo
-    lines."""
-    from tundravm.declarative.utils import SUDOERS_DIRECTORY
+def _menu_from_manifest(
+    name: str,
+    program_path: str,
+    manifest_path: str,
+    commands: Sequence[Mapping[str, object]],
+    has_ops: bool,
+    ops_unit: str,
+) -> Check:
+    """``menu:NAME``: what static ``logincli`` lists and refuses as the login, and ``ops.sock``."""
+    from tundravm.declarative.utils import OPS_GROUP, OPS_SOCKET
 
-    name, path = login.name, str(login.program_path)
-    bad = next(filter(None, (_over(n, c) for n, c in login.entries)), "-")
-    names = [entry for entry, _ in login.entries]
-    what = [f"{path} root:root 0755", f"lists {', '.join(names)}", "refuses sh"]
+    names = [str(cmd["name"]) for cmd in commands]
+    bad = next(filter(None, (_over_spec(cmd) for cmd in commands)), "-")
+    what = [
+        f"{program_path} root:root 0755",
+        f"{manifest_path} root:root 0644",
+        f"lists {', '.join(names)}",
+        "refuses sh",
+    ]
     if bad != "-":
         what.append(f"refuses {bad!r}")
-    if sudo:
-        what.append(f"sudo -l -U {name} lists only {SUDOERS_DIRECTORY}/{name}")
-    sudoers = f"{SUDOERS_DIRECTORY}/{name}" if sudo else "-"
-    call = ["probe_menu", name, path, sudoers, _quote(bad), *names]
-    return Check(
-        f"menu:{name}", "; ".join(what), " ".join(call), "menu", ("ssh-host-keys.service",)
-    )
+    if has_ops:
+        what.append(f"{OPS_SOCKET} root:{OPS_GROUP} 0660")
+    ops = OPS_SOCKET if has_ops else "-"
+    after = ("ssh-host-keys.service", ops_unit) if has_ops else ("ssh-host-keys.service",)
+    call = ["probe_menu", name, program_path, manifest_path, ops, _quote(bad), *names]
+    return Check(f"menu:{name}", "; ".join(what), " ".join(call), "menu", after)
 
 
-def _over(name: str, command: Command) -> str | None:
-    """A request for *command* whose first int is one above its bound, every other value
-    in its domain; ``None`` when it takes no int or a value no request can name."""
-    words, over = [name], False
-    for param in command.params:
-        low, high = _bounds(param.type.usage()) if param.kind == "int" else (0, 0)
-        if param.kind == "int" and not over:
-            words += [param.name, str(high + 1)] if param.option else [str(high + 1)]
+def _over_spec(cmd: Mapping[str, object]) -> str | None:
+    """A request for *cmd* whose first int is one above its bound."""
+    params = cmd.get("params") or ()
+    assert isinstance(params, Sequence)
+    words, over = [str(cmd["name"])], False
+    for param in params:
+        assert isinstance(param, Mapping)
+        kind = str(param.get("kind", ""))
+        option = str(param.get("option", ""))
+        if kind == "int" and not over:
+            high = int(param["max"])
+            words += [option, str(high + 1)] if option else [str(high + 1)]
             over = True
-        elif param.option:
+        elif option:
             continue
-        elif param.kind == "int":
-            words.append(str(low))
-        elif param.kind == "str":
-            words.append(param.type.usage().split("|")[0])
+        elif kind == "int":
+            words.append(str(int(param["min"])))
+        elif kind == "choices":
+            choices = param.get("choices") or ()
+            assert isinstance(choices, Sequence)
+            words.append(str(choices[0]))
         else:
             return None
     return " ".join(words) if over else None
-
-
-def _bounds(usage: str) -> tuple[int, int]:
-    low, _, high = usage.partition("-")
-    return int(low), int(high)
 
 
 def _resolver_name(file: object) -> str:
@@ -2101,53 +2102,44 @@ probe_root() {{
 """,  # noqa: E501
     "login": """\
 probe_login() {
-    if ! entry=$(getent shadow "$1"); then
-        fail "no user $1: the image's useradd for it did not run; read the build log"
+    name=$1 want_shell=$2 keys=$3 options=$4
+    if ! entry=$(getent shadow "$name"); then
+        fail "no user $name: the image's useradd for it did not run; read the build log"
         return
     fi
     hash=$(echo "$entry" | cut -d: -f2)
     case $hash in
         '!'* | '*'*) ;;
-        *) fail "$1 has a password: a login has none; something set one (chpasswd, usermod -p)"; return ;;
+        *) fail "$name has a password: a login has none; something set one (chpasswd, usermod -p)"; return ;;
     esac
-    if [ "$2" != - ] && ! said=$(visudo -c -f "$2" 2>&1); then
-        fail "visudo -c -f $2: $(echo "$said" | tail -n 1): sudo refuses the file, so no rule runs"
+    shell=$(getent passwd "$name" | cut -d: -f7)
+    if [ "$shell" != "$want_shell" ]; then
+        fail "$name shell is '$shell', declared '$want_shell'"
         return
     fi
-    if ! effective=$(sshd -T -C "user=$1,host=probe,addr=127.0.0.1" 2>&1); then
-        fail "sshd -T: $(echo "$effective" | tail -n 1)"
-        return
-    fi
-    forced=$(echo "$effective" | sed -n 's/^forcecommand //p')
-    if [ "$forced" != "$4" ]; then
-        fail "sshd forces '$forced' for $1, declared '$4': another sshd_config.d file overrides its Match block"
-        return
-    fi
-    if ! echo "$effective" | grep -qx 'disableforwarding yes'; then
-        fail "sshd lets $1 forward: another sshd_config.d file overrides its Match block"
-        return
-    fi
-    keys=/etc/ssh/authorized_keys.d/$1
-    if [ "$3" != - ] && [ -e "$keys" ]; then
+    if [ "$options" != - ] && [ "$keys" != - ] && [ -e "$keys" ]; then
         while read -r line; do
             case $line in
-                "$3 "*) ;;
-                *) fail "a key in $keys lacks '$3': the file is not the one the image declares"; return ;;
+                "$options "*) ;;
+                *) fail "a key in $keys lacks '$options': the file is not the one the image declares"; return ;;
             esac
         done <"$keys"
     fi
-    parsed=
-    [ "$2" = - ] || parsed="; $2 parses"
-    ok "password locked; sshd forces $4, no forwarding$parsed"
+    ok "password locked; shell is $want_shell"
 }
 """,  # noqa: E501
     "menu": """\
 probe_menu() {
-    name=$1 file=$2 sudoers=$3 bad=$4
-    shift 4
+    name=$1 file=$2 manifest=$3 ops=$4 bad=$5
+    shift 5
     said=$(stat -c '%U:%G %a' "$file" 2>&1)
     if [ "$said" != "root:root 755" ]; then
         fail "$file is $said, not root:root 755: the login could change its own program"
+        return
+    fi
+    msaid=$(stat -c '%U:%G %a' "$manifest" 2>&1)
+    if [ "$msaid" != "root:root 644" ]; then
+        fail "$manifest is $msaid, not root:root 644"
         return
     fi
     as_login() { setpriv --reuid "$name" --regid "$name" --init-groups env -i SSH_ORIGINAL_COMMAND="$1" "$file" 2>&1; }
@@ -2169,27 +2161,26 @@ probe_menu() {
         fail "$file as $name ran '$bad', outside its bounds: $said"
         return
     fi
-    sudo=
-    if [ "$sudoers" != - ]; then
-        got=$(sudo -n -l -U "$name" 2>&1 | sed -n 's/^ *(root) //p')
-        want=$(sed -n "s/^$name ALL=(root) //p" "$sudoers")
-        if [ "$got" != "$want" ]; then
-            fail "sudo -l -U $name lists '$got', $sudoers holds '$want'"
+    ops_note=
+    if [ "$ops" != - ]; then
+        if [ ! -S "$ops" ]; then
+            fail "$ops missing: tundravm-ops.service is not listening"
             return
         fi
-        sudo="; sudo -l lists its $(printf '%s\\n' "$want" | grep -c .) lines and no other"
+        osaid=$(stat -c '%U:%G %a' "$ops" 2>&1)
+        if [ "$osaid" != "root:tundravm-ops 660" ]; then
+            fail "$ops is $osaid, not root:tundravm-ops 660"
+            return
+        fi
+        ops_note="; $ops root:tundravm-ops 0660"
     fi
-    ok "$file root:root 0755; lists $*; refuses sh${bad:+ and '$bad'}$sudo"
+    ok "$file root:root 0755; lists $*; refuses sh${bad:+ and '$bad'}$ops_note"
 }
 """,  # noqa: E501
     "noroot": """\
 probe_no_root() {
-    if ! effective=$(sshd -T -C "user=root,host=probe,addr=127.0.0.1" 2>&1); then
-        fail "sshd -T: $(echo "$effective" | tail -n 1)"
-        return
-    fi
-    if ! echo "$effective" | grep -qx 'permitrootlogin no'; then
-        fail "sshd lets root in ($(echo "$effective" | grep '^permitrootlogin')): another sshd_config.d file overrides SshAccess's"
+    if ! grep -q -- ' -w' /usr/lib/systemd/system/dropbear.service 2>/dev/null; then
+        fail "dropbear.service lacks -w: root login is not disabled"
         return
     fi
     for keys in /root/.ssh/authorized_keys /etc/ssh/authorized_keys.d/root; do
@@ -2198,7 +2189,7 @@ probe_no_root() {
             return
         fi
     done
-    ok "sshd says permitrootlogin no; no authorized_keys for root"
+    ok "dropbear runs with -w; no authorized_keys for root"
 }
 """,  # noqa: E501
     "firewall-mode": """\

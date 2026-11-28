@@ -1071,6 +1071,12 @@ Login(
 
 An account other than root that logs in over SSH into its commands: `Login("tenant", keys=[...], help="run the app", commands={"status": Command(runs=["/usr/bin/app-status"])})`.
 
+| Member | Does |
+|---|---|
+| `Login.cli_config_path` | `/etc/tundravm/cli/<name>.json`, or `None` for a shell login. |
+| `Login.has_root_commands` | Whether this build of the login has any `sudo=True` commands. |
+| `Login.home_dir` | The login's home directory: `/home/<name>` when `home=True`, else a root-owned directory under `/etc/tundravm/ssh/<name>` so Dropbear reads `~/.ssh/authorized_keys`. |
+
 ### `ParamType`
 
 *class*
@@ -1079,12 +1085,12 @@ An account other than root that logs in over SSH into its commands: `Login("tena
 ParamType()
 ```
 
-The domain of a `CommandParam`: how the generated program checks a value, what a root command's sudoers line admits, and how the help spells it.
+The domain of a `CommandParam`: how `logincli` and `ops-exec` check a value, what a privileged command admits, and how the help spells it.
 
 | Member | Does |
 |---|---|
-| `ParamType.check() -> str` | A Go expression over the string `value` yielding an `error`: `Match(value, "^[0-9a-f]{64}$")`. |
-| `ParamType.pattern() -> str \| None` | The anchored regular expression a root command's sudoers line admits the value with (`^[0-9a-f]{64}$`), or `None` for a type sudo cannot take. |
+| `ParamType.check() -> str` | A single call expression over `value`: `Match(value, "^[0-9a-f]{64}$")`, `Int(value, low, high)`, or `OneOf(value, "a", "b")`. |
+| `ParamType.pattern() -> str \| None` | The anchored regular expression a root command admits the value with (`^[0-9a-f]{64}$`), or `None` for a type privileged commands refuse. |
 
 ### `SshAccess`
 
@@ -1105,7 +1111,7 @@ Root logs in over SSH with a public key, and with nothing else.
 | Member | Does |
 |---|---|
 | `SshAccess.logins` | Every `Login`, in the order given. |
-| `SshAccess.port` | The port `sshd` listens on. |
+| `SshAccess.port` | The port Dropbear listens on. |
 
 ## tundravm.components.container
 

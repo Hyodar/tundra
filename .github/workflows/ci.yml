@@ -69,9 +69,7 @@ jobs:
         # tools/ is its own module, so its packages are ./... from there (go test ./tools/...
         # from the root has no module to resolve them in).
         working-directory: tools
-        run: |
-          go test ./...
-          go test -tags dev ./logincli
+        run: go test ./...
 
       - name: Check the attested node image and its committed tree
         # The example ships no lockfile, so source-unpinned warnings are expected; errors

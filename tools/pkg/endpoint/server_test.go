@@ -356,8 +356,13 @@ func TestADeliveryLandsInEveryTargetOrInNone(t *testing.T) {
 
 func TestAnSSHKeyForALoginLandsInItsFileAndNotRoots(t *testing.T) {
 	f := start(t)
-	f.server.cfg.SSH = &SSHConfig{Login: "tenant"}
-	f.server.cfg.LoginKeys = filepath.Join(f.dir, "authorized_keys.d")
+	path := filepath.Join(f.dir, "ssh", "tenant", ".ssh", "authorized_keys")
+	f.server.cfg.SSH = &SSHConfig{
+		Login:          "tenant",
+		AuthorizedKeys: path,
+		Command:        "/usr/libexec/tundravm/logincli",
+	}
+	f.server.cfg.LoginKeys = filepath.Join(f.dir, "ssh")
 	bob := filepath.Join(f.dir, "containers", "bob", "keys")
 	f.server.cfg.Containers = []Container{
 		{Name: "bob", Port: 10022, HostKeys: filepath.Join(f.dir, "none", "*.pub"), Keys: bob, Owner: true},
@@ -371,20 +376,21 @@ func TestAnSSHKeyForALoginLandsInItsFileAndNotRoots(t *testing.T) {
 	if status, body := f.post(c, "/ssh-key", map[string]string{"nonce": nonce(14), "key": "ssh-ed25519 AAAAop op@host"}); status != http.StatusOK {
 		t.Fatalf("ssh-key: %d %s", status, body)
 	}
-	path := filepath.Join(f.dir, "authorized_keys.d", "tenant")
 	keys, _ := os.ReadFile(path)
 	info, err := os.Stat(path)
 	must(t, err)
-	if string(keys) != "restrict ssh-ed25519 AAAAop\n" || info.Mode().Perm() != 0o644 {
-		t.Fatalf("%s is %q mode %v", path, keys, info.Mode())
+	want := `restrict,command="/usr/libexec/tundravm/logincli" ssh-ed25519 AAAAop` + "\n"
+	if string(keys) != want || info.Mode().Perm() != 0o644 {
+		t.Fatalf("%s is %q mode %v; want %q", path, keys, info.Mode(), want)
 	}
 	f.server.cfg.SSH.Pty = true
 	must(t, f.server.writeSSHKey("ssh-ed25519 AAAAop"))
-	if keys, _ := os.ReadFile(path); string(keys) != "restrict,pty ssh-ed25519 AAAAop\n" {
-		t.Fatalf("with pty: %s is %q", path, keys)
+	wantPty := keyRestrictions + `,command="/usr/libexec/tundravm/logincli" ssh-ed25519 AAAAop` + "\n"
+	if keys, _ := os.ReadFile(path); string(keys) != wantPty {
+		t.Fatalf("with pty: %s is %q; want %q", path, keys, wantPty)
 	}
-	if _, err := os.Stat(filepath.Join(f.dir, "ssh")); !os.IsNotExist(err) {
-		t.Fatalf("root's ssh directory was made: %v", err)
+	if _, err := os.Stat(filepath.Join(f.dir, "ssh", "authorized_keys")); !os.IsNotExist(err) {
+		t.Fatalf("root's authorized_keys was made: %v", err)
 	}
 	if owned, _ := os.ReadFile(filepath.Join(bob, "authorized_keys")); string(owned) != "restrict ssh-ed25519 AAAAop\n" {
 		t.Fatalf("the owner container's keys are %q", owned)
@@ -392,7 +398,7 @@ func TestAnSSHKeyForALoginLandsInItsFileAndNotRoots(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.dir, "eve")); !os.IsNotExist(err) {
 		t.Fatalf("a container without owner took the key: %v", err)
 	}
-	for _, bad := range []SSHConfig{{Login: "Root"}, {Login: "tenant", Dir: "/root/.ssh"}} {
+	for _, bad := range []SSHConfig{{Login: "Root"}, {Login: "tenant", Dir: "/root/.ssh"}, {Login: "tenant", AuthorizedKeys: "rel/path"}} {
 		cfg := Config{QuoteSocket: "/x", SSH: &bad}
 		if cfg.Validate() == nil {
 			t.Errorf("Validate accepted ssh %+v", bad)

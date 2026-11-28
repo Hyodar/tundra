@@ -1,0 +1,106 @@
+{
+  "login": "tenant",
+  "help": "read the greeter",
+  "commands": [
+    {
+      "name": "greeting",
+      "help": "the greeting",
+      "runs": [
+        "/usr/bin/cat",
+        "/etc/greeter/greeting"
+      ]
+    },
+    {
+      "name": "logs",
+      "help": "the greeter's last lines",
+      "root": true,
+      "params": [
+        {
+          "name": "lines",
+          "kind": "int",
+          "min": 1,
+          "max": 1000
+        }
+      ],
+      "runs": [
+        "/usr/bin/journalctl",
+        "--unit",
+        "greeter.service",
+        "--lines",
+        {
+          "parts": [
+            {
+              "param": "lines"
+            }
+          ]
+        },
+        "--no-pager",
+        "--output",
+        "cat"
+      ]
+    },
+    {
+      "name": "seen",
+      "help": "whether the greeting holds a digest",
+      "root": true,
+      "params": [
+        {
+          "name": "digest",
+          "kind": "pattern",
+          "pattern": "^[0-9a-f]{64}$",
+          "usage": "64 hex digits",
+          "help": "a sha256 in hex"
+        }
+      ],
+      "runs": [
+        "/usr/bin/grep",
+        "--count",
+        "--fixed-strings",
+        {
+          "parts": [
+            {
+              "param": "digest"
+            }
+          ]
+        },
+        "/etc/greeter/greeting"
+      ]
+    },
+    {
+      "name": "switch",
+      "help": "switch the firewall mode",
+      "root": true,
+      "params": [
+        {
+          "name": "mode",
+          "kind": "choices",
+          "choices": [
+            "production",
+            "maintenance"
+          ]
+        }
+      ],
+      "runs": [
+        "/usr/bin/mode-switch",
+        "to",
+        {
+          "parts": [
+            {
+              "param": "mode"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "web",
+      "help": "whether web runs",
+      "root": true,
+      "runs": [
+        "/usr/bin/systemctl",
+        "is-active",
+        "web"
+      ]
+    }
+  ]
+}

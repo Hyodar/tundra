@@ -23,7 +23,6 @@ DEVTOOLS_PACKAGES: tuple[str, ...] = (
     "iputils-ping",
     "net-tools",
     "netcat-openbsd",
-    "openssh-server",
     "socat",
     "strace",
     "tcpdump",
@@ -72,6 +71,9 @@ NETWORK_LOGIN_SCRIPT = """
 # Enable password authentication for dropbear (remove restrictive flags)
 if [ -f "$BUILDROOT/etc/default/dropbear" ]; then
     sed -i 's/ -s//g; s/ -w//g; s/ -g//g' "$BUILDROOT/etc/default/dropbear"
+fi
+if [ -f "$BUILDROOT/usr/lib/systemd/system/dropbear.service" ]; then
+    sed -i 's/ -s//g; s/ -w//g; s/ -g//g' "$BUILDROOT/usr/lib/systemd/system/dropbear.service"
 fi
 
 # Enable password authentication for openssh

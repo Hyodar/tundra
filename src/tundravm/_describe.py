@@ -1030,7 +1030,6 @@ _STEPS = {
 
 _LOGIN_STEPS = {
     "keys": "makes the directory {login}'s delivered keys go in",
-    "sudoers": "checks {login}'s sudoers file with visudo",
 }
 """The build steps of a ``Login`` (``ssh-login-NAME-keys``), by what each does."""
 
@@ -1097,7 +1096,7 @@ def _step(name: str | None, script: str, phase: str, strip: str, gcp: Any) -> st
     if name in _STEPS:
         step = _STEPS[name]
         return f"{step}, which logs in over SSH too" if NETWORK_LOGIN_SCRIPT in script else step
-    login = re.fullmatch(r"ssh-login-(.+)-(keys|sudoers)", name)
+    login = re.fullmatch(r"ssh-login-(.+)-(keys)", name)
     if login is not None:
         return _LOGIN_STEPS[login.group(2)].format(login=login.group(1))
     if name.startswith("apt-"):

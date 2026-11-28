@@ -78,9 +78,7 @@ def test_the_prover_compiles_to_a_tree_mkosi_resolves(prover_file: Path, tmp_pat
     assert list(summary) == ["default-initrd", "payload", "main"]
     assert summary["payload"]["Format"] == "disk"  # RootFS.verity()
     assert summary["payload"]["Release"] == "trixie"
-    assert {"cryptsetup", "socat", "openssl", "openssh-server"} <= set(
-        summary["payload"]["Packages"]
-    )
+    assert {"cryptsetup", "socat", "openssl", "dropbear-bin"} <= set(summary["payload"]["Packages"])
     dev = by_image(mkosi_summary(tree, "--profile=dev"))
     assert dev["payload"]["ImageId"] == "prover-dev"
     repart = sorted(p.name for p in (tree / "mkosi.repart").iterdir())

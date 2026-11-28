@@ -17,7 +17,7 @@ from tundravm.builds import Build
 from tundravm.cli import EXIT_ERROR, EXIT_OK
 
 FLASHBOX = Path(__file__).parents[2] / "examples" / "flashbox" / "mkosi"
-LOGIN = "payload/mkosi.extra/etc/ssh/sshd_config.d/60-tundravm-login-{name}.conf"
+LOGIN = "payload/mkosi.extra/etc/tundravm/cli/{name}.json"
 CONTAINER = "mkosi.images/bob/mkosi.extra/etc/ssh/tundravm/sshd_config"
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 STRICT = (
