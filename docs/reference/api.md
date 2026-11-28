@@ -1539,26 +1539,26 @@ Google Cloud Secret Manager source, authenticated via the GCP instance metadata 
 GeneratedKey(
     name: str,
     *,
-    method: GeneratedKeyMethod = 'hex',
+    method: GeneratedKeyMethod,
     bytes: int | None = None,
     curve: EcdsaCurve | None = None,
     bits: RsaBits | None = None,
 )
 ```
 
-A key or secret the image makes fresh at boot on tmpfs instead of having it delivered: `GeneratedKey("jwt")`.
+A key or secret the image makes fresh at boot on tmpfs instead of having it delivered: `GeneratedKey.hex("jwt", bytes=32)`.
 
 | Member | Does |
 |---|---|
 | `GeneratedKey.arg(prefix: str) -> CredentialArg` | `<prefix>${CREDENTIALS_DIRECTORY}/<name>` as an argv word that binds this key. |
-| `GeneratedKey.base64(name: str, *, bytes: int = 32) -> GeneratedKey` | *bytes* random bytes encoded as single-line standard base64. |
-| `GeneratedKey.ecdsa(name: str, *, curve: EcdsaCurve = 'p256') -> GeneratedKey` | An ECDSA private key in PKCS#8 PEM format on *curve* (`p256`, `p384`, `secp256k1`). |
+| `GeneratedKey.base64(name: str, *, bytes: int) -> GeneratedKey` | *bytes* random bytes encoded as single-line standard base64. |
+| `GeneratedKey.ecdsa(name: str, *, curve: EcdsaCurve) -> GeneratedKey` | An ECDSA private key in PKCS#8 PEM format on *curve* (`p256`, `p384`, `secp256k1`). |
 | `GeneratedKey.ed25519(name: str) -> GeneratedKey` | An Ed25519 private key in PKCS#8 PEM format. |
-| `GeneratedKey.hex(name: str, *, bytes: int = 32) -> GeneratedKey` | *bytes* random bytes encoded as lowercase hex without a trailing newline. |
+| `GeneratedKey.hex(name: str, *, bytes: int) -> GeneratedKey` | *bytes* random bytes encoded as lowercase hex without a trailing newline. |
 | `GeneratedKey.path` | Where a bound service reads it: `${CREDENTIALS_DIRECTORY}/<name>`, an argv word. |
-| `GeneratedKey.raw(name: str, *, bytes: int = 32) -> GeneratedKey` | *bytes* raw binary random bytes. |
+| `GeneratedKey.raw(name: str, *, bytes: int) -> GeneratedKey` | *bytes* raw binary random bytes. |
 | `GeneratedKey.ready` | "This boot's value exists": what a bound service requires. |
-| `GeneratedKey.rsa(name: str, *, bits: RsaBits = 3072) -> GeneratedKey` | An RSA private key in PKCS#8 PEM format of *bits* (`2048`, `3072`, `4096`). |
+| `GeneratedKey.rsa(name: str, *, bits: RsaBits) -> GeneratedKey` | An RSA private key in PKCS#8 PEM format of *bits* (`2048`, `3072`, `4096`). |
 | `GeneratedKey.unit` | The oneshot that writes it. |
 
 ### `InstanceKey`

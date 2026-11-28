@@ -89,7 +89,7 @@ it comes in four parts.
 +from tundravm.storage import OperatorKey, Volume
 +
 +data = Volume("data", unlock=OperatorKey())
-+jwt = GeneratedKey("jwt")
++jwt = GeneratedKey.hex("jwt", bytes=32)
 +nethermind = Nethermind(jwt=jwt, config="hoodi", state=data.directory("nethermind"))
  
 @@
@@ -197,7 +197,7 @@ Nethermind's database must survive a reboot, so `data` is a **volume**. With
 Nethermind waits until then. The first key to sign a write becomes the volume's **owner**.
 
 The JWT that Nethermind shares with its consensus client is a **secret** too, but one the
-guest generates at each boot, so `GeneratedKey("jwt")` needs no operator.
+guest generates at each boot, so `GeneratedKey.hex("jwt", bytes=32)` needs no operator.
 
 ### What the volume brings
 

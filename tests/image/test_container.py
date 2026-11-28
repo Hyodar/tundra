@@ -39,7 +39,7 @@ RPC = Service(
 )
 ROOT = "/usr/lib/tundravm/containers/web.raw"
 FEED = Secret("feed")
-JWT = GeneratedKey("jwt")
+JWT = GeneratedKey.hex("jwt", bytes=32)
 WINDOW = Network(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(8082)])})
 
 
@@ -87,7 +87,10 @@ def read(out: Path, path: str) -> str:
         (lambda: web(binds=[Bind("/run/tundravm/keys")]), "tundravm keeps from it"),
         (lambda: web(binds=[Bind("/a", at="/b"), Bind("/b")]), "two binds land on /b"),
         (lambda: web(credentials=[web().host_key]), "not a Secret or a GeneratedKey"),
-        (lambda: web(credentials=[JWT, GeneratedKey("jwt", bytes=64)]), "names 'jwt' twice"),
+        (
+            lambda: web(credentials=[JWT, GeneratedKey.hex("jwt", bytes=64)]),
+            "names 'jwt' twice",
+        ),
         (
             lambda: web(
                 credentials=[JWT],

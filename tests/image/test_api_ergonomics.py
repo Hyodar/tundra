@@ -144,7 +144,7 @@ def test_command_positional_list_and_inline_params_match_explicit_form() -> None
 
 
 def test_credential_arg_auto_binds_secret_generated_and_instance_key() -> None:
-    jwt = GeneratedKey("jwt")
+    jwt = GeneratedKey.hex("jwt", bytes=32)
     token = Secret("api-token")
     key = InstanceKey()
 
@@ -589,21 +589,24 @@ def test_host_metrics_root_and_command_restart_and_kernel_needs() -> None:
 
 def test_generated_key_methods_and_validation() -> None:
     keys = [
-        GeneratedKey("jwt"),
+        GeneratedKey.hex("jwt", bytes=32),
         GeneratedKey.hex("h64", bytes=64),
         GeneratedKey.base64("b64", bytes=48),
         GeneratedKey.raw("raw", bytes=32),
         GeneratedKey.ed25519("ed"),
-        GeneratedKey.ecdsa("ec-p256"),
+        GeneratedKey.ecdsa("ec-p256", curve="p256"),
         GeneratedKey.ecdsa("ec-k256", curve="secp256k1"),
-        GeneratedKey.rsa("rsa-3k"),
+        GeneratedKey.rsa("rsa-3k", bits=3072),
         GeneratedKey.rsa("rsa-4k", bits=4096),
     ]
-    assert repr(keys[0]) == "GeneratedKey('jwt')"
-    assert repr(keys[1]) == "GeneratedKey('h64', bytes=64)"
+    assert repr(keys[0]) == "GeneratedKey.hex('jwt', bytes=32)"
+    assert repr(keys[1]) == "GeneratedKey.hex('h64', bytes=64)"
     assert repr(keys[2]) == "GeneratedKey.base64('b64', bytes=48)"
+    assert repr(keys[3]) == "GeneratedKey.raw('raw', bytes=32)"
     assert repr(keys[4]) == "GeneratedKey.ed25519('ed')"
+    assert repr(keys[5]) == "GeneratedKey.ecdsa('ec-p256', curve='p256')"
     assert repr(keys[6]) == "GeneratedKey.ecdsa('ec-k256', curve='secp256k1')"
+    assert repr(keys[7]) == "GeneratedKey.rsa('rsa-3k', bits=3072)"
     assert repr(keys[8]) == "GeneratedKey.rsa('rsa-4k', bits=4096)"
 
     svc = Service("app", ["/usr/bin/app"], credentials=keys)
@@ -622,6 +625,21 @@ def test_generated_key_methods_and_validation() -> None:
     assert "rsa_keygen_bits:3072" in cmd("rsa-3k")
     assert "rsa_keygen_bits:4096" in cmd("rsa-4k")
 
+    # No implicit defaults for method or size/curve/bits.
+    with pytest.raises(ValidationError, match="needs method="):
+        GeneratedKey("jwt")  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        GeneratedKey.hex("x")  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        GeneratedKey.ecdsa("x")  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        GeneratedKey.rsa("x")  # type: ignore[call-arg]
+    with pytest.raises(ValidationError, match="bytes="):
+        GeneratedKey("x", method="hex")
+    with pytest.raises(ValidationError, match="curve="):
+        GeneratedKey("x", method="ecdsa")
+    with pytest.raises(ValidationError, match="bits="):
+        GeneratedKey("x", method="rsa")
     with pytest.raises(ValidationError, match="not supported"):
         GeneratedKey("x", method="md5")  # type: ignore[arg-type]
     with pytest.raises(ValidationError, match="curve="):

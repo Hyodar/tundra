@@ -827,7 +827,7 @@ class Secret(Located):
 @dataclass(frozen=True, slots=True, init=False, repr=False)
 class GeneratedKey(Credential):
     """A key or secret the image makes fresh at boot on tmpfs instead of having it delivered:
-    ``GeneratedKey("jwt")``.
+    ``GeneratedKey.hex("jwt", bytes=32)``.
 
     For values only the image's own services share (such as an Engine API JWT secret) or
     ephemeral per-boot signing/TLS keys, so nobody outside the guest ever holds them. A root
@@ -837,19 +837,18 @@ class GeneratedKey(Credential):
     argv, in ``environment=`` or with ``credentials=``), renders
     ``LoadCredential=<name>:/run/tundravm/secrets/<name>`` and requires the oneshot.
 
-    Defaults to 32 random bytes as lowercase hex (``GeneratedKey("jwt")``). Use the
-    classmethods to pick a generation method and size:
+    Every key explicitly states its generation method and size/parameters:
 
-    - :meth:`hex` — *bytes* random bytes as lowercase hex (16..4096, default 32)
-    - :meth:`base64` — *bytes* random bytes as single-line base64 (16..4096, default 32)
-    - :meth:`raw` — *bytes* raw binary bytes (16..4096, default 32)
+    - :meth:`hex` — *bytes* random bytes as lowercase hex (``16..4096``)
+    - :meth:`base64` — *bytes* random bytes as single-line base64 (``16..4096``)
+    - :meth:`raw` — *bytes* raw binary bytes (``16..4096``)
     - :meth:`ed25519` — Ed25519 private key in PKCS#8 PEM
     - :meth:`ecdsa` — ECDSA private key in PKCS#8 PEM (``p256``, ``p384``, ``secp256k1``)
     - :meth:`rsa` — RSA private key in PKCS#8 PEM (``2048``, ``3072``, ``4096`` bits)
     """
 
-    method: GeneratedKeyMethod = "hex"
-    bytes: int | None = 32
+    method: GeneratedKeyMethod
+    bytes: int | None = None
     curve: EcdsaCurve | None = None
     bits: RsaBits | None = None
 
@@ -857,7 +856,7 @@ class GeneratedKey(Credential):
         self,
         name: str,
         *,
-        method: GeneratedKeyMethod = "hex",
+        method: GeneratedKeyMethod,
         bytes: int | None = None,
         curve: EcdsaCurve | None = None,
         bits: RsaBits | None = None,
@@ -865,7 +864,8 @@ class GeneratedKey(Credential):
         if not isinstance(name, str) or not _NAME.fullmatch(name):
             raise ValidationError(
                 f"GeneratedKey: {name!r} is not a key name.",
-                hint="Use lower-case letters, digits, '-', '_' and '.': GeneratedKey('jwt').",
+                hint="Use lower-case letters, digits, '-', '_' and '.': "
+                "GeneratedKey.hex('jwt', bytes=32).",
             )
         if not isinstance(method, str) or method not in _ALL_METHODS:
             raise ValidationError(
@@ -881,16 +881,17 @@ class GeneratedKey(Credential):
                     f"GeneratedKey: method={method!r} takes bytes=, not curve= or bits=.",
                     hint=f"GeneratedKey.{method}({name!r}, bytes=32)",
                 )
-            resolved_bytes = 32 if bytes is None else bytes
             if (
-                isinstance(resolved_bytes, bool)
-                or not isinstance(resolved_bytes, int)
-                or not 16 <= resolved_bytes <= 4096
+                bytes is None
+                or isinstance(bytes, bool)
+                or not isinstance(bytes, int)
+                or not 16 <= bytes <= 4096
             ):
                 raise ValidationError(
-                    f"GeneratedKey: bytes={resolved_bytes!r} is not a length in 16..4096.",
-                    hint="Leave the default, 32 random bytes (64 hex characters).",
+                    f"GeneratedKey: bytes={bytes!r} must be an integer length in 16..4096.",
+                    hint=f"Pass an explicit length: GeneratedKey.{method}({name!r}, bytes=32).",
                 )
+            resolved_bytes = bytes
         elif method == "ed25519":
             if bytes is not None or curve is not None or bits is not None:
                 raise ValidationError(
@@ -903,24 +904,24 @@ class GeneratedKey(Credential):
                     "GeneratedKey: method='ecdsa' takes curve=, not bytes= or bits=.",
                     hint=f"GeneratedKey.ecdsa({name!r}, curve='p256')",
                 )
-            resolved_curve = "p256" if curve is None else curve
-            if not isinstance(resolved_curve, str) or resolved_curve not in _ECDSA_CURVES:
+            if not isinstance(curve, str) or curve not in _ECDSA_CURVES:
                 raise ValidationError(
-                    f"GeneratedKey: curve={resolved_curve!r} is not a supported ECDSA curve.",
+                    f"GeneratedKey: curve={curve!r} is not a supported ECDSA curve.",
                     hint=f"Use one of {', '.join(repr(c) for c in _ECDSA_CURVES)}.",
                 )
+            resolved_curve = curve
         else:
             if bytes is not None or curve is not None:
                 raise ValidationError(
                     "GeneratedKey: method='rsa' takes bits=, not bytes= or curve=.",
                     hint=f"GeneratedKey.rsa({name!r}, bits=3072)",
                 )
-            resolved_bits = 3072 if bits is None else bits
-            if isinstance(resolved_bits, bool) or resolved_bits not in _RSA_BITS:
+            if isinstance(bits, bool) or bits not in _RSA_BITS:
                 raise ValidationError(
-                    f"GeneratedKey: bits={resolved_bits!r} is not a supported RSA key size.",
+                    f"GeneratedKey: bits={bits!r} is not a supported RSA key size.",
                     hint=f"Use one of {', '.join(str(b) for b in _RSA_BITS)}.",
                 )
+            resolved_bits = bits
         object.__setattr__(self, "method", method)
         object.__setattr__(self, "bytes", resolved_bytes)
         object.__setattr__(self, "curve", resolved_curve)
@@ -928,17 +929,17 @@ class GeneratedKey(Credential):
         Credential.__init__(self, name, f"{GENERATED_DIRECTORY}/{name}")
 
     @classmethod
-    def hex(cls, name: str, *, bytes: int = 32) -> GeneratedKey:
+    def hex(cls, name: str, *, bytes: int) -> GeneratedKey:
         """*bytes* random bytes encoded as lowercase hex without a trailing newline."""
         return cls(name, method="hex", bytes=bytes)
 
     @classmethod
-    def base64(cls, name: str, *, bytes: int = 32) -> GeneratedKey:
+    def base64(cls, name: str, *, bytes: int) -> GeneratedKey:
         """*bytes* random bytes encoded as single-line standard base64."""
         return cls(name, method="base64", bytes=bytes)
 
     @classmethod
-    def raw(cls, name: str, *, bytes: int = 32) -> GeneratedKey:
+    def raw(cls, name: str, *, bytes: int) -> GeneratedKey:
         """*bytes* raw binary random bytes."""
         return cls(name, method="raw", bytes=bytes)
 
@@ -948,30 +949,24 @@ class GeneratedKey(Credential):
         return cls(name, method="ed25519")
 
     @classmethod
-    def ecdsa(cls, name: str, *, curve: EcdsaCurve = "p256") -> GeneratedKey:
+    def ecdsa(cls, name: str, *, curve: EcdsaCurve) -> GeneratedKey:
         """An ECDSA private key in PKCS#8 PEM format on *curve*
         (``p256``, ``p384``, ``secp256k1``)."""
         return cls(name, method="ecdsa", curve=curve)
 
     @classmethod
-    def rsa(cls, name: str, *, bits: RsaBits = 3072) -> GeneratedKey:
+    def rsa(cls, name: str, *, bits: RsaBits) -> GeneratedKey:
         """An RSA private key in PKCS#8 PEM format of *bits* (``2048``, ``3072``, ``4096``)."""
         return cls(name, method="rsa", bits=bits)
 
     def __repr__(self) -> str:
-        if self.method == "hex":
-            extra = "" if self.bytes == 32 else f", bytes={self.bytes}"
-            return f"GeneratedKey({self.name!r}{extra})"
-        if self.method in ("base64", "raw"):
-            extra = "" if self.bytes == 32 else f", bytes={self.bytes}"
-            return f"GeneratedKey.{self.method}({self.name!r}{extra})"
+        if self.method in _SYMMETRIC_METHODS:
+            return f"GeneratedKey.{self.method}({self.name!r}, bytes={self.bytes})"
         if self.method == "ed25519":
             return f"GeneratedKey.ed25519({self.name!r})"
         if self.method == "ecdsa":
-            extra = "" if self.curve == "p256" else f", curve={self.curve!r}"
-            return f"GeneratedKey.ecdsa({self.name!r}{extra})"
-        extra = "" if self.bits == 3072 else f", bits={self.bits}"
-        return f"GeneratedKey.rsa({self.name!r}{extra})"
+            return f"GeneratedKey.ecdsa({self.name!r}, curve={self.curve!r})"
+        return f"GeneratedKey.rsa({self.name!r}, bits={self.bits})"
 
     @property
     def unit(self) -> str:

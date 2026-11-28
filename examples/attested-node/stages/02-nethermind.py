@@ -14,7 +14,7 @@ from tundravm.secrets import GeneratedKey
 from tundravm.storage import OperatorKey, Volume
 
 data = Volume("data", unlock=OperatorKey())
-jwt = GeneratedKey("jwt")
+jwt = GeneratedKey.hex("jwt", bytes=32)
 nethermind = Nethermind(jwt=jwt, config="hoodi", state=data.directory("nethermind"))
 
 image = Image(

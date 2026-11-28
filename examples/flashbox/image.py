@@ -36,7 +36,7 @@ from tundravm import (
 
 # ── Storage & L1 node ───────────────────────────────────────────────────────
 data = Volume.operator("data")
-jwt = GeneratedKey("jwt")
+jwt = GeneratedKey.hex("jwt", bytes=32)
 
 nethermind = Nethermind(
     jwt=jwt, config="mainnet", state=data.directory("nethermind"), expose_p2p=True

@@ -613,7 +613,8 @@ class Container(Component):
                 raise _fail(
                     f"credentials= holds {item!r}, not a Secret or a GeneratedKey: a container "
                     "reads only what is delivered or made at boot, never a host file.",
-                    hint='credentials=[Secret("api-token")], or GeneratedKey("jwt") shared with '
+                    hint='credentials=[Secret("api-token")], or '
+                    'GeneratedKey.hex("jwt", bytes=32) shared with '
                     "the host services that read it.",
                 )
             if item.name in names:

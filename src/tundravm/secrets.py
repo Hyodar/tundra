@@ -5,7 +5,7 @@
 :class:`AttestedPull`, :class:`Vault`, :class:`GcpSecretManager`, :class:`AzureKeyVault`
 or :class:`AwsSecretsManager`) and read as a systemd credential:
 ``Service(credentials=[jwt])``. :class:`Credential` is a credential loaded from a file in
-the image, and ``GeneratedKey("jwt")`` (or ``.hex``, ``.base64``, ``.raw``, ``.ed25519``,
+the image, and ``GeneratedKey.hex("jwt", bytes=32)`` (or ``.base64``, ``.raw``, ``.ed25519``,
 ``.ecdsa``, ``.rsa``) a key or secret the image generates fresh on tmpfs at boot;
 :class:`InstanceKey` is this boot's secp256k1 key, which every image generates.
 """
