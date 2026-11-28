@@ -25,6 +25,7 @@ const listing = `searcher: operate the flashbox searcher
 ssh searcher@HOST COMMAND
   logs [--lines N] [--follow]  the searcher's delayed output
   reboot                       reboot the VM (as root)
+  restart-lighthouse           restart lighthouse (as root)
 ` + shellRow + `  status                       the firewall mode in force (as root)
   toggle <mode>                switch the firewall mode (as root)
 `
@@ -71,6 +72,7 @@ func TestRun(t *testing.T) {
 		{program, "logs --lines 5 --follow", unread, tail + "5 -f" + output, 0, "", ""},
 		{program, "logs --follow --lines=5", unread, tail + "5 -f" + output, 0, "", ""},
 		{program, "toggle maintenance", unread, sudo + "/usr/bin/mode-switch to maintenance", 0, "", ""},
+		{program, "restart-lighthouse", unread, sudo + "/usr/bin/systemctl restart lighthouse.service", 0, "", ""},
 		{tenant, "greet ada", unread, "/usr/bin/echo --name=ada", 0, "", ""},
 		{program, "nope", unread, "", 2, "", `searcher: searcher runs no "nope"` + "\nfix: ssh searcher@HOST with no command"},
 		{program, "logs --lines 5 --lines=6", unread, "", 2, "", "logs: --lines is given twice\n" + logsFix},

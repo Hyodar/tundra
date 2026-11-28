@@ -57,6 +57,10 @@ class Lighthouse(Component):
     disable_quic: bool = False
     disable_optimistic_finalized_sync: bool = False
     state_cache_size: int | None = None
+    logfile_format: str | None = None
+    logfile_debug_level: str | None = None
+    logfile_max_number: int | None = None
+    logfile_max_size: int | None = None
 
     def __post_init__(self) -> None:
         if self.network not in NETWORKS:
@@ -106,6 +110,14 @@ class Lighthouse(Component):
             extra.append(f"--checkpoint-sync-url={self.checkpoint_sync_url}")
         if self.logs is not None:
             extra += [self.logs.arg("--logfile-dir="), "--logfile-no-restricted-perms"]
+        if self.logfile_format is not None:
+            extra.append(f"--logfile-format={self.logfile_format}")
+        if self.logfile_debug_level is not None:
+            extra.append(f"--logfile-debug-level={self.logfile_debug_level}")
+        if self.logfile_max_number is not None:
+            extra.append(f"--logfile-max-number={self.logfile_max_number}")
+        if self.logfile_max_size is not None:
+            extra.append(f"--logfile-max-size={self.logfile_max_size}")
         yield Service(
             "lighthouse",
             [

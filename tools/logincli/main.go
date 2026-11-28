@@ -18,6 +18,8 @@ var program = Program{
 		},
 		{Name: "reboot", Help: "reboot the VM", Sudo: true,
 			Run: func(v Values) []string { return Words("/usr/bin/systemctl", "reboot") }},
+		{Name: "restart-lighthouse", Help: "restart lighthouse", Sudo: true,
+			Run: func(v Values) []string { return Words("/usr/bin/systemctl", "restart", "lighthouse.service") }},
 		{Name: "status", Help: "the firewall mode in force", Sudo: true,
 			Run: func(v Values) []string { return Words("/usr/bin/mode-switch", "status") }},
 		{Name: "toggle", Help: "switch the firewall mode", Sudo: true,

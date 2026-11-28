@@ -3154,11 +3154,14 @@ class Port:
     """An inbound port: ``Port(8080)`` (TCP) or ``Port(53, "udp")``.
 
     ``Service(ports=...)`` names the ports a service binds itself and ``Firewall(allow=...)``
-    opens ports; both also take a bare ``int``, a TCP port.
+    opens ports; both also take a bare ``int``, a TCP port. *one_way* drops outbound traffic
+    leaving from this source port before the conntrack established rule.
     """
 
     number: int
     protocol: Literal["tcp", "udp"] = "tcp"
+    _: KW_ONLY
+    one_way: bool = False
 
     def __post_init__(self) -> None:
         number = self.number
@@ -3169,6 +3172,12 @@ class Port:
                 hint="Pass a port in 1..65535: TCP(443).",
             )
         _require_choice(self, self.protocol, ("tcp", "udp"), "protocol")
+        if not isinstance(self.one_way, bool):
+            raise _fail(
+                self,
+                f"one_way= must be True or False, got {self.one_way!r}.",
+                hint="Pass one_way=True or one_way=False.",
+            )
 
     def __str__(self) -> str:
         return f"{self.number}/{self.protocol}"

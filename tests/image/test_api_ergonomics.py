@@ -21,16 +21,21 @@ from tundravm import (
     CommandParam,
     Component,
     Container,
+    ContainerSsh,
+    Credential,
+    DebianConfig,
     DevAccess,
     Egress,
     File,
     Generated,
+    Git,
     Host,
     HostMetrics,
     HttpProbe,
     Image,
     InstanceKey,
     JournalExport,
+    Kernel,
     Login,
     Mode,
     Network,
@@ -461,3 +466,103 @@ def test_selector_and_service_groups_proxy_host_and_bare_observability() -> None
         "m", observability=Observability(metrics=metrics)
     )
     assert Image("l", observability=logs) == Image("l", observability=Observability(logs=logs))
+
+
+def test_one_way_ports_drop_outbound_replies_before_conntrack_established() -> None:
+    box = Container(
+        "bob",
+        packages=["busybox"],
+        ssh=ContainerSsh(port=10022, keys=Secret("bob-key")),
+        expose=[UDP(27017, one_way=True)],
+    )
+    ingest = Service("ingest", ["/usr/bin/ingest"], expose=[UDP(27019, one_way=True)])
+    rules = plan(Image("oneway", components=[box], services=[ingest])).file("/etc/nftables.conf")
+    text = rules.text
+
+    drop_fwd = 'iifname "ve-bob" udp sport 27017 drop comment "bob: one-way"'
+    drop_out = 'udp sport 27019 drop comment "ingest.service: one-way"'
+    assert drop_fwd in text
+    assert drop_out in text
+
+    fwd_chain = text.split("chain forward {", 1)[1].split("\t}", 1)[0]
+    assert fwd_chain.index(drop_fwd) < fwd_chain.index("ct state established,related")
+
+    out_chain = text.split("chain output {", 1)[1].split("\t}", 1)[0]
+    assert out_chain.index(drop_out) < out_chain.index("ct state established,related")
+
+    from tundravm._describe import call
+
+    assert call(UDP(27017)) == "UDP(27017)"
+    assert call(UDP(27017, one_way=True)) == "UDP(27017, one_way=True)"
+    assert call(TCP(80)) == "TCP(80)"
+    assert call(TCP(80, one_way=True)) == "TCP(80, one_way=True)"
+
+
+def test_ssh_only_container_accepts_hardening_and_auto_wires_host_key_unit() -> None:
+    box = Container(
+        "bob",
+        packages=["busybox"],
+        ssh=ContainerSsh(port=10022, keys=Secret("bob-key")),
+        hardening="jit",
+    )
+    proxy = Service("input-proxy", ["/usr/bin/proxy", "-key", box.host_key])
+    planned = plan(Image("sshbox", components=[box], services=[proxy]))
+
+    bob_unit = planned.file("/usr/lib/systemd/system/bob.service").text
+    assert "MemoryDenyWriteExecute=yes" not in bob_unit
+    assert "~@resources" not in bob_unit
+    assert "ProtectSystem=strict" in bob_unit
+
+    proxy_unit = planned.file("/usr/lib/systemd/system/input-proxy.service").text
+    assert "bob-ssh-keys.service" in proxy_unit
+    assert box.host_key.ready is not None
+    assert box.host_key.ready.unit == "bob-ssh-keys.service"
+    assert Credential("tok", "/etc/tok").ready is None
+
+
+def test_host_metrics_root_and_command_restart_and_kernel_needs() -> None:
+    assert HostMetrics.root.used_ratio.under(0.9) == (
+        '(1 - node_filesystem_avail_bytes{mountpoint="/"} '
+        '/ node_filesystem_size_bytes{mountpoint="/"}) < bool 0.9'
+    )
+
+    class Single(Component):
+        def compose(self) -> Iterator[object]:
+            yield Service("beacon", ["/usr/bin/beacon"])
+
+    class Multi(Component):
+        def compose(self) -> Iterator[object]:
+            yield Service("a", ["/usr/bin/a"])
+            yield Service("b", ["/usr/bin/b"])
+
+    beacon_svc = Service("beacon", ["/usr/bin/beacon"])
+    expected = Command(
+        ["/usr/bin/systemctl", "restart", "beacon.service"],
+        sudo=True,
+        help="restart beacon",
+    )
+    assert Command.restart("beacon") == expected
+    assert Command.restart("beacon.service") == expected
+    assert Command.restart(beacon_svc) == expected
+    assert Command.restart(Single()) == expected
+    assert Command.restart(Single().service("beacon")) == expected
+    with pytest.raises(ValidationError, match="composes 2 services"):
+        Command.restart(Multi())
+
+    from tundravm._image._lower import kernel_of
+    from tundravm.kernel_modules import DISK_MODULES, MODULE_OPTIONS
+
+    assert "algif_hash" in DISK_MODULES
+    assert MODULE_OPTIONS["algif_hash"] == "CONFIG_CRYPTO_USER_API_HASH"
+
+    img = Image(
+        "modes-kernel",
+        network=Network(modes={"production": Mode(), "maintenance": Mode()}),
+        kernel=Kernel.build(
+            "6.18.57",
+            Git("https://github.com/gregkh/linux", "0" * 40),
+            base=DebianConfig("6.18.15-1~bpo13+1", snapshot="20261003T143013Z", sha256="a" * 64),
+        ),
+    )
+    merged = {k: v for frag in kernel_of(img).fragments for k, v in frag.options.items()}
+    assert merged["CONFIG_NF_CONNTRACK_MARK"] == "y"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-KERNEL_CACHE="${BUILDDIR:-$BUILDROOT/build}/kernel-6.18.57-1ed2bbe8d695-2ff600d29ee4-fc2ec27163fab962"
-KERNEL_CHROOT="${BUILDDIR:-/build}/kernel-6.18.57-1ed2bbe8d695-2ff600d29ee4-fc2ec27163fab962"
+KERNEL_CACHE="${BUILDDIR:-$BUILDROOT/build}/kernel-6.18.57-396a30fe9329-2ff600d29ee4-fc2ec27163fab962"
+KERNEL_CHROOT="${BUILDDIR:-/build}/kernel-6.18.57-396a30fe9329-2ff600d29ee4-fc2ec27163fab962"
 KERNEL_VERSION="6.18.57"
 # make runs in the image through mkosi-chroot, where the build packages are, and the cache
 # is $KERNEL_CHROOT; the build stamps are fixed, so two builds give the same bytes
@@ -12,7 +12,7 @@ kmake() {
 }
 
 if [ -d "$KERNEL_CACHE/done" ]; then
-    echo "Using cached kernel build: kernel-6.18.57-1ed2bbe8d695-2ff600d29ee4-fc2ec27163fab962"
+    echo "Using cached kernel build: kernel-6.18.57-396a30fe9329-2ff600d29ee4-fc2ec27163fab962"
 else
     rm -rf "$KERNEL_CACHE"
     mkdir -p "$KERNEL_CACHE"
@@ -212,6 +212,7 @@ else
     kconfig_check CONFIG_NF_NAT y || dropped=1
     kconfig_check CONFIG_NFT_NAT y || dropped=1
     kconfig_check CONFIG_NFT_MASQ y || dropped=1
+    kconfig_check CONFIG_NF_CONNTRACK_MARK y || dropped=1
     kconfig_check CONFIG_MD y || dropped=1
     kconfig_check CONFIG_BLK_DEV_DM y || dropped=1
     kconfig_check CONFIG_DM_VERITY y || dropped=1
@@ -258,6 +259,7 @@ else
     driver_required CONFIG_CRYPTO_AES_NI_INTEL 'an encrypted Volume' || missing=1
     driver_required CONFIG_CRYPTO_CRC32C 'the Firewall, RootFS.verity(), a Container' || missing=1
     driver_required CONFIG_CRYPTO_CRC32C_INTEL 'an encrypted Volume' || missing=1
+    driver_required CONFIG_CRYPTO_USER_API_HASH 'an encrypted Volume' || missing=1
     driver_required CONFIG_CRYPTO_USER_API_SKCIPHER 'an encrypted Volume' || missing=1
     driver_required CONFIG_CRYPTO_XTS 'an encrypted Volume' || missing=1
     driver_required CONFIG_DM_CRYPT 'an encrypted Volume' || missing=1

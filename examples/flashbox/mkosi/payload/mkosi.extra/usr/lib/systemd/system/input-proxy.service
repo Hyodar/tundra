@@ -1,7 +1,7 @@
 [Unit]
 Description=Carry the owner's TLS input on 27018/tcp into the searcher's socket, one way
-After=runtime-init-volume-data.service tdx-evidence.service
-Requires=runtime-init-volume-data.service tdx-evidence.service
+After=bob-ssh-keys.service runtime-init-volume-data.service tdx-evidence.service
+Requires=bob-ssh-keys.service runtime-init-volume-data.service tdx-evidence.service
 
 [Service]
 Type=exec

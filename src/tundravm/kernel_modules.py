@@ -24,7 +24,7 @@ from typing import Literal
 from tundravm.errors import ValidationError
 from tundravm.models import MODULES_PATH, DebloatConfig, ProfileState
 
-MODULE_SETS_VERSION = 4
+MODULE_SETS_VERSION = 5
 """Bumped whenever a curated set changes; the generated finalize check names it."""
 
 TDX_GUEST_MODULES: tuple[str, ...] = (
@@ -83,8 +83,9 @@ DISK_MODULES: tuple[str, ...] = (
     "xts",
     # The AES-NI implementation of that cipher.
     "aesni_intel",
-    # cryptsetup decrypts LUKS keyslots through the kernel crypto API (AF_ALG).
+    # cryptsetup decrypts LUKS keyslots and hashes passphrases through AF_ALG.
     "algif_skcipher",
+    "algif_hash",
     # The file system the disk tools format (pulls jbd2, mbcache).
     "ext4",
     # ext4's metadata checksums: its softdep names the alias crypto-crc32c, which mkosi skips.
@@ -174,6 +175,7 @@ MODULE_OPTIONS: dict[str, str] = {
     "xts": "CONFIG_CRYPTO_XTS",
     "aesni_intel": "CONFIG_CRYPTO_AES_NI_INTEL",
     "algif_skcipher": "CONFIG_CRYPTO_USER_API_SKCIPHER",
+    "algif_hash": "CONFIG_CRYPTO_USER_API_HASH",
     "ext4": "CONFIG_EXT4_FS",
     "crc32c_intel": "CONFIG_CRYPTO_CRC32C_INTEL",
     "nf_tables": "CONFIG_NF_TABLES",

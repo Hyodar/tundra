@@ -15,6 +15,7 @@ from tundravm._image._values import (
     UDP,
     Egress,
     Host,
+    KernelFragment,
     Mode,
     Notify,
     Open,
@@ -187,6 +188,18 @@ class Network(Component):
     def senders(self) -> tuple[str, ...]:
         """``systemd-resolved``'s user, which asks the resolvers."""
         return (RESOLVED_USER,)
+
+    def kernel(self) -> tuple[KernelFragment, ...]:
+        """With ``modes=``, what a built kernel needs to track each mode's flows:
+        conntrack marks (``ct mark``)."""
+        if not self.modes:
+            return ()
+        return (
+            KernelFragment(
+                {"CONFIG_NF_CONNTRACK_MARK": "y"},
+                reason="Network(modes=...): firewall mode tracking via conntrack marks",
+            ),
+        )
 
     def readiness(self) -> tuple[Readied, ...]:
         return (self.online,)

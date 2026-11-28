@@ -129,12 +129,41 @@ class Selector(str):
         return Selector(f"({self}) * ({other})")
 
 
+@dataclass(frozen=True, slots=True)
+class VolumeMetrics(Keywords):
+    """What the node exporter reports for one mount, as selectors: a ``Volume``'s
+    ``.metrics``."""
+
+    mount: str
+
+    def _select(self, series: str) -> Selector:
+        return Selector(f"{series}{{mountpoint={_label(self.mount)}}}", in_bytes=True)
+
+    @property
+    def available(self) -> Selector:
+        """``node_filesystem_avail_bytes``: what the volume's filesystem has free."""
+        return self._select("node_filesystem_avail_bytes")
+
+    @property
+    def size(self) -> Selector:
+        """``node_filesystem_size_bytes``: the volume's filesystem's size."""
+        return self._select("node_filesystem_size_bytes")
+
+    @property
+    def used_ratio(self) -> Selector:
+        """The share of the filesystem in use, from 0 to 1, in parentheses."""
+        return Selector(f"(1 - {self.available} / {self.size})")
+
+
 class HostMetrics:
     """Host-level PromQL selectors and helpers from the node exporter, so recording rules do
     not repeat raw Prometheus label filters."""
 
     cpus: Selector = Selector('count(node_cpu_seconds_total{mode="idle"})')
     """Number of VM CPUs: one idle series per CPU."""
+
+    root: VolumeMetrics = VolumeMetrics("/")
+    """The root filesystem (``mountpoint="/"``) as a :class:`VolumeMetrics`."""
 
     @staticmethod
     def network_up(window: str = "5m") -> str:
@@ -183,29 +212,3 @@ class UnitMetrics(Keywords):
         """``tundravm_unit_oom_kills_total``: the processes the OOM killer took in the
         unit's cgroup and below it (``memory.events``), a counter."""
         return self._select("tundravm_unit_oom_kills_total")
-
-
-@dataclass(frozen=True, slots=True)
-class VolumeMetrics(Keywords):
-    """What the node exporter reports for one mount, as selectors: a ``Volume``'s
-    ``.metrics``."""
-
-    mount: str
-
-    def _select(self, series: str) -> Selector:
-        return Selector(f"{series}{{mountpoint={_label(self.mount)}}}", in_bytes=True)
-
-    @property
-    def available(self) -> Selector:
-        """``node_filesystem_avail_bytes``: what the volume's filesystem has free."""
-        return self._select("node_filesystem_avail_bytes")
-
-    @property
-    def size(self) -> Selector:
-        """``node_filesystem_size_bytes``: the volume's filesystem's size."""
-        return self._select("node_filesystem_size_bytes")
-
-    @property
-    def used_ratio(self) -> Selector:
-        """The share of the filesystem in use, from 0 to 1, in parentheses."""
-        return Selector(f"(1 - {self.available} / {self.size})")

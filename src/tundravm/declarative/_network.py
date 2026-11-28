@@ -130,6 +130,30 @@ def service_ports(service: Service) -> tuple[Port, ...]:
     return tuple(dict.fromkeys(port for port in found if isinstance(port, Port)))
 
 
+def _base(port: Port) -> Port:
+    """*port* normalized by ``(number, protocol)`` for collision and mode matching."""
+    return Port(port.number, port.protocol) if port.one_way else port
+
+
+def _one_way_host(items: Iterable[Declaration]) -> list[tuple[Port, str]]:
+    """``(port, unit)`` for every host service or enabled unit port marked ``one_way=True``."""
+    found: list[tuple[Port, str]] = []
+    seen: set[tuple[int, str]] = set()
+    for item in items:
+        if isinstance(item, Service):
+            ports = service_ports(item)
+        elif isinstance(item, Unit) and item.enabled and not item.masked:
+            ports = tuple(p for p in item.ports if isinstance(p, Port))
+        else:
+            continue
+        for port in ports:
+            key = (port.number, port.protocol)
+            if port.one_way and key not in seen:
+                seen.add(key)
+                found.append((port, unit_name(item.name)))
+    return found
+
+
 def listening(items: Iterable[Declaration]) -> dict[Port, list[str]]:
     """Port -> what in *items* listens on it, in declaration order: services, enabled units
     naming ``ports``, and ``Secrets``, whose attested endpoint serves evidence and takes the
@@ -138,11 +162,11 @@ def listening(items: Iterable[Declaration]) -> dict[Port, list[str]]:
     for item in items:
         if isinstance(item, Service):
             for port in service_ports(item):
-                found.setdefault(port, []).append(unit_name(item.name))
+                found.setdefault(_base(port), []).append(unit_name(item.name))
         elif isinstance(item, Unit) and item.enabled and not item.masked:
             for opened in item.ports:
                 if isinstance(opened, Port):
-                    found.setdefault(opened, []).append(unit_name(item.name))
+                    found.setdefault(_base(opened), []).append(unit_name(item.name))
         elif isinstance(item, Secrets) and not _loopback(item.host):
             found.setdefault(Port(item.port), []).append("attested-endpoint")
     return found
@@ -166,13 +190,14 @@ def container_networks(items: Iterable[Declaration]) -> list[tuple[str, Containe
                     hint="Rename one of them: the name picks the veth and its addresses.",
                 )
         for port in network.expose:
-            if port in taken:
+            key = _base(port)
+            if key in taken:
                 raise ValidationError(
-                    f"Container({item.name!r}): expose= takes {port}, which {taken[port]} "
+                    f"Container({item.name!r}): expose= takes {port}, which {taken[key]} "
                     "takes too, and the host's port goes to one of them.",
                     hint="Expose another port from one of them.",
                 )
-            taken[port] = f"Container({item.name!r})"
+            taken[key] = f"Container({item.name!r})"
         found.append((item.name, network))
     return found
 
@@ -196,12 +221,21 @@ def _container_input(networks: list[tuple[str, ContainerNetwork]]) -> list[str]:
 def _container_forward(
     firewall: Firewall, networks: list[tuple[str, ContainerNetwork]]
 ) -> list[str]:
-    """The forward chain: what each container sends (what it denies dropped, in every
-    mode or in one, then its egress, the metadata servers only when it names them, the rest
-    refused), then each port DNATed to it, a moded one through ``mode_input``."""
+    """The forward chain: one-way drops ahead of conntrack established, then what each
+    container sends (what it denies dropped, in every mode or in one, then its egress, the
+    metadata servers only when it names them, the rest refused), then each port DNATed to
+    it, a moded one through ``mode_input``."""
     if not networks:
         return []
-    rules = [*_established(firewall), "ct state invalid drop"]
+    rules: list[str] = []
+    for name, network in networks:
+        for port in network.expose:
+            if port.one_way:
+                rules.append(
+                    f'iifname "{network.interface}" {port.protocol} sport {port.number} '
+                    f'drop comment "{name}: one-way"'
+                )
+    rules += [*_established(firewall), "ct state invalid drop"]
     marks = mode_marks(firewall)
     for name, network in networks:
         sent = f'iifname "{network.interface}"'
@@ -247,9 +281,9 @@ def _container_forward(
     for name, network in networks:
         into = f'oifname "{network.interface}" ct status dnat'
         for port in network.expose:
-            if port not in moded:
+            if _base(port) not in moded:
                 rules.append(f'{into} {port.protocol} dport {port.number} accept comment "{name}"')
-        if any(port in moded for port in network.expose):
+        if any(_base(port) in moded for port in network.expose):
             rules.append(f"{into} jump mode_input")
     return rules
 
@@ -342,7 +376,9 @@ def mode_marks(firewall: Firewall) -> dict[str, int]:
 
 def moded_ports(firewall: Firewall) -> set[Port]:
     """The ports a mode names: open in that mode only."""
-    return {port for mode in firewall.modes for port in mode.ingress if isinstance(port, Port)}
+    return {
+        _base(port) for mode in firewall.modes for port in mode.ingress if isinstance(port, Port)
+    }
 
 
 def _in_mode(match: str, mark: int) -> str:
@@ -373,7 +409,7 @@ def _mode_chains(
     listeners = listening(items)
     for name, network in container_networks(items):
         for port in network.expose:
-            listeners.setdefault(port, []).append(name)
+            listeners.setdefault(_base(port), []).append(name)
     marks = mode_marks(firewall)
     text = ""
     for mode in firewall.modes:
@@ -383,7 +419,7 @@ def _mode_chains(
                 (p for p in mode.ingress if isinstance(p, Port)),
                 key=lambda p: (p.number, p.protocol),
             ):
-                why = _comment([f"{mode.name}: {', '.join(listeners.get(port, ['allow']))}"])
+                why = _comment([f"{mode.name}: {', '.join(listeners.get(_base(port), ['allow']))}"])
                 rules.append(
                     f"{port.protocol} dport {port.number} ct mark set {_mark(marks[mode.name])} "
                     f'accept comment "{why}"'
@@ -417,7 +453,7 @@ def nftables_conf(firewall: Firewall, items: Iterable[Declaration]) -> str:
         'ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment "DHCPv6 replies"',
     ]
     for port, reasons in allowed_ports(firewall, items).items():
-        if port not in moded:
+        if _base(port) not in moded:
             rules.append(
                 f'{port.protocol} dport {port.number} accept comment "{_comment(reasons)}"'
             )
@@ -507,12 +543,17 @@ def unit_egress(items: Iterable[Declaration]) -> list[tuple[str, str, EgressRule
 
 
 def _output_rules(firewall: Firewall, items: Iterable[Declaration]) -> list[str]:
-    """The output chain: with ``egress="filter"`` the baseline accepts, then the cloud
-    metadata servers for the units that declare them and dropped for the rest, then what
-    each unit, *firewall* and each of its modes deny, dropped, then each unit's other
-    egress and *firewall*'s rules; unfiltered, the metadata part and the drops alone."""
+    """The output chain: one-way drops ahead of conntrack established, then with
+    ``egress="filter"`` the baseline accepts, then the cloud metadata servers for the units
+    that declare them and dropped for the rest, then what each unit, *firewall* and each of
+    its modes deny, dropped, then each unit's other egress and *firewall*'s rules;
+    unfiltered, the one-way drops, the metadata part and the drops alone."""
     filtered = firewall.egress == "filter"
-    rules = (
+    one_way = [
+        f'{port.protocol} sport {port.number} drop comment "{unit}: one-way"'
+        for port, unit in _one_way_host(items)
+    ]
+    rules = one_way + (
         [
             *_established(firewall),
             "ct state invalid drop",

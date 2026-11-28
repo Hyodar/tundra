@@ -148,6 +148,16 @@ def _group_readable(hardening: Sandbox) -> Hardening:
     return replace(_sandbox(hardening), umask="0027")
 
 
+def _sshd_sandbox(hardening: Sandbox) -> Hardening:
+    """*hardening* for an sshd container: allow ``@resources`` back, since sshd's preauth
+    sandbox calls ``setrlimit`` and exits when it fails."""
+    if hardening == "static":
+        return SSHD_SANDBOX
+    sandbox = _sandbox(hardening)
+    denied = tuple(group for group in sandbox.deny_syscalls if group != "@resources")
+    return replace(sandbox, deny_syscalls=denied)
+
+
 def uid(user: str) -> int:
     """The uid and gid of a container's *user*, the same on the host and in its root
     (``PrivateUsers=yes`` maps the unit's own ids to themselves): a hash of the name into
@@ -428,12 +438,6 @@ class Container(Component):
         self._check_binds()
         self._check_credentials()
         _sandbox(self.hardening)
-        if not self.argv and self.hardening != "static":
-            raise _fail(
-                "hardening= sandboxes the program, and without argv= the program is sshd, "
-                "whose sandbox is tundravm's.",
-                hint="Drop hardening=, or give argv= the program it is for.",
-            )
         self._check_network()
 
     def _check_network(self) -> None:
@@ -724,7 +728,9 @@ class Container(Component):
             f"{base}.{quad + 1}",
             f"{base}.{quad + 2}",
             egress_rules=egress_rules(((self.name, self.egress),)),
-            expose=tuple(dm.Port(port.port, port.protocol) for port in self.exposed),
+            expose=tuple(
+                dm.Port(port.port, port.protocol, one_way=port.one_way) for port in self.exposed
+            ),
             modes=tuple(
                 (mode, rule)
                 for mode, egress in self.modes.items()
@@ -757,9 +763,10 @@ class Container(Component):
     @property
     def host_key(self) -> Credential:
         """This boot's sshd host key, which every quote binds, as the credential a host
-        service binds to answer as the container: ``[proxy, "-key", bob.host_key]``."""
+        service binds to answer as the container: ``[proxy, "-key", bob.host_key]``.
+        Any service binding it waits for ``<name>-ssh-keys.service`` automatically."""
         key = f"{container_ssh.host_directory(self.name)}/{container_ssh.KEY}"
-        return Credential("host-key", key)
+        return Credential("host-key", key, wait_for=BootReady(container_ssh.unit(self.name)))
 
     @property
     def authorized_keys(self) -> str:
@@ -835,7 +842,9 @@ class Container(Component):
             state=self.state,
             user=self.run_user,
             credentials=self.credentials,
-            hardening=_group_readable(self.hardening if self.argv else SSHD_SANDBOX),
+            hardening=_group_readable(
+                self.hardening if self.argv else _sshd_sandbox(self.hardening)
+            ),
             requires=[*self.requires, *self._volumes()],
             readiness=None
             if self.probe is None or network is None

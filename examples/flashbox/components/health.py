@@ -28,7 +28,9 @@ def health_rules(searcher: Searcher, volume: Volume) -> list[RecordingRule]:
             .and_(cpu_ratio.selector.max_over("10m", offset="5m").under(0.7)),
         ),
         RecordingRule("flashbox:container_oom_kills_count", unit.oom_kills),
-        RecordingRule("flashbox:disk_free_space_is_over_10_percent", disk.used_ratio.under(0.9)),
+        RecordingRule(
+            "flashbox:disk_free_space_is_over_10_percent", HostMetrics.root.used_ratio.under(0.9)
+        ),
         RecordingRule("flashbox:disk_free_space_is_over_128_gb", disk.available.over("128Gi")),
         RecordingRule("flashbox:network_is_up", HostMetrics.network_up()),
     ]

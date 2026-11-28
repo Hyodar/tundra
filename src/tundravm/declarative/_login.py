@@ -25,10 +25,14 @@ from tundravm.errors import ValidationError
 if TYPE_CHECKING:
     from importlib.resources.abc import Traversable
 
+    from tundravm._image._component import Component, ServiceRef
+    from tundravm._image._service import Service
+
 _POSITIONAL = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _OPTION = re.compile(r"--[a-z][a-z0-9-]{0,31}")
 _CHOICE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
 _MODE_NAME = re.compile(r"[a-z][a-z0-9]{0,23}")
+_UNIT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.-]*(?:\.service)?")
 _MODE_RESERVED = frozenset({"tdx", "simulated"})
 _HELP_WORDS = frozenset({"help", "-h", "--help", "h"})
 _RUNTIME_HELP = frozenset({"help", "-h", "--help"})
@@ -119,6 +123,38 @@ class _Flag(ParamType):
 
     def pattern(self) -> None:
         return None
+
+
+def _restart_unit(target: object) -> str:
+    """Resolve ``Command.restart(target)`` to its ``<name>.service`` unit name."""
+    from tundravm._image._component import Component, ServiceRef
+    from tundravm._image._service import Service
+
+    if isinstance(target, Service):
+        return target.unit_name
+    if isinstance(target, ServiceRef):
+        return target.unit
+    if isinstance(target, Component):
+        services = target.services()
+        if len(services) == 1:
+            return services[0].unit_name
+        if not services:
+            raise ValidationError(
+                f"Command.restart: component {target.name!r} composes no services.",
+                hint="Pass a Service, a component.service('name') reference, or a unit name.",
+            )
+        names = ", ".join(repr(s.name) for s in services)
+        raise ValidationError(
+            f"Command.restart: component {target.name!r} composes {len(services)} services "
+            f"({names}); name which one to restart.",
+            hint=f"Pass {target.name}.service({services[0].name!r}).",
+        )
+    if isinstance(target, str) and target and _UNIT_NAME.fullmatch(target):
+        return target if target.endswith(".service") else f"{target}.service"
+    raise ValidationError(
+        f"Command.restart: {target!r} is not a service, single-service component, or unit name.",
+        hint='Pass a Service, component, or unit name such as Command.restart("lighthouse").',
+    )
 
 
 def _go(text: str) -> str:
@@ -724,6 +760,31 @@ class Command:
     ) -> Command:
         """Reboot the VM via ``systemctl reboot`` (run as root)."""
         return cls(["/usr/bin/systemctl", "reboot"], sudo=True, modes=modes, dev=dev, help=help)
+
+    @classmethod
+    def restart(
+        cls,
+        target: str | Service | ServiceRef | Component,
+        *,
+        modes: Sequence[str] = (),
+        dev: bool = False,
+        help: str | None = None,  # noqa: A002 - matches Command
+    ) -> Command:
+        """Restart a systemd service via ``systemctl restart`` (run as root).
+
+        *target* may be a :class:`~tundravm.Service`, a :class:`~tundravm.components.ServiceRef`,
+        a single-service :class:`~tundravm.components.Component`, or a unit name (``"lighthouse"``
+        or ``"lighthouse.service"``).
+        """
+        unit = _restart_unit(target)
+        stem = unit.removesuffix(".service")
+        return cls(
+            ["/usr/bin/systemctl", "restart", unit],
+            sudo=True,
+            modes=modes,
+            dev=dev,
+            help=f"restart {stem}" if help is None else help,
+        )
 
     @classmethod
     def shell(

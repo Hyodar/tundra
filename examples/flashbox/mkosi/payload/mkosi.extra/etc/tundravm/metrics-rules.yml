@@ -10,7 +10,7 @@ groups:
       - record: flashbox:container_oom_kills_count
         expr: "tundravm_unit_oom_kills_total{unit=\"bob.service\"}"
       - record: flashbox:disk_free_space_is_over_10_percent
-        expr: "(1 - node_filesystem_avail_bytes{mountpoint=\"/persistent/data\"} / node_filesystem_size_bytes{mountpoint=\"/persistent/data\"}) < bool 0.9"
+        expr: "(1 - node_filesystem_avail_bytes{mountpoint=\"/\"} / node_filesystem_size_bytes{mountpoint=\"/\"}) < bool 0.9"
       - record: flashbox:disk_free_space_is_over_128_gb
         expr: "node_filesystem_avail_bytes{mountpoint=\"/persistent/data\"} > bool 137438953472"
       - record: flashbox:network_is_up

@@ -36,6 +36,8 @@ mkosi-chroot systemctl enable bob-ssh-keys.service
 mkosi-chroot systemctl enable bob-nethermind-rpc.socket
 mkosi-chroot systemctl enable delay-pipe.service
 mkosi-chroot systemctl enable input-proxy.service
+mkosi-chroot systemctl enable bob-logrotate.timer
+mkosi-chroot systemctl enable output-logrotate.timer
 mkosi-chroot systemctl enable image-metrics.service
 mkosi-chroot systemctl enable prometheus-node-exporter.service
 mkosi-chroot systemctl enable metrics-export.service
@@ -66,6 +68,8 @@ ln -sf "/usr/lib/systemd/system/systemd-networkd.socket" "$BUILDROOT/etc/systemd
 ln -sf "/usr/lib/systemd/system/systemd-networkd-wait-online.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/systemd-networkd-wait-online.service"
 ln -sf "/usr/lib/systemd/system/bob-ssh-keys.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/bob-ssh-keys.service"
 ln -sf "/usr/lib/systemd/system/bob-nethermind-rpc.socket" "$BUILDROOT/etc/systemd/system/minimal.target.wants/bob-nethermind-rpc.socket"
+ln -sf "/usr/lib/systemd/system/bob-logrotate.timer" "$BUILDROOT/etc/systemd/system/minimal.target.wants/bob-logrotate.timer"
+ln -sf "/usr/lib/systemd/system/output-logrotate.timer" "$BUILDROOT/etc/systemd/system/minimal.target.wants/output-logrotate.timer"
 ln -sf "/usr/lib/systemd/system/image-metrics.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/image-metrics.service"
 ln -sf "/usr/lib/systemd/system/prometheus-node-exporter.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/prometheus-node-exporter.service"
 ln -sf "/usr/lib/systemd/system/metrics-export.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/metrics-export.service"

@@ -52,6 +52,10 @@ lighthouse = Lighthouse(
     disable_quic=True,
     disable_optimistic_finalized_sync=True,
     state_cache_size=32,
+    logfile_format="JSON",
+    logfile_debug_level="debug",
+    logfile_max_number=5,
+    logfile_max_size=100,
 )
 
 # ── Searcher sandbox ────────────────────────────────────────────────────────
@@ -73,6 +77,7 @@ operator = Login(
         "status": network.commands.status,
         "toggle": network.commands.switch,
         "logs": Command.tail(searcher.logs, help="the searcher's delayed output"),
+        "restart-lighthouse": Command.restart(lighthouse),
         "reboot": Command.reboot(),
         "shell": Command.shell(help="a shell as searcher"),
     },

@@ -95,10 +95,6 @@ def read(out: Path, path: str) -> str:
             ),
             "where systemd puts the container's credentials",
         ),
-        (
-            lambda: Container("web", packages=["sl"], ssh=SSH, hardening="jit"),
-            "sandbox is tundravm's",
-        ),
     ],
 )
 def test_a_container_refuses_what_would_fetch_or_leak(

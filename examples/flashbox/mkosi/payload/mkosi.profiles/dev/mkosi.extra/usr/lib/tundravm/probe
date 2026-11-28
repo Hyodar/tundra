@@ -834,6 +834,10 @@ check=service:delay-pipe.service
 probe_locked /persistent/data data operator || probe_service delay-pipe.service
 check=service:input-proxy.service
 probe_locked /persistent/data data operator || probe_service input-proxy.service
+check=timer:bob-logrotate.timer
+probe_active bob-logrotate.timer 'the timer must be enabled; systemctl status names why it is not'
+check=timer:output-logrotate.timer
+probe_active output-logrotate.timer 'the timer must be enabled; systemctl status names why it is not'
 check=service:image-metrics.service
 probe_service image-metrics.service
 check=service:metrics-sink.service
@@ -931,7 +935,7 @@ probe_root
 check=login:searcher
 probe_login searcher /etc/sudoers.d/searcher '-' '/usr/libexec/tundravm/cli/searcher'
 check=menu:searcher
-probe_menu searcher /usr/libexec/tundravm/cli/searcher /etc/sudoers.d/searcher 'logs --lines 10001' logs reboot shell status toggle
+probe_menu searcher /usr/libexec/tundravm/cli/searcher /etc/sudoers.d/searcher 'logs --lines 10001' logs reboot restart-lighthouse shell status toggle
 check=ssh:root
 probe_no_root
 check=key:instance

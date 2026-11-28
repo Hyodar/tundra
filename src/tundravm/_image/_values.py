@@ -15,7 +15,7 @@ import ipaddress
 import posixpath
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import KW_ONLY, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Literal
 from urllib.parse import urlsplit
@@ -34,7 +34,7 @@ from ._change import Edit, Ref, Remove
 if TYPE_CHECKING:
     from tundravm.components._container import ContainerSsh
 
-    from ._component import Endpoint
+    from ._component import BootReady, Endpoint
 
 __all__ = [
     "LOCKED_SNAPSHOT",
@@ -104,14 +104,21 @@ def _absolute(owner: object, path: object, what: str = "path") -> str:
 
 @dataclass(frozen=True, slots=True)
 class TCP(Keywords):
-    """An inbound TCP port: ``Service(expose=[TCP(8080)])`` opens it in the firewall."""
+    """An inbound TCP port: ``Service(expose=[TCP(8080)])`` opens it in the firewall.
+
+    Pass ``one_way=True`` to drop outbound packets from this source port before the
+    conntrack established rule, enforcing an input-only channel.
+    """
 
     port: int
+    _: KW_ONLY
+    one_way: bool = field(default=False, repr=False)
 
     protocol: ClassVar[Literal["tcp", "udp"]] = "tcp"
 
     def __post_init__(self) -> None:
         _check_port(self, self.port)
+        _check_one_way(self, self.one_way)
 
     def __str__(self) -> str:
         return f"{self.port}/tcp"
@@ -125,14 +132,21 @@ class TCP(Keywords):
 
 @dataclass(frozen=True, slots=True)
 class UDP(Keywords):
-    """An inbound UDP port: ``Service(expose=[UDP(53)])`` opens it in the firewall."""
+    """An inbound UDP port: ``Service(expose=[UDP(53)])`` opens it in the firewall.
+
+    Pass ``one_way=True`` to drop outbound packets from this source port before the
+    conntrack established rule, enforcing an input-only channel.
+    """
 
     port: int
+    _: KW_ONLY
+    one_way: bool = field(default=False, repr=False)
 
     protocol: ClassVar[Literal["tcp", "udp"]] = "udp"
 
     def __post_init__(self) -> None:
         _check_port(self, self.port)
+        _check_one_way(self, self.one_way)
 
     def __str__(self) -> str:
         return f"{self.port}/udp"
@@ -156,6 +170,15 @@ def _check_port(owner: object, port: object) -> None:
             hint=f"{type(owner).__name__}({int(port)})"
             if isinstance(port, str) and port.isdigit()
             else f"{type(owner).__name__}(8080)",
+        )
+
+
+def _check_one_way(owner: object, one_way: object) -> None:
+    if not isinstance(one_way, bool):
+        raise _fail(
+            owner,
+            f"one_way= must be True or False, got {one_way!r}.",
+            hint=f"{type(owner).__name__}({getattr(owner, 'port', 8080)}, one_way=True)",
         )
 
 
@@ -1721,15 +1744,33 @@ class Credential(Keywords):
 
     The service gets ``LoadCredential=<name>:<source>`` and reads the value under
     ``$CREDENTIALS_DIRECTORY``, never from its environment or its command line.
+    When *wait_for* names a boot unit that generates *source* (for example a container's
+    ``host_key``), any service binding this credential waits for it automatically.
     """
 
     name: str
     source: str
+    _: KW_ONLY
+    wait_for: BootReady | None = field(default=None, repr=False)
+
+    @property
+    def ready(self) -> BootReady | None:
+        """The boot unit that generates this credential, or ``None`` when static."""
+        return self.wait_for
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", self.name):
             raise _fail(self, f"{self.name!r} is not a credential name.", hint="Use 'api-token'.")
         object.__setattr__(self, "source", _absolute(self, self.source, "source"))
+        if self.wait_for is not None:
+            from ._component import BootReady
+
+            if not isinstance(self.wait_for, BootReady):
+                raise _fail(
+                    self,
+                    f"wait_for= holds {self.wait_for!r}, not a BootReady.",
+                    hint='BootReady("app-keys.service")',
+                )
         if self.source == INSTANCE_KEY and type(self) is Credential:
             raise _fail(
                 self,

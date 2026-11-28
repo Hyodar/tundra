@@ -618,8 +618,9 @@ class _Lowering:
         need of a built kernel. A component a profile adds may need nothing: every profile
         boots the one kernel."""
         image = self.image
+        network = () if image.network is None else (image.network,)
         observability = () if image.observability is None else (image.observability,)
-        for component in (*image.components, *observability):
+        for component in (*image.components, *network, *observability):
             yield from _kernel_needs(component)
         for name, profile in image.profiles.items():
             for item in profile.add:
@@ -1160,7 +1161,9 @@ class _Lowering:
             needs=_outputs(item),
             logs=None if isinstance(item.logs, VolumeDirectory) else item.logs,
             runtime=item.runtime,
-            ports=tuple(dm.Port(port.port, port.protocol) for port in item.expose),
+            ports=tuple(
+                dm.Port(port.port, port.protocol, one_way=port.one_way) for port in item.expose
+            ),
             requires=requires,
             after=requires,
             hardening=_sandbox_of(item),
@@ -1190,7 +1193,9 @@ class _Lowering:
             item.unit_name,
             enabled=True,
             dropin=dropin,
-            ports=tuple(dm.Port(port.port, port.protocol) for port in item.expose),
+            ports=tuple(
+                dm.Port(port.port, port.protocol, one_way=port.one_way) for port in item.expose
+            ),
         )
 
     def bound(
@@ -1294,7 +1299,7 @@ class _Lowering:
     def required_units(self, item: Service) -> tuple[str, ...]:
         """The units ``requires=`` means: what proves each dependency ready."""
         units: list[str] = []
-        for requirement in (*_evidence(item), *_instance_key(item), *item.requires):
+        for requirement in (*_evidence(item), *_credential_ready(item), *item.requires):
             if isinstance(requirement, dm.UnitOutput):
                 continue
             for handle in _handles(requirement, self.world):
@@ -1392,10 +1397,16 @@ def _evidence(item: Service) -> tuple[ServiceReady, ...]:
     return (EVIDENCE,) if item.quotes else ()
 
 
-def _instance_key(item: Service) -> tuple[BootReady, ...]:
-    """The instance key's generation, which a service that binds the key requires."""
-    bound = any(isinstance(binding, InstanceKey) for binding in item.bindings)
-    return (InstanceKey().ready,) if bound else ()
+def _credential_ready(item: Service) -> tuple[BootReady, ...]:
+    """The boot units that generate the credentials *item* binds (``InstanceKey()``,
+    a container's ``host_key``, or any ``Credential(..., wait_for=...)``)."""
+    units: list[BootReady] = []
+    for binding in item.bindings:
+        if isinstance(binding, InstanceKey):
+            units.append(binding.ready)
+        elif type(binding) is Credential and binding.ready is not None:
+            units.append(binding.ready)
+    return tuple(units)
 
 
 def _groups(item: Service) -> list[str]:

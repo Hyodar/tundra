@@ -63,6 +63,7 @@
         ],
         "KernelModules": [
           "aesni_intel",
+          "algif_hash",
           "algif_skcipher",
           "button",
           "configfs",
@@ -323,6 +324,7 @@
         ],
         "KernelModules": [
           "aesni_intel",
+          "algif_hash",
           "algif_skcipher",
           "button",
           "configfs",

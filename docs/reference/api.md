@@ -443,7 +443,7 @@ The confidential ingress: TLS on *port*, relayed to *upstream* on the loopback.
 *dataclass*
 
 ```python
-TCP(port: int)
+TCP(port: int, *, one_way: bool = False)
 ```
 
 An inbound TCP port: `Service(expose=[TCP(8080)])` opens it in the firewall.
@@ -471,7 +471,7 @@ Ordinary HTTPS on *port*, relayed to *upstream*, with a *certificate* you delive
 *dataclass*
 
 ```python
-UDP(port: int)
+UDP(port: int, *, one_way: bool = False)
 ```
 
 An inbound UDP port: `Service(expose=[UDP(53)])` opens it in the firewall.
@@ -1009,6 +1009,7 @@ A command of a `Login`, as an argparse subparser: `Command(params=[CommandParam(
 | Member | Does |
 |---|---|
 | `Command.reboot(*, modes: Sequence[str] = (), dev: bool = False, help: str \| None = 'reboot the VM') -> Command` | Reboot the VM via `systemctl reboot` (run as root). |
+| `Command.restart(target: str \| Service \| ServiceRef \| Component, *, modes: Sequence[str] = (), dev: bool = False, help: str \| None = None) -> Command` | Restart a systemd service via `systemctl restart` (run as root). |
 | `Command.shell(*, shell: str = '/usr/bin/bash', modes: Sequence[str] = (), dev: bool = True, help: str \| None = 'open an interactive shell') -> Command` | Open an interactive shell (development builds only by default). |
 | `Command.tail(path: str, *, default: int = 200, max: int = 10000, sudo: bool = False, modes: Sequence[str] = (), dev: bool = False, help: str \| None = None) -> Command` | Stream a log file with `--lines` and `--follow` (`-f`). |
 
@@ -1162,7 +1163,7 @@ Container(
 | `Container.endpoint(port: int, *, path: str = '/', scheme: str = 'http') -> Endpoint` | Where the container answers the host on *port*, a port of *serves*: its veth address, which nothing outside the host reaches, ready once *probe* connects (`lighthouse = Lighthouse(execution=searcher.endpoint(8551))`). |
 | `Container.exposed` | The ports DNATed to it: *expose*'s, and its sshd's. |
 | `Container.group` | The group a host service joins to read what the container writes (`Service(..., groups=[searcher.group])`): its account's own, whose gid `uid` pins. The container writes group-readable files (`UMask=0027`), so a service in it reads them without running as the container's uid. |
-| `Container.host_key` | This boot's sshd host key, which every quote binds, as the credential a host service binds to answer as the container: `[proxy, "-key", bob.host_key]`. |
+| `Container.host_key` | This boot's sshd host key, which every quote binds, as the credential a host service binds to answer as the container: `[proxy, "-key", bob.host_key]`. Any service binding it waits for `<name>-ssh-keys.service` automatically. |
 | `Container.image` | Where the payload ships its root image. |
 | `Container.loader` | The root oneshot that loads `loop` before the unit attaches its root image, unless `/dev/loop-control` is already there; `None` on a built kernel, which has it built in. |
 | `Container.metrics` | Its unit's series as PromQL selectors, for a `RecordingRule`: `f"max({searcher.metrics.active})"`. |
@@ -1457,10 +1458,14 @@ Secrets: values an image needs at run time and never contains.
 *dataclass*
 
 ```python
-Credential(name: str, source: str)
+Credential(name: str, source: str, *, wait_for: BootReady | None = None)
 ```
 
 A systemd credential a service reads: `Credential("jwt", "/etc/app/jwt")`.
+
+| Member | Does |
+|---|---|
+| `Credential.ready` | The boot unit that generates this credential, or `None` when static. |
 
 ### `Generated`
 

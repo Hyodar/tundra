@@ -1049,7 +1049,7 @@ probe_hardening rust-probe.service 2.5 static
 check=hardening:ledger.service
 probe_hardening ledger.service 2.5 static
 check=kernel:modules
-probe_modules aesni_intel algif_skcipher button configfs crc32c_generic crc32c_intel dm_crypt dm_verity efivarfs erofs ext4 gve hv_netvsc hv_storvsc hv_utils hv_vmbus loop mana nf_tables nft_chain_nat nft_ct nft_masq nft_nat nft_reject_inet nvme overlay pci_hyperv sd_mod tdx_guest veth virtio_blk virtio_net virtio_scsi xts
+probe_modules aesni_intel algif_hash algif_skcipher button configfs crc32c_generic crc32c_intel dm_crypt dm_verity efivarfs erofs ext4 gve hv_netvsc hv_storvsc hv_utils hv_vmbus loop mana nf_tables nft_chain_nat nft_ct nft_masq nft_nat nft_reject_inet nvme overlay pci_hyperv sd_mod tdx_guest veth virtio_blk virtio_net virtio_scsi xts
 check=host-keys
 probe_keys /etc/ssh/ssh_host_ed25519_key
 check=root

@@ -21,9 +21,13 @@ from tundravm import (
     Component,
     Container,
     ContainerSsh,
+    DropIn,
     Endpoint,
+    Every,
+    File,
     GoBinary,
     Local,
+    Package,
     Service,
     UnitMetrics,
     Volume,
@@ -32,8 +36,23 @@ from tundravm import (
 
 from .orderflow import EGRESS, MODES
 
-INPUT_UDP = UDP(27017)
+INPUT_UDP = UDP(27017, one_way=True)
 INPUT_TCP = TCP(27018)
+
+
+def _logrotate_conf(path: str) -> str:
+    """Hourly size-capped copytruncate rotation for one log file (matches flashbox-l1)."""
+    return (
+        f"{path} {{\n"
+        "    hourly\n"
+        "    maxsize 2G\n"
+        "    rotate 5\n"
+        "    compress\n"
+        "    missingok\n"
+        "    notifempty\n"
+        "    copytruncate\n"
+        "}\n"
+    )
 
 
 class Searcher(Component):
@@ -90,6 +109,7 @@ class Searcher(Component):
             egress=EGRESS,
             modes=MODES,
             requires=[self.rpc],
+            hardening="jit",
             binds=[
                 Bind(self._input, writable=True),
                 *(directory for directory in self.logs_from if directory is not None),
@@ -152,4 +172,30 @@ class Searcher(Component):
             expose=[INPUT_TCP],
             description=f"Carry the owner's TLS input on {INPUT_TCP} into the searcher's "
             "socket, one way",
+        )
+        bob_log = self._state.file("bob.log")
+        bob_conf = "/etc/tundravm/bob-logrotate.conf"
+        output_conf = "/etc/tundravm/output-logrotate.conf"
+        yield Package("logrotate")
+        yield File.text(bob_conf, _logrotate_conf(bob_log))
+        yield File.text(output_conf, _logrotate_conf(self.logs))
+        yield Service(
+            "bob-logrotate",
+            ["/usr/sbin/logrotate", "-s", "/var/lib/bob-logrotate/status", bob_conf],
+            user=container.run_user,
+            state="bob-logrotate",
+            requires=[self._state.ready],
+            timer=Every("1h"),
+            unit=DropIn(write_paths=[f"-{self._state.path}"]),
+            description="Rotate the searcher's raw log",
+        )
+        yield Service(
+            "output-logrotate",
+            ["/usr/sbin/logrotate", "-s", "/var/lib/output-logrotate/status", output_conf],
+            user="delay-pipe",
+            state="output-logrotate",
+            requires=[self._delayed.ready],
+            timer=Every("1h"),
+            unit=DropIn(write_paths=[f"-{self._delayed.path}"]),
+            description="Rotate the searcher's delayed output log",
         )
