@@ -1,3 +1,6 @@
+// Command attested-endpoint serves the guest's quote-bound HTTPS control plane
+// for attestation evidence, operator secret delivery, volume unlock, and
+// firewall mode switching.
 package main
 
 import (

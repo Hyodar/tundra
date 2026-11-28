@@ -1,3 +1,5 @@
+// Command measured-boot pre-calculates UEFI/TPM2 PCR and RTMR measurement
+// digests for a disk image or unified kernel image (UKI).
 package main
 
 import (

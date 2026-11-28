@@ -220,3 +220,8 @@ __marimo__/
 
 # Compiled example Go binaries (built inside the image by mkosi, never tracked)
 /examples/attested-node/signer/signer
+
+# Go test/workspace artifacts
+*.test
+go.work
+go.work.sum

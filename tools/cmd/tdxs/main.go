@@ -1,3 +1,5 @@
+// Command tdxs runs the local TDX attestation daemon that issues and validates
+// quotes over a Unix domain socket.
 package main
 
 import (

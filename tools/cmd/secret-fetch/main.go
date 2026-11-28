@@ -1,3 +1,5 @@
+// Command secret-fetch pulls guest secrets and attested volume keys from
+// configured remote sources and optionally refreshes them on a schedule.
 package main
 
 import (
