@@ -955,6 +955,15 @@ def _describe_control_plane(profile_state: ProfileState) -> dict[str, object] | 
             single = secret.get("source")
             sources = [single] if isinstance(single, dict) else [{"kind": "operator-push"}]
         summaries = [_format_source(s) for s in sources]
+        refresh = secret.get("refresh")
+        refresh_note = ""
+        if isinstance(refresh, str) and refresh:
+            action = secret.get("on_change") or "none"
+            refresh_note = (
+                f" [refresh {refresh}, on_change={action}]"
+                if action != "none"
+                else f" [refresh {refresh}]"
+            )
         if len(sources) == 1:
             only = sources[0]
             kind = only.get("kind")
@@ -968,13 +977,13 @@ def _describe_control_plane(profile_state: ProfileState) -> dict[str, object] | 
                 "value": f"secret {secret['name']}",
                 "by": str(kind),
                 "sources": sources,
-                "summary": summaries[0],
+                "summary": summaries[0] + refresh_note,
             }
         return {
             "value": f"secret {secret['name']}",
             "by": "multi",
             "sources": sources,
-            "summary": "; ".join(summaries),
+            "summary": "; ".join(summaries) + refresh_note,
         }
 
     return {

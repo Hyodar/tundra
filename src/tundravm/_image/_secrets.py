@@ -23,7 +23,7 @@ from tundravm.errors import ValidationError
 from tundravm.models import HostsEntry
 
 from ._component import BootReady
-from ._values import Credential, Egress, egress_host
+from ._values import Credential, Egress, _seconds, egress_host
 
 if TYPE_CHECKING:
     from tundravm.components._observability import Proxy
@@ -47,6 +47,7 @@ __all__ = [
     "RsaBits",
     "Secret",
     "SecretBinding",
+    "SecretChangeAction",
     "SecretSource",
     "Vault",
     "credential_wait_unit",
@@ -70,12 +71,17 @@ type VaultAuth = Literal["tdx", "gcp", "azure", "aws"]
 type CloudPlatform = Literal["gcp", "azure", "aws"]
 """Cloud platforms whose instance metadata identity a pull source can rely on."""
 
+type SecretChangeAction = Literal["none", "reload", "restart"]
+"""Action taken when a refreshed :class:`Secret` changes its value."""
+
 _SYMMETRIC_METHODS = ("hex", "base64", "raw")
 _ALL_METHODS = (*_SYMMETRIC_METHODS, "ed25519", "ecdsa", "rsa")
 _ECDSA_CURVES = ("p256", "p384", "secp256k1")
 _RSA_BITS = (2048, 3072, 4096)
 _ATTESTED_PROTOCOLS = ("tundravm", "kbs")
 _VAULT_AUTHS = ("tdx", "gcp", "azure", "aws")
+_CHANGE_ACTIONS = ("none", "reload", "restart")
+_MIN_REFRESH_SECONDS = 30
 
 RUNTIME_DIRECTORY = "/run/tundravm"
 """The root-owned tmpfs directory the runtime contracts write into (plan section 6.3)."""
@@ -715,12 +721,20 @@ class Secret(Located):
     *required* secrets hold every bound service until they arrive (``jwt.ready``); an
     optional one starts the service without it, which then reads a credential holding
     one newline (systemd takes no empty fallback).
+
+    For pull-backed secrets, *refresh* sets a periodic re-fetch interval (a systemd time
+    span of at least ``"30s"``, such as ``refresh="1h"``) and *on_change* names what
+    happens when the fetched bytes change: ``"none"`` (update on tmpfs only, default),
+    ``"reload"`` (``systemctl reload`` bound units), or ``"restart"`` (``systemctl restart``
+    bound units so ``LoadCredential=`` picks up the new value).
     """
 
     name: str
     _: KW_ONLY
     required: bool = True
     source: SecretSource | Sequence[SecretSource] | None = None
+    refresh: str | None = None
+    on_change: SecretChangeAction = "none"
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not _NAME.fullmatch(self.name):
@@ -733,42 +747,74 @@ class Secret(Located):
                 "Secret: required= must be True or False.",
                 hint="Pass required=False for a secret the service can start without.",
             )
-        if self.source is None or isinstance(self.source, _SECRET_SOURCE_TYPES):
-            return
-        if isinstance(self.source, Sequence) and not isinstance(self.source, (str, bytes)):
-            items = tuple(self.source)
-            if not items:
-                raise ValidationError(
-                    f"Secret {self.name!r}: source= cannot be empty.",
-                    hint="Leave source=None for operator delivery, or pass one or more "
-                    "SecretSource values.",
-                )
-            for item in items:
-                if not isinstance(item, _SECRET_SOURCE_TYPES):
+        if self.source is not None and not isinstance(self.source, _SECRET_SOURCE_TYPES):
+            if isinstance(self.source, Sequence) and not isinstance(self.source, (str, bytes)):
+                items = tuple(self.source)
+                if not items:
                     raise ValidationError(
-                        f"Secret {self.name!r}: source {item!r} is not a SecretSource.",
-                        hint="Pass OperatorPush(), AttestedPull(...), Vault(...), "
-                        "GcpSecretManager(...), AzureKeyVault(...), AwsSecretsManager(...) "
-                        "or source.secret(...).",
+                        f"Secret {self.name!r}: source= cannot be empty.",
+                        hint="Leave source=None for operator delivery, or pass one or more "
+                        "SecretSource values.",
                     )
-            if sum(isinstance(item, OperatorPush) for item in items) > 1:
+                for item in items:
+                    if not isinstance(item, _SECRET_SOURCE_TYPES):
+                        raise ValidationError(
+                            f"Secret {self.name!r}: source {item!r} is not a SecretSource.",
+                            hint="Pass OperatorPush(), AttestedPull(...), Vault(...), "
+                            "GcpSecretManager(...), AzureKeyVault(...), AwsSecretsManager(...) "
+                            "or source.secret(...).",
+                        )
+                if sum(isinstance(item, OperatorPush) for item in items) > 1:
+                    raise ValidationError(
+                        f"Secret {self.name!r}: source= lists OperatorPush() more than once.",
+                        hint="Include OperatorPush() at most once.",
+                    )
+                if len(set(items)) != len(items):
+                    raise ValidationError(
+                        f"Secret {self.name!r}: source= lists the same source twice.",
+                        hint="List each distinct source once in priority order.",
+                    )
+                object.__setattr__(self, "source", items[0] if len(items) == 1 else items)
+            else:
                 raise ValidationError(
-                    f"Secret {self.name!r}: source= lists OperatorPush() more than once.",
-                    hint="Include OperatorPush() at most once.",
+                    f"Secret {self.name!r}: source {self.source!r} is not a SecretSource.",
+                    hint="Leave source=None for operator delivery, or pass OperatorPush(), "
+                    "AttestedPull(...), Vault(...), GcpSecretManager(...), AzureKeyVault(...), "
+                    "AwsSecretsManager(...), or a list of them.",
                 )
-            if len(set(items)) != len(items):
+        if not isinstance(self.on_change, str) or self.on_change not in _CHANGE_ACTIONS:
+            raise ValidationError(
+                f"Secret {self.name!r}: on_change={self.on_change!r} is not supported.",
+                hint="Pass on_change='none', 'reload' or 'restart'.",
+            )
+        if self.refresh is None:
+            if self.on_change != "none":
                 raise ValidationError(
-                    f"Secret {self.name!r}: source= lists the same source twice.",
-                    hint="List each distinct source once in priority order.",
+                    f"Secret {self.name!r}: on_change={self.on_change!r} requires refresh=.",
+                    hint="Pass a refresh interval such as refresh='1h' alongside on_change=.",
                 )
-            object.__setattr__(self, "source", items[0] if len(items) == 1 else items)
-            return
-        raise ValidationError(
-            f"Secret {self.name!r}: source {self.source!r} is not a SecretSource.",
-            hint="Leave source=None for operator delivery, or pass OperatorPush(), "
-            "AttestedPull(...), Vault(...), GcpSecretManager(...), AzureKeyVault(...), "
-            "AwsSecretsManager(...), or a list of them.",
-        )
+        else:
+            seconds = _seconds(self.refresh) if isinstance(self.refresh, str) else None
+            if seconds is None or seconds < _MIN_REFRESH_SECONDS:
+                raise ValidationError(
+                    f"Secret {self.name!r}: refresh={self.refresh!r} must be a systemd time span "
+                    f"of at least {_MIN_REFRESH_SECONDS}s.",
+                    hint="Pass a refresh interval such as refresh='5m' or refresh='1h'.",
+                )
+            if not self.pull_sources:
+                raise ValidationError(
+                    f"Secret {self.name!r}: refresh={self.refresh!r} needs a pull source; "
+                    "OperatorPush() cannot be polled.",
+                    hint="Pass a pull source such as AttestedPull(...), Vault(...) or "
+                    "GcpSecretManager(), or drop refresh=.",
+                )
+
+    @property
+    def refresh_seconds(self) -> int | None:
+        """*refresh* in whole seconds, or ``None`` when periodic refresh is disabled."""
+        if self.refresh is None:
+            return None
+        return int(_seconds(self.refresh) or 0)
 
     @property
     def sources(self) -> tuple[SecretSource, ...]:

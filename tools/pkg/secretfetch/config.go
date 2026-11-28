@@ -32,12 +32,15 @@ type Config struct {
 
 // SecretSpec describes one guest secret and its ordered pull sources.
 type SecretSpec struct {
-	Name       string       `json:"name"`
-	Required   bool         `json:"required"`
-	Location   string       `json:"location"`
-	AllowsPush bool         `json:"allows_push"`
-	KeyFiles   []string     `json:"key_files,omitempty"`
-	Sources    []SourceSpec `json:"sources"`
+	Name           string       `json:"name"`
+	Required       bool         `json:"required"`
+	Location       string       `json:"location"`
+	AllowsPush     bool         `json:"allows_push"`
+	KeyFiles       []string     `json:"key_files,omitempty"`
+	RefreshSeconds int          `json:"refresh_seconds,omitempty"`
+	OnChange       string       `json:"on_change,omitempty"`
+	Units          []string     `json:"units,omitempty"`
+	Sources        []SourceSpec `json:"sources"`
 }
 
 // VolumeSpec describes one volume unlocked via AttestedPull.
@@ -120,6 +123,14 @@ func LoadConfig(path string) (*Config, error) {
 		}
 		if len(sec.Sources) == 0 {
 			return nil, fmt.Errorf("%s: secret %q declares no pull sources", path, sec.Name)
+		}
+		if sec.RefreshSeconds < 0 {
+			return nil, fmt.Errorf("%s: secret %q has negative refresh_seconds", path, sec.Name)
+		}
+		switch sec.OnChange {
+		case "", "none", "reload", "restart":
+		default:
+			return nil, fmt.Errorf("%s: secret %q has unsupported on_change %q", path, sec.Name, sec.OnChange)
 		}
 		for j, src := range sec.Sources {
 			if err := validateSource(src); err != nil {

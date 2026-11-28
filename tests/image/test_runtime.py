@@ -724,6 +724,61 @@ def test_open_egress_image_still_allows_secret_fetch_imds_only() -> None:
         assert nft.index(meta_accept) < nft.index(meta_drop)
 
 
+def test_secret_refresh_emits_unprivileged_path_applier() -> None:
+    vault = Vault("https://vault.example:8200", auth="tdx")
+    with pytest.raises(ValidationError, match="30s"):
+        Secret("tok", source=vault, refresh="10s")
+    with pytest.raises(ValidationError, match="pull source"):
+        Secret("tok", refresh="5m")
+    with pytest.raises(ValidationError, match="requires refresh="):
+        Secret("tok", source=vault, on_change="restart")
+    with pytest.raises(ValidationError, match="on_change"):
+        Secret("tok", source=vault, refresh="5m", on_change="reboot")  # type: ignore[arg-type]
+
+    rotating = Secret("api-token", source=vault, refresh="15m", on_change="restart")
+    passive = Secret("watch-only", source=vault, refresh="5m")
+    image = Image(
+        "rotator",
+        services=[Service("app", ["/usr/bin/app", "--tok", rotating, "--watch", passive])],
+    )
+    planned = plan(image, "production")
+
+    pull_cfg = json.loads(planned.file("/etc/tundravm/secrets-pull.json").text)
+    by_name = {entry["name"]: entry for entry in pull_cfg["secrets"]}
+    assert by_name["api-token"]["refresh_seconds"] == 900
+    assert by_name["api-token"]["on_change"] == "restart"
+    assert by_name["api-token"]["units"] == ["app.service"]
+    assert by_name["watch-only"]["refresh_seconds"] == 300
+    assert by_name["watch-only"]["on_change"] == "none"
+
+    manifest = json.loads(planned.file("/etc/tundravm/runtime.json").text)
+    m_by_name = {entry["name"]: entry for entry in manifest["secrets"]}
+    assert m_by_name["api-token"]["refresh"] == "15m"
+    assert m_by_name["api-token"]["on_change"] == "restart"
+
+    path_unit = planned.unit("tundravm-secret-apply-api-token.path")
+    assert path_unit.enabled is True
+    assert path_unit.get("Path", "PathChanged") == "/run/tundravm/credentials/.changed-api-token"
+    assert path_unit.get("Path", "Unit") == "tundravm-secret-apply-api-token.service"
+
+    applier = planned.unit("tundravm-secret-apply-api-token.service")
+    assert applier.enabled is False
+    assert applier.get("Service", "Type") == "oneshot"
+    assert (
+        applier.get("Service", "ExecStart") == "/usr/bin/systemctl --no-block restart app.service"
+    )
+    assert applier.get("Service", "RestrictAddressFamilies") == "AF_UNIX"
+
+    # Passive refresh (on_change="none") emits no root applier unit.
+    with pytest.raises(KeyError):
+        planned.unit("tundravm-secret-apply-watch-only.path")
+
+    # Fetcher itself stays unprivileged.
+    fetcher = planned.unit("tundravm-secret-fetch.service")
+    assert fetcher.get("Service", "User") == "secret-fetch"
+    assert fetcher.get("Service", "NoNewPrivileges") == "yes"
+
+
 # ── The control plane and the ingress ───────────────────────────────────
 
 

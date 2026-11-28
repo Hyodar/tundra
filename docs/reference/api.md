@@ -1622,6 +1622,8 @@ Secret(
     *,
     required: bool = True,
     source: SecretSource | Sequence[SecretSource] | None = None,
+    refresh: str | None = None,
+    on_change: SecretChangeAction = 'none',
 )
 ```
 
@@ -1634,6 +1636,7 @@ A secret the image needs at run time and never contains: `Secret("jwt")`.
 | `Secret.path` | Where a bound service reads it: `${CREDENTIALS_DIRECTORY}/<name>`, an argv word. |
 | `Secret.pull_sources` | The non-push sources this secret pulls from, in priority order. |
 | `Secret.ready` | "It has been delivered": what `requires=` takes for a required secret. An optional one has no wait, so nothing can wait for it. |
+| `Secret.refresh_seconds` | *refresh* in whole seconds, or `None` when periodic refresh is disabled. |
 | `Secret.sources` | The ordered sources that may deliver this secret (default `(OperatorPush(),)`). |
 
 ### `SecretBinding`
@@ -2851,6 +2854,16 @@ Sandbox = Hardening | Literal['static', 'jit', 'node', 'python', 'dotnet', 'rela
 ```
 
 What `hardening=` takes: a preset by name (`Hardening.preset(name)`, or `Hardening.relaxed()` for `"relaxed"`), or a `Hardening` with deviations.
+
+### `SecretChangeAction`
+
+*alias*
+
+```python
+SecretChangeAction = Literal['none', 'reload', 'restart']
+```
+
+Action taken when a refreshed `Secret` changes its value.
 
 ### `SecretSource`
 

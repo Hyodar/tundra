@@ -616,3 +616,88 @@ func TestSocketQuoterLeavesCallerUnclaimed(t *testing.T) {
 		t.Fatalf("SocketQuoter claimed caller %q; must leave empty so tdxs stamps peer username", caller)
 	}
 }
+
+func TestSecretRefreshWritesMarkerOnlyOnChange(t *testing.T) {
+	current := "token-v1"
+	vaultSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/auth/tdx/login":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"auth": map[string]string{"client_token": "hvs.tok"},
+			})
+		case "/v1/secret/data/api-token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"data": map[string]string{"value": current}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer vaultSrv.Close()
+
+	dir := t.TempDir()
+	loc := filepath.Join(dir, "api-token")
+	marker := filepath.Join(dir, ".changed-api-token")
+	runner := &Runner{
+		Config: &Config{
+			Schema: 1,
+			Secrets: []SecretSpec{{
+				Name:           "api-token",
+				Required:       true,
+				Location:       loc,
+				RefreshSeconds: 60,
+				OnChange:       "restart",
+				Units:          []string{"app.service"},
+				Sources: []SourceSpec{{
+					Kind:  "vault",
+					URL:   vaultSrv.URL,
+					Auth:  "tdx",
+					Mount: "secret",
+				}},
+			}},
+		},
+		Quoter:        &fakeQuoter{},
+		BaseTransport: vaultSrv.Client().Transport.(*http.Transport),
+	}
+
+	// 1. Initial delivery writes credential only, never the rotation marker.
+	pending, err := runner.RunOnce(context.Background())
+	if err != nil || pending != 0 {
+		t.Fatalf("RunOnce: pending=%d err=%v", pending, err)
+	}
+	if got, _ := os.ReadFile(loc); string(got) != "token-v1" {
+		t.Fatalf("initial credential=%q, want token-v1", string(got))
+	}
+	if fileExists(marker) {
+		t.Fatal("initial delivery must not write change marker")
+	}
+
+	// 2. Refresh with unchanged value is a no-op.
+	changed, err := runner.RefreshOnce(context.Background())
+	if err != nil || changed != 0 {
+		t.Fatalf("unchanged RefreshOnce: changed=%d err=%v", changed, err)
+	}
+	if fileExists(marker) {
+		t.Fatal("unchanged refresh must not write change marker")
+	}
+
+	// 3. Upstream rotates -> credential updated and change marker written with sha256(v2).
+	current = "token-v2"
+	changed, err = runner.RefreshOnce(context.Background())
+	if err != nil || changed != 1 {
+		t.Fatalf("rotated RefreshOnce: changed=%d err=%v", changed, err)
+	}
+	if got, _ := os.ReadFile(loc); string(got) != "token-v2" {
+		t.Fatalf("rotated credential=%q, want token-v2", string(got))
+	}
+	wantSum := sha256.Sum256([]byte("token-v2"))
+	if got, err := os.ReadFile(marker); err != nil || string(got) != hex.EncodeToString(wantSum[:])+"\n" {
+		t.Fatalf("change marker=%q err=%v", string(got), err)
+	}
+
+	// 4. Subsequent refresh with same v2 is again a no-op.
+	changed, err = runner.RefreshOnce(context.Background())
+	if err != nil || changed != 0 {
+		t.Fatalf("second RefreshOnce: changed=%d err=%v", changed, err)
+	}
+}

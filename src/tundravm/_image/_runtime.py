@@ -692,6 +692,7 @@ class Runtime:
         pull_svc = self.pull_service(self.read)
         if pull_svc is not None:
             found.append(pull_svc)
+        found.extend(self.pull_appliers(self.read))
         if self.attested:
             found.append(dm.File(attested_tls.SCRIPT_PATH, attested_tls.SCRIPT, mode=0o755))
         for way in self.ingress:
@@ -812,13 +813,28 @@ class Runtime:
                     f"until [ -e {shlex.quote(secret.location)} ]; do sleep 1; done",
                 )
 
+    def bound_units(self, read: Reads) -> dict[str, list[str]]:
+        """Map each secret name to the sorted list of systemd units that bind it."""
+        bound: dict[str, list[str]] = {}
+        for service in read.services:
+            for secret in service.secrets:
+                bound.setdefault(secret.name, []).append(service.unit_name)
+        for way in self.ingress:
+            if isinstance(way, TLS):
+                bound.setdefault(way.certificate.name, []).append(way.unit)
+        return {name: sorted(set(units)) for name, units in bound.items()}
+
     def pull_config(self, read: Reads) -> str | None:
         """``/etc/tundravm/secrets-pull.json`` for the profile reading *read*, or ``None``
         when nothing pulls."""
         if not self.has_pull(read.secrets):
             return None
-        secrets = [
-            {
+        units_by_secret = self.bound_units(read)
+        secrets = []
+        for secret in read.secrets:
+            if not secret.pull_sources:
+                continue
+            entry: dict[str, object] = {
                 "name": secret.name,
                 "required": secret.required,
                 "location": secret.location,
@@ -826,9 +842,11 @@ class Runtime:
                 "key_files": [p for s, p in self.key_files if s == secret.name],
                 "sources": [source.manifest() for source in secret.pull_sources],
             }
-            for secret in read.secrets
-            if secret.pull_sources
-        ]
+            if secret.refresh_seconds is not None:
+                entry["refresh_seconds"] = secret.refresh_seconds
+                entry["on_change"] = secret.on_change
+                entry["units"] = units_by_secret.get(secret.name, [])
+            secrets.append(entry)
         volumes = [
             {
                 "name": volume.name,
@@ -842,6 +860,50 @@ class Runtime:
         if volumes:
             payload["volumes"] = volumes
         return json.dumps(payload, indent=2, sort_keys=True) + "\n"
+
+    def pull_appliers(self, read: Reads) -> tuple[dm.Declaration, ...]:
+        """Unprivileged-triggered path/service appliers for secrets with ``refresh=`` and
+        ``on_change="reload" | "restart"``.
+
+        ``secret-fetch`` stays unprivileged and writes ``.changed-<name>`` beside the
+        credential only on a subsequent refresh whose bytes differ; systemd's ``.path``
+        unit then runs the zero-network root oneshot that reloads or restarts only the
+        exact units bound to that secret.
+        """
+        units_by_secret = self.bound_units(read)
+        found: list[dm.Declaration] = []
+        for secret in read.secrets:
+            if secret.refresh_seconds is None or secret.on_change == "none":
+                continue
+            targets = tuple(units_by_secret.get(secret.name, ()))
+            if not targets:
+                continue
+            stem = f"tundravm-secret-apply-{secret.name}"
+            marker = f"{CREDENTIALS_DIRECTORY}/.changed-{secret.name}"
+            path_text = (
+                "[Unit]\n"
+                f"Description=Watch for rotation of secret {secret.name}\n\n"
+                "[Path]\n"
+                f"PathChanged={marker}\n"
+                f"Unit={stem}.service\n\n"
+                "[Install]\n"
+                "WantedBy=multi-user.target\n"
+            )
+            found.append(dm.Unit(f"{stem}.path", path_text, enabled=True))
+            found.append(
+                dm.Service(
+                    f"{stem}.service",
+                    ("/usr/bin/systemctl", "--no-block", secret.on_change, *targets),
+                    description=f"Apply rotated secret {secret.name} ({secret.on_change})",
+                    type="oneshot",
+                    restart="no",
+                    user=Root(),
+                    enabled=False,
+                    needs=(),
+                    hardening=Hardening.strict(network="unix"),
+                )
+            )
+        return tuple(found)
 
     def pull_service(self, read: Reads) -> dm.Service | None:
         """``tundravm-secret-fetch.service`` for the profile reading *read*, or ``None``
@@ -962,6 +1024,24 @@ class Runtime:
                 }
                 if diff:
                     found.append(before_svc.ref.edit(**diff))
+        before_appliers = {decl.ref: decl for decl in self.pull_appliers(parent)}
+        after_appliers = {decl.ref: decl for decl in self.pull_appliers(own)}
+        for ref, old in before_appliers.items():
+            if ref not in after_appliers:
+                found.append(dm.Remove(ref))
+            elif old != after_appliers[ref]:
+                new = after_appliers[ref]
+                keys = dm.key_fields(type(new).__name__)
+                diff = {
+                    f.name: getattr(new, f.name)
+                    for f in dataclasses.fields(new)
+                    if f.init
+                    and f.name not in keys
+                    and getattr(old, f.name) != getattr(new, f.name)
+                }
+                if diff:
+                    found.append(dm.Edit(ref, diff))
+        added.extend(decl for ref, decl in after_appliers.items() if ref not in before_appliers)
         before = {task.name: task for task in self.waits_for(parent.secrets)}
         after = {task.name: task for task in self.waits_for(own.secrets)}
         found.extend(task.ref.remove() for name, task in before.items() if name not in after)
@@ -1028,23 +1108,20 @@ class Runtime:
 
     def manifest(self, read: Reads) -> str:
         """``/etc/tundravm/runtime.json`` of the profile that reads *read*."""
-        bound: dict[str, list[str]] = {}
-        for service in read.services:
-            for secret in service.secrets:
-                bound.setdefault(secret.name, []).append(service.unit_name)
-        for way in self.ingress:
-            if isinstance(way, TLS):
-                bound.setdefault(way.certificate.name, []).append(way.unit)
-        secrets = [
-            {
+        bound = self.bound_units(read)
+        secrets = []
+        for secret in read.secrets:
+            entry: dict[str, object] = {
                 "name": secret.name,
                 "required": secret.required,
                 "location": secret.location,
                 "sources": [source.manifest() for source in secret.sources],
-                "units": sorted(set(bound.get(secret.name, []))),
+                "units": bound.get(secret.name, []),
             }
-            for secret in read.secrets
-        ]
+            if secret.refresh is not None:
+                entry["refresh"] = secret.refresh
+                entry["on_change"] = secret.on_change
+            secrets.append(entry)
         volumes = []
         for lun, volume in enumerate(self.volumes):
             entry = volume.manifest()

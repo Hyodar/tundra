@@ -1,7 +1,10 @@
 package secretfetch
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -145,7 +148,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 
 		if pending == 0 {
-			return nil
+			break
 		}
 
 		select {
@@ -158,6 +161,109 @@ func (r *Runner) Run(ctx context.Context) error {
 			delay = maxDelay
 		}
 	}
+
+	return r.runRefreshLoop(ctx, platform)
+}
+
+// RefreshOnce polls every secret configured with RefreshSeconds > 0 once, updating on-disk
+// credentials and writing the systemd path-unit change marker (.changed-<name>) only when
+// the secret's bytes actually changed.
+func (r *Runner) RefreshOnce(ctx context.Context) (changed int, err error) {
+	platform := r.detectPlatformIfNeeded(ctx)
+	var lastErr error
+	for _, sec := range r.Config.Secrets {
+		if sec.RefreshSeconds <= 0 {
+			continue
+		}
+		updated, ferr := r.refreshSecret(ctx, sec, platform)
+		if ferr != nil {
+			lastErr = ferr
+			r.log().Warn("secret refresh failed", "secret", sec.Name, "error", ferr)
+			continue
+		}
+		if updated {
+			changed++
+		}
+	}
+	return changed, lastErr
+}
+
+func (r *Runner) runRefreshLoop(ctx context.Context, platform string) error {
+	type schedule struct {
+		spec    SecretSpec
+		nextDue time.Time
+	}
+	now := r.now()
+	var items []schedule
+	for _, sec := range r.Config.Secrets {
+		if sec.RefreshSeconds > 0 {
+			items = append(items, schedule{
+				spec:    sec,
+				nextDue: now.Add(time.Duration(sec.RefreshSeconds) * time.Second),
+			})
+		}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	r.log().Info("entering secret refresh loop", "refreshing_secrets", len(items))
+
+	for {
+		earliest := items[0].nextDue
+		for _, item := range items[1:] {
+			if item.nextDue.Before(earliest) {
+				earliest = item.nextDue
+			}
+		}
+		wait := earliest.Sub(r.now())
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+		cur := r.now()
+		for i := range items {
+			if cur.Before(items[i].nextDue) {
+				continue
+			}
+			if _, err := r.refreshSecret(ctx, items[i].spec, platform); err != nil {
+				r.log().Warn("secret refresh failed; will retry on next interval",
+					"secret", items[i].spec.Name, "error", err)
+			}
+			items[i].nextDue = r.now().Add(time.Duration(items[i].spec.RefreshSeconds) * time.Second)
+		}
+	}
+}
+
+func (r *Runner) refreshSecret(ctx context.Context, sec SecretSpec, platform string) (bool, error) {
+	val, err := r.fetchSecret(ctx, sec, platform)
+	if err != nil {
+		return false, err
+	}
+	existing, readErr := os.ReadFile(sec.Location)
+	if readErr == nil && bytes.Equal(existing, val) {
+		return false, nil
+	}
+	if err := writeSecret(sec, val); err != nil {
+		return false, err
+	}
+	if sec.OnChange != "" && sec.OnChange != "none" {
+		sum := sha256.Sum256(val)
+		marker := changeMarkerPath(sec.Location, sec.Name)
+		if err := writeAtomic(marker, []byte(hex.EncodeToString(sum[:])+"\n"), 0o600); err != nil {
+			return true, fmt.Errorf("change marker %s: %w", marker, err)
+		}
+	}
+	r.log().Info("secret rotated", "secret", sec.Name, "on_change", sec.OnChange)
+	return true, nil
+}
+
+func changeMarkerPath(location, name string) string {
+	return filepath.Join(filepath.Dir(location), ".changed-"+name)
 }
 
 func (r *Runner) detectPlatformIfNeeded(ctx context.Context) string {

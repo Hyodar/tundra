@@ -169,7 +169,7 @@ Bind directories with `data.directory("app")` (or `group=login` / `group=contain
 
 | Type | Source | Guest path |
 |---|---|---|
-| `Secret("name", source=...)` | Defaults to `OperatorPush()` (`secrets deliver`); also supports `AttestedPull`, `Vault`, `GcpSecretManager`, `AzureKeyVault`, `AwsSecretsManager`, or a priority list (`source=[...]`) | `/run/tundravm/credentials/<name>` (tmpfs `0600`) |
+| `Secret("name", source=...)` | Defaults to `OperatorPush()` (`secrets deliver`); also supports `AttestedPull`, `Vault`, `GcpSecretManager`, `AzureKeyVault`, `AwsSecretsManager`, priority lists (`source=[...]`), and optional `refresh="1h", on_change="reload"\|"restart"` | `/run/tundravm/credentials/<name>` (tmpfs `0600`) |
 | `GeneratedKey("name")` | Generated fresh each boot inside the guest (`.hex`/`.base64`/`.raw`/`.ed25519`/`.ecdsa`/`.rsa`) | `/run/tundravm/secrets/<name>` (tmpfs `0600`) |
 | `InstanceKey()` | Fresh secp256k1 key pair generated each boot, public key bound in quote | `/run/tundravm/instance-key.pem` (tmpfs `0600`) |
 
