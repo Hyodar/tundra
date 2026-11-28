@@ -25,6 +25,7 @@ TOOL_PROGRAMS: Mapping[str, Mapping[str, str]] = {
     "image-metrics": {"systemctl": "systemd"},
     "key-gen": {},
     "mode-switch": {"nft": "nftables"},
+    "secret-fetch": {},
     "tdxs": {},
 }
 """Each ``tools/cmd`` command an image runs: the programs it executes, and the Debian

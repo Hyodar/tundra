@@ -7,7 +7,9 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -106,6 +108,7 @@ func (p *PipeProvider) readFromPipe(ctx context.Context) (string, error) {
 	if err := syscall.Mkfifo(p.pipePath, 0600); err != nil {
 		return "", fmt.Errorf("mkfifo %s: %w", p.pipePath, err)
 	}
+	grantSecretFetchPipe(p.pipePath)
 	defer os.Remove(p.pipePath)
 
 	slog.InfoContext(ctx, "waiting for data on pipe", "path", p.pipePath)
@@ -150,4 +153,23 @@ func makePipeDir(pipePath string) error {
 		return err
 	}
 	return nil
+}
+
+// grantSecretFetchPipe allows the unprivileged secret-fetch group write-only access to the
+// unlock FIFO (0750 dir, 0620 pipe) when that group exists on the guest, so secret-fetch can
+// unlock AttestedPull volumes without root capabilities.
+func grantSecretFetchPipe(pipePath string) {
+	grp, err := user.LookupGroup("secret-fetch")
+	if err != nil {
+		return
+	}
+	gid, err := strconv.Atoi(grp.Gid)
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(pipePath)
+	_ = os.Chown(dir, -1, gid)
+	_ = os.Chmod(dir, 0o750)
+	_ = os.Chown(pipePath, -1, gid)
+	_ = os.Chmod(pipePath, 0o620)
 }

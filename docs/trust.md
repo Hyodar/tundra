@@ -75,7 +75,7 @@ Additional limits across all platforms:
 
 - **Simulated secrets**: Never deliver production secrets to a simulated instance—tundravm cannot distinguish test values from real ones.
 - **Volumes**: No built-in snapshots, backups, rollback detection, or resize. Local QEMU instances get fresh 16 GiB sparse disks per instance.
-- **`TpmSeal` & secret pull**: `TpmSeal` currently seals to vTPM NV without PCR binding (`recovery="none"`, lost vTPM state means lost data). The in-guest `secret-fetch` pull client for `AttestedPull` / `Vault` / cloud secret managers is pending (an operator can deliver or unlock over `:8745` when `OperatorPush()` is enabled).
+- **`TpmSeal`**: `TpmSeal` currently seals to vTPM NV without PCR binding (`recovery="none"`, lost vTPM state means lost data). For hardware-attested unattended unlock, use `Volume.pull(...)` (`AttestedPull`).
 - **Firewall modes on TDX**: Extending RTMR3 requires Linux 6.16+; Debian trixie's default 6.12 kernel refuses TDX switches (use `Kernel.build` with 6.16+).
 - **Fetched Go toolchains**: On Linux x86-64 hosts without Go 1.21+, tundravm downloads the `go.mod` toolchain and verifies it against `sum.golang.org`'s signed transparency log (rejecting split-view forks).
 

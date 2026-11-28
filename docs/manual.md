@@ -11,7 +11,7 @@ Reference guide for tundravm's image model, build pipeline, and runtime contract
 | Reproducible mkosi tree, UKI (`payload.efi`), `qemu.raw`, `azure.vhd`, `gcp.tar.gz` | Tested in CI (initramfs and dm-verity roots; byte-reproducible builds) |
 | Local simulation (`run --mode simulated --probe`, `dev`) | Tested in CI (boot probe, HTTP serving, fail-closed production boot) |
 | Custom kernel (`Kernel.build`) | Built and booted in weekly CI |
-| Attested endpoint, secret delivery, volume unlock | Push tested under simulated mode; `secret-fetch` pull client pending |
+| Attested endpoint, secret delivery, volume unlock | Push (`attested-endpoint`) and pull (`secret-fetch` for TDX/KBS/Vault/GCP/Azure/AWS) tested offline |
 | Live Intel TDX hardware quotes & raw-disk measurement verification | Implemented; not yet exercised against live TDX hardware in CI |
 | Cloud deploys (`deploy gcp`, `deploy azure`) | Tested against fake `gcloud`/`az` CLIs |
 
@@ -161,7 +161,7 @@ Volumes and secrets are discovered automatically from whatever references them�
 
 - `Volume.operator("data")` / `unlock=OperatorKey()` — unlocked per boot via `tundravm secrets unlock`; the first signed write pins the owner's SSH key in the volume header.
 - `Volume.tpm("data", platform=..., pcrs=...)` / `unlock=TpmSeal(...)` — random key sealed to the platform vTPM (`azure`, `gcp`, `swtpm`; PCR policy enforcement is pending).
-- `Volume.pull("data", url, audience=...)` / `unlock=AttestedPull(...)` — records hardware-attested pull metadata in `runtime.json` and `secrets-pull.json` (pull client pending; an operator can unlock in the meantime).
+- `Volume.pull("data", url, audience=...)` / `unlock=AttestedPull(...)` — pulls the LUKS2 passphrase via hardware-attested `secret-fetch` into the volume's unlock FIFO (an operator can also unlock over `:8745`).
 
 Bind directories with `data.directory("app")` (or `group=login` / `group=container` / `group="name"` for setgid sharing; `state.file("output.log")` joins paths inside it).
 

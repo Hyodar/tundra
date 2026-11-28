@@ -566,6 +566,17 @@ def test_attested_pull_is_recorded_and_waited_for() -> None:
     nft = planned.file("/etc/nftables.conf").text
     assert 'meta skuid "secret-fetch" ip daddr @host4_kbs.example tcp dport 443 accept' in nft
     assert "169.254.169.254 accept" not in nft.split("secret-fetch")[1]
+    fetcher = planned.unit("tundravm-secret-fetch.service")
+    assert fetcher.get("Service", "User") == "secret-fetch"
+    assert fetcher.get("Service", "SupplementaryGroups") == "tdx"
+    assert fetcher.get("Service", "Type") == "notify"
+    assert fetcher.get("Service", "ExecStart") == (
+        "/usr/bin/secret-fetch --config /etc/tundravm/secrets-pull.json"
+    )
+    assert "tdxs.socket" in " ".join(fetcher.values("Unit", "After"))
+    assert "egress-resolve.service" in " ".join(fetcher.values("Unit", "After"))
+    assert "-/run/tundravm/unlock" in " ".join(fetcher.values("Service", "ReadWritePaths"))
+    assert "secret-fetch" in planned.builds
 
 
 def test_multi_source_secret_covers_clouds_and_scopes_egress_and_proxy() -> None:
@@ -660,6 +671,10 @@ def test_pull_only_cloud_secret_omits_control_plane_and_warns_on_target_gap() ->
     assert manifest["control_plane"] is None
     assert "credential-api-key.service" in _after(planned, "app.service")
     assert "8745" not in planned.file("/etc/nftables.conf").text
+    fetcher = planned.unit("tundravm-secret-fetch.service")
+    assert fetcher.get("Service", "User") == "secret-fetch"
+    assert fetcher.get("Service", "SupplementaryGroups") is None
+    assert "tdxs.socket" not in " ".join(fetcher.values("Unit", "After"))
     assert_diagnostic(planned, "secret-source-target-gap", severity="warning", subject="api-key")
     assert_diagnostic(planned, "secret-imds-trust", severity="info", subject="api-key")
 

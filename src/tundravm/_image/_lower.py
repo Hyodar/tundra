@@ -255,6 +255,9 @@ class _Lowering:
             rootfs=image.rootfs.layout,
             switchable=bool(getattr(image.network or self.explicit(Network), "modes", None)),
             azure="azure" in image.targets,
+            filtered=not isinstance(
+                getattr(image.network or self.explicit(Network), "egress", None), Open
+            ),
         )
         self.runtime.read = self.reads(BASE_PROFILE)
         check_owner_login(image, self.runtime.ssh)

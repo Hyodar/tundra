@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import posixpath
 import shlex
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -45,9 +46,11 @@ from typing import TYPE_CHECKING, Protocol, cast
 
 from tundravm._location import declared_at, display_location
 from tundravm._modules import attested_tls, container_ssh
+from tundravm._modules import tdxs as _tdxs
 from tundravm._platforms import azure
 from tundravm.declarative import model as dm
 from tundravm.declarative import utils as du
+from tundravm.declarative._network import EGRESS_RESOLVE_UNIT
 from tundravm.declarative.systemd import Dynamic, Hardening, Root
 from tundravm.errors import ValidationError
 from tundravm.models import HostsEntry
@@ -55,6 +58,7 @@ from tundravm.models import HostsEntry
 from ._component import Component, composed
 from ._ingress import TLS, AttestedTLS
 from ._secrets import (
+    CREDENTIALS_DIRECTORY,
     GENERATED_DIRECTORY,
     RUNTIME_DIRECTORY,
     AttestedPull,
@@ -65,7 +69,7 @@ from ._secrets import (
 )
 from ._service import Service
 from ._storage import TPM_PLATFORMS, OperatorKey, TpmSeal, Volume, VolumeDirectory
-from ._values import MANAGEMENT_PORT, Egress
+from ._values import MANAGEMENT_PORT, Egress, egress_host, host_entries
 
 if TYPE_CHECKING:
     from tundravm.components.container import Container
@@ -76,6 +80,8 @@ __all__ = [
     "RUNTIME_MANIFEST",
     "SECRETS_PULL_CONFIG",
     "SECRETS_PULL_HOSTS",
+    "SECRET_FETCH_BIN",
+    "SECRET_FETCH_UNIT",
     "SECRET_FETCH_USER",
     "Reads",
     "Runtime",
@@ -101,6 +107,12 @@ SECRETS_PULL_HOSTS = "secrets-pull-proxy"
 
 SECRET_FETCH_USER = "secret-fetch"
 """Dedicated system user whose sockets are permitted to reach configured secret pull sources."""
+
+SECRET_FETCH_BIN = "/usr/bin/secret-fetch"
+"""Where the in-guest pull client binary is installed when any secret or volume pulls."""
+
+SECRET_FETCH_UNIT = "tundravm-secret-fetch.service"
+"""The sandboxed systemd service that pulls configured secrets and attested volume keys."""
 
 CONTROL_PLANE = "tundravm"
 """The ``Secrets`` block that is the control plane: the attested endpoint."""
@@ -416,6 +428,8 @@ class Runtime:
     """The firewall has modes, which an operator switches over the attested endpoint."""
     azure: bool = False
     """The image targets Azure: each volume is the data disk at its LUN, its position."""
+    filtered: bool = True
+    """The image's firewall filters outbound traffic (not ``Network(egress=Open())``)."""
     read: Reads = Reads()
     """What the image's own profile reads, which its endpoint takes, its boot waits for and
     its manifest records; every other profile edits them to its own (:meth:`changes`)."""
@@ -660,12 +674,24 @@ class Runtime:
         found.extend(self.waits_for(self.read.secrets))
         if self.has_pull(self.secrets):
             found.append(dm.User(SECRET_FETCH_USER, system=True))
+            go = dm.Go(package="./cmd/secret-fetch", output="secret-fetch")
+            found.append(
+                dm.Build(
+                    "secret-fetch",
+                    self.tools,
+                    using=go,
+                    install=(dm.Install(go.artifact, SECRET_FETCH_BIN),),
+                )
+            )
         pull_cfg = self.pull_config(self.read)
         if pull_cfg is not None:
             found.append(dm.File(SECRETS_PULL_CONFIG, pull_cfg))
         pull_hosts = self.pull_proxy_hosts(self.read.secrets)
         if pull_hosts:
             found.append(dm.Hosts(SECRETS_PULL_HOSTS, pull_hosts))
+        pull_svc = self.pull_service(self.read)
+        if pull_svc is not None:
+            found.append(pull_svc)
         if self.attested:
             found.append(dm.File(attested_tls.SCRIPT_PATH, attested_tls.SCRIPT, mode=0o755))
         for way in self.ingress:
@@ -817,6 +843,63 @@ class Runtime:
             payload["volumes"] = volumes
         return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
+    def pull_service(self, read: Reads) -> dm.Service | None:
+        """``tundravm-secret-fetch.service`` for the profile reading *read*, or ``None``
+        when nothing pulls."""
+        sources = self.pull_sources_of(read.secrets)
+        if not sources:
+            return None
+        uses_tdx = any(source.uses_tdx for source in sources)
+        has_vol_pull = any(isinstance(v.unlock, AttestedPull) for v in self.volumes)
+        pull_egress = self.pull_egress(read.secrets)
+        needs_resolve = (
+            self.filtered
+            and pull_egress is not None
+            and any(
+                pinned is None and egress_host(pull_egress, text)[2]
+                for host in pull_egress.hosts
+                for text, pinned in host_entries(pull_egress, host)
+            )
+        )
+        pulled_names = {secret.name for secret in read.secrets if secret.pull_sources}
+        key_dirs = tuple(
+            dict.fromkeys(
+                posixpath.dirname(path) for name, path in self.key_files if name in pulled_names
+            )
+        )
+        write_paths = (
+            CREDENTIALS_DIRECTORY,
+            *(("-/run/tundravm/unlock",) if has_vol_pull else ()),
+            *key_dirs,
+        )
+        prep: list[str] = [
+            f"+/usr/bin/install -d -o {SECRET_FETCH_USER} -g root -m 0750 {CREDENTIALS_DIRECTORY}"
+        ]
+        for directory in key_dirs:
+            prep.append(
+                f"+/usr/bin/install -d -o {SECRET_FETCH_USER} -g root -m 0755 "
+                f"{shlex.quote(directory)}"
+            )
+        wants = (
+            "network-online.target",
+            *(("tdxs.socket",) if uses_tdx else ()),
+            *((EGRESS_RESOLVE_UNIT,) if needs_resolve else ()),
+        )
+        return dm.Service(
+            SECRET_FETCH_UNIT,
+            (SECRET_FETCH_BIN, "--config", SECRETS_PULL_CONFIG),
+            description="Pull guest secrets and attested volume keys",
+            type="notify",
+            user=SECRET_FETCH_USER,
+            groups=(_tdxs.Tdxs().group,) if uses_tdx else (),
+            wants=wants,
+            after=wants,
+            write_paths=write_paths,
+            needs=(),
+            hardening=Hardening.preset("static"),
+            exec_start_pre=tuple(prep),
+        )
+
     def changes(
         self, parent: Reads, own: Reads, local: tuple[bool, bool] = (False, False)
     ) -> tuple[tuple[dm.Edit | dm.Remove, ...], tuple[dm.Declaration, ...]]:
@@ -861,6 +944,24 @@ class Runtime:
                 found.append(dm.Hosts.ref(SECRETS_PULL_HOSTS).remove())
             else:
                 found.append(dm.Hosts.ref(SECRETS_PULL_HOSTS).edit(entries=after_hosts))
+        before_svc = self.pull_service(parent)
+        after_svc = self.pull_service(own)
+        if before_svc != after_svc:
+            if before_svc is None and after_svc is not None:
+                added.append(after_svc)
+            elif before_svc is not None and after_svc is None:
+                found.append(before_svc.ref.remove())
+            elif before_svc is not None and after_svc is not None:
+                keys = dm.key_fields(type(after_svc).__name__)
+                diff = {
+                    f.name: getattr(after_svc, f.name)
+                    for f in dataclasses.fields(after_svc)
+                    if f.init
+                    and f.name not in keys
+                    and getattr(before_svc, f.name) != getattr(after_svc, f.name)
+                }
+                if diff:
+                    found.append(before_svc.ref.edit(**diff))
         before = {task.name: task for task in self.waits_for(parent.secrets)}
         after = {task.name: task for task in self.waits_for(own.secrets)}
         found.extend(task.ref.remove() for name, task in before.items() if name not in after)
