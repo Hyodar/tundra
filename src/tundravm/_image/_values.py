@@ -1214,10 +1214,12 @@ def _is_name(value: object) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Mode(Keywords):
-    """One mode of ``Firewall(modes={...})``: the ports it opens (*ingress*), what it may
-    send beyond the image's ``Egress`` (*egress*) and how long it lasts once an operator
+    """One mode of ``Network(modes={...})``: the ports it opens (*ingress*), what it may
+    send beyond the image's ``Egress`` (*egress*), how long it lasts once an operator
     switched to it (*lasts*, a systemd time span; ``"30m"`` unless given, and never on
-    ``production``, which the image boots into and returns to).
+    ``production``, which the image boots into and returns to), and optional transition
+    guards (*after*, the mode that must be in force first, and *wait*, the minimum time
+    on ``CLOCK_BOOTTIME`` that *after* must have been active before entering this mode).
 
     A port a mode names opens in that mode only, whatever listens on it:
     ``Mode(ingress=[TCP(22)])`` keeps ``SshAccess``'s port closed until a switch. A
@@ -1228,6 +1230,8 @@ class Mode(Keywords):
     """Each a port, or a container's ``ssh`` (``None`` for one without, which is refused)."""
     egress: Egress | None = None
     lasts: str | None = None
+    after: str | None = None
+    wait: str | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.ingress, (TCP, UDP)):
@@ -1266,11 +1270,39 @@ class Mode(Keywords):
                 f"lasts= {self.lasts!r} is not a systemd time span of a second or more.",
                 hint='Mode(..., lasts="30m")',
             )
+        if self.after is not None and (
+            not isinstance(self.after, str)
+            or not re.fullmatch(r"[a-z][a-z0-9]{0,23}", self.after)
+            or self.after in dm.MODE_RESERVED
+        ):
+            raise _fail(
+                self,
+                f"after= {self.after!r} is not a firewall mode name.",
+                hint='Pass another mode name such as Mode(..., after="stopped", wait="5m").',
+            )
+        if self.wait is not None:
+            if self.after is None:
+                raise _fail(
+                    self,
+                    "wait= requires after= to name the mode to wait in first.",
+                    hint='Mode(..., after="stopped", wait="5m")',
+                )
+            if not (_seconds(self.wait) or 0) >= 1:
+                raise _fail(
+                    self,
+                    f"wait= {self.wait!r} is not a systemd time span of a second or more.",
+                    hint='Mode(..., after="stopped", wait="5m")',
+                )
 
     @property
     def seconds(self) -> int:
         """*lasts* in whole seconds, 30 minutes when it is not given."""
         return int(_seconds(self.lasts or "30m") or 0)
+
+    @property
+    def wait_seconds(self) -> int:
+        """*wait* in whole seconds, 0 when it is not given."""
+        return 0 if self.wait is None else int(_seconds(self.wait) or 0)
 
 
 _HOST_NAME = re.compile(r"(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?)+")

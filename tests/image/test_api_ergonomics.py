@@ -674,3 +674,45 @@ def test_container_resolv_conf_protected_proxy_volume_kernel_and_node_exporter(
     assert "--collector.disable-defaults" in exporter
     assert "--collector.boottime" in exporter
     assert "--collector.filesystem.mount-points-exclude=" in exporter
+
+
+def test_mode_transition_guards_and_loopback_antispoof() -> None:
+    import json
+
+    net = Network(
+        modes={
+            "production": Mode(),
+            "stopped": Mode(lasts="15m"),
+            "maintenance": Mode(ingress=[TCP(22)], after="stopped", wait="5m"),
+        }
+    )
+    planned = plan(Image("guarded", network=net), "production")
+    cfg = json.loads(planned.file("/etc/tundravm/modes.json").text)
+    by_name = {entry["name"]: entry for entry in cfg["modes"]}
+    assert by_name["stopped"] == {"name": "stopped", "mark": 2, "lasts": 900}
+    assert by_name["maintenance"] == {
+        "name": "maintenance",
+        "mark": 3,
+        "lasts": 1800,
+        "after": "stopped",
+        "wait": 300,
+    }
+
+    nft = planned.file("/etc/nftables.conf").text
+    assert 'iifname != "lo" ip saddr 127.0.0.0/8 drop comment "loopback spoof"' in nft
+    assert 'iifname != "lo" ip6 saddr ::1 drop comment "loopback spoof"' in nft
+    assert 'oifname != "lo" ip daddr 127.0.0.0/8 drop comment "loopback spoof"' in nft
+    assert 'oifname != "lo" ip6 daddr ::1 drop comment "loopback spoof"' in nft
+
+    with pytest.raises(ValidationError, match="requires after="):
+        Mode(wait="5m")
+    with pytest.raises(ValidationError, match="not declared"):
+        Network(modes={"production": Mode(), "maintenance": Mode(after="stopped", wait="5m")})
+    with pytest.raises(ValidationError, match="expires after"):
+        Network(
+            modes={
+                "production": Mode(),
+                "stopped": Mode(lasts="5m"),
+                "maintenance": Mode(after="stopped", wait="5m"),
+            }
+        )

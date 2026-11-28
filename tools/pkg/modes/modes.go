@@ -43,12 +43,15 @@ var namePattern = regexp.MustCompile(`^[a-z][a-z0-9]{0,23}$`)
 // reserved are the security mode's words, which never name a firewall mode.
 var reserved = map[string]bool{"tdx": true, "simulated": true}
 
-// Mode is one mode: its name, the ct mark its flows carry, and how many seconds it lasts
-// once switched to (0: until the next switch, production's alone).
+// Mode is one mode: its name, the ct mark its flows carry, how many seconds it lasts once
+// switched to (0: until the next switch, production's alone), and optional transition guards
+// (After: the mode that must be in force first; Wait: minimum seconds in After on CLOCK_BOOTTIME).
 type Mode struct {
 	Name  string `json:"name"`
 	Mark  uint32 `json:"mark"`
 	Lasts int64  `json:"lasts"`
+	After string `json:"after,omitempty"`
+	Wait  int64  `json:"wait,omitempty"`
 }
 
 // Config is /etc/tundravm/modes.json.
@@ -84,10 +87,13 @@ func (c *Config) Validate() error {
 	if len(c.Modes) == 0 || c.Modes[0].Name != Production {
 		return errors.New("the first mode must be production")
 	}
-	names := map[string]bool{}
+	names := map[string]Mode{}
 	marks := map[uint32]bool{}
 	for i, m := range c.Modes {
-		if !namePattern.MatchString(m.Name) || reserved[m.Name] || names[m.Name] {
+		if !namePattern.MatchString(m.Name) || reserved[m.Name] {
+			return fmt.Errorf("mode %q is invalid or reserved", m.Name)
+		}
+		if _, exists := names[m.Name]; exists {
 			return fmt.Errorf("mode %q is invalid, reserved or repeated", m.Name)
 		}
 		if m.Mark == 0 || marks[m.Mark] {
@@ -96,7 +102,28 @@ func (c *Config) Validate() error {
 		if (i == 0) != (m.Lasts == 0) || m.Lasts < 0 {
 			return fmt.Errorf("mode %s: production alone lasts until the next switch", m.Name)
 		}
-		names[m.Name], marks[m.Mark] = true, true
+		if i == 0 && (m.After != "" || m.Wait != 0) {
+			return fmt.Errorf("mode %s: production cannot set after or wait", m.Name)
+		}
+		if m.Wait < 0 || (m.Wait > 0 && m.After == "") {
+			return fmt.Errorf("mode %s: wait requires after and must be non-negative", m.Name)
+		}
+		names[m.Name], marks[m.Mark] = m, true
+	}
+	for _, m := range c.Modes {
+		if m.After == "" {
+			continue
+		}
+		if m.After == m.Name {
+			return fmt.Errorf("mode %s: after cannot name itself", m.Name)
+		}
+		prereq, exists := names[m.After]
+		if !exists {
+			return fmt.Errorf("mode %s: after names unknown mode %q", m.Name, m.After)
+		}
+		if prereq.Lasts > 0 && m.Wait >= prereq.Lasts {
+			return fmt.Errorf("mode %s: wait %ds meets or exceeds %s lasts %ds", m.Name, m.Wait, prereq.Name, prereq.Lasts)
+		}
 	}
 	return nil
 }

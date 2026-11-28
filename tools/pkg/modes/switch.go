@@ -68,7 +68,28 @@ func (s *Switcher) switchTo(name string) (Result, error) {
 			Fix:  "switch to another mode; a window closes with: tundravm run switch INSTANCE " + Production,
 		}
 	}
-	event := Event{Mode: name, At: s.Clock()}
+	now := s.Clock()
+	if mode.After != "" {
+		if current != mode.After {
+			return Result{}, &Problem{
+				What: fmt.Sprintf("%s requires %s to be in force first (currently %s)", name, mode.After, current),
+				Fix:  fmt.Sprintf("switch to %s first: tundravm run switch INSTANCE %s", mode.After, mode.After),
+			}
+		}
+		if mode.Wait > 0 {
+			entered := int64(0)
+			if len(events) > 0 {
+				entered = events[len(events)-1].At
+			}
+			if remaining := entered + mode.Wait - now; remaining > 0 {
+				return Result{}, &Problem{
+					What: fmt.Sprintf("%s requires waiting %ds more in %s (%ds total)", name, remaining, mode.After, mode.Wait),
+					Fix:  fmt.Sprintf("wait %ds and switch to %s again", remaining, name),
+				}
+			}
+		}
+	}
+	event := Event{Mode: name, At: now}
 	if err := s.Extend(Digest(event.String())); err != nil {
 		return Result{}, &Problem{
 			What: fmt.Sprintf("RTMR3 was not extended, so nothing switched: %v", err),

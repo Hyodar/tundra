@@ -927,14 +927,17 @@ Mode(
     ingress: Sequence[PortValue | ContainerSsh | None] = (),
     egress: Egress | None = None,
     lasts: str | None = None,
+    after: str | None = None,
+    wait: str | None = None,
 )
 ```
 
-One mode of `Firewall(modes={...})`: the ports it opens (*ingress*), what it may send beyond the image's `Egress` (*egress*) and how long it lasts once an operator switched to it (*lasts*, a systemd time span; `"30m"` unless given, and never on `production`, which the image boots into and returns to).
+One mode of `Network(modes={...})`: the ports it opens (*ingress*), what it may send beyond the image's `Egress` (*egress*), how long it lasts once an operator switched to it (*lasts*, a systemd time span; `"30m"` unless given, and never on `production`, which the image boots into and returns to), and optional transition guards (*after*, the mode that must be in force first, and *wait*, the minimum time on `CLOCK_BOOTTIME` that *after* must have been active before entering this mode).
 
 | Member | Does |
 |---|---|
 | `Mode.seconds` | *lasts* in whole seconds, 30 minutes when it is not given. |
+| `Mode.wait_seconds` | *wait* in whole seconds, 0 when it is not given. |
 
 ### `Network`
 

@@ -181,3 +181,58 @@ func TestParseEventRefusesWhatIsNotAModeEvent(t *testing.T) {
 		}
 	}
 }
+
+func TestTransitionGuardEnforcesAfterAndBoottimeWait(t *testing.T) {
+	cfg := &Config{Output: true, Modes: []Mode{
+		{Name: Production, Mark: 1},
+		{Name: "stopped", Mark: 2, Lasts: 900},
+		{Name: "maintenance", Mark: 3, Lasts: 1800, After: "stopped", Wait: 300},
+	}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	r := &recorder{now: 100}
+	s := r.switcher(t)
+	s.Config = cfg
+
+	// Direct production -> maintenance is refused without touching RTMR3 or log.
+	if _, err := s.Switch("maintenance"); err == nil || !strings.Contains(err.Error(), "requires stopped") {
+		t.Fatalf("expected after refusal, got %v", err)
+	}
+	if len(r.extended) != 0 || len(r.batches) != 0 {
+		t.Fatal("refused guarded switch must not extend or apply")
+	}
+
+	// Switch to stopped at t=100, then retry maintenance too early (t=399 -> 1s remaining).
+	if _, err := s.Switch("stopped"); err != nil {
+		t.Fatal(err)
+	}
+	r.now = 399
+	if _, err := s.Switch("maintenance"); err == nil || !strings.Contains(err.Error(), "waiting 1s more") {
+		t.Fatalf("expected wait refusal, got %v", err)
+	}
+
+	// At t=400 (300s elapsed on CLOCK_BOOTTIME), switch succeeds.
+	r.now = 400
+	got, err := s.Switch("maintenance")
+	if err != nil || got.Mode != "maintenance" || got.Previous != "stopped" {
+		t.Fatalf("expected maintenance at t=400, got %+v %v", got, err)
+	}
+
+	// Invalid guard configurations are rejected.
+	for _, tc := range []struct {
+		name  string
+		modes []Mode
+		want  string
+	}{
+		{"unknown after", []Mode{{Name: Production, Mark: 1}, {Name: "maintenance", Mark: 2, Lasts: 600, After: "stopped"}}, "unknown mode"},
+		{"self after", []Mode{{Name: Production, Mark: 1}, {Name: "maintenance", Mark: 2, Lasts: 600, After: "maintenance"}}, "name itself"},
+		{"wait without after", []Mode{{Name: Production, Mark: 1}, {Name: "maintenance", Mark: 2, Lasts: 600, Wait: 60}}, "wait requires after"},
+		{"wait exceeds prereq lasts", []Mode{{Name: Production, Mark: 1}, {Name: "stopped", Mark: 2, Lasts: 300}, {Name: "maintenance", Mark: 3, Lasts: 600, After: "stopped", Wait: 300}}, "meets or exceeds"},
+	} {
+		err := (&Config{Modes: tc.modes}).Validate()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}

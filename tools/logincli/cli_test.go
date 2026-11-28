@@ -24,7 +24,7 @@ var tenant = Program{
 const listing = `searcher: operate the flashbox searcher
 ssh searcher@HOST COMMAND
   logs [--lines N] [--follow]  the searcher's delayed output
-  reboot                       reboot the VM (as root)
+  reboot                       reboot the VM (as root, maintenance only)
   restart-lighthouse           restart lighthouse (as root)
 ` + shellRow + `  status                       the firewall mode in force (as root)
   toggle <mode>                switch the firewall mode (as root)
@@ -66,7 +66,7 @@ func TestRun(t *testing.T) {
 		{program, "logs --help", unread, "", 0, logsHelp, ""},
 		{program, "logs -h", unread, "", 0, logsHelp, ""},
 		{program, "logs --lines 5 --help", unread, "", 0, logsHelp, ""},
-		{program, "toggle --help", unread, "", 0, "  <mode>  (production|maintenance)\nruns: /usr/bin/mode-switch to <mode> (as root)\n", ""},
+		{program, "toggle --help", unread, "", 0, "  <mode>  (production|stopped|maintenance)\nruns: /usr/bin/mode-switch to <mode> (as root)\n", ""},
 		{tenant, "greet --help", unread, "", 0, "runs: /usr/bin/echo --name=<who>\n", ""},
 		{program, "logs", unread, tail + "200" + output, 0, "", ""},
 		{program, "logs --lines 5 --follow", unread, tail + "5 -f" + output, 0, "", ""},
@@ -84,8 +84,8 @@ func TestRun(t *testing.T) {
 		{program, "logs --tail 3", unread, "", 2, "", `logs takes no "--tail"` + "\n" + logsFix},
 		{program, "logs 3", unread, "", 2, "", `logs takes no "3"` + "\n" + logsFix},
 		{program, "logs -- --follow", unread, "", 2, "", `logs takes no "--"` + "\n" + logsFix},
-		{program, "toggle", unread, "", 2, "", "toggle needs <mode> (production|maintenance)\nfix: ssh searcher@HOST toggle <mode>\n"},
-		{program, "toggle tdx", unread, "", 2, "", `toggle: <mode> is "tdx", not one of production|maintenance`},
+		{program, "toggle", unread, "", 2, "", "toggle needs <mode> (production|stopped|maintenance)\nfix: ssh searcher@HOST toggle <mode>\n"},
+		{program, "toggle tdx", unread, "", 2, "", `toggle: <mode> is "tdx", not one of production|stopped|maintenance`},
 		{program, "toggle production;id", unread, "", 2, "", `not one of`},
 		{tenant, "debug", mode("sync"), sudo + "/usr/bin/debug", 0, "", ""},
 		{tenant, "debug", mode("production"), "", 1, "", "debug is offered in maintenance, sync only, and production is in force\nfix: switch to maintenance first"},

@@ -3280,13 +3280,17 @@ _MODE_NAME = re.compile(r"[a-z][a-z0-9]{0,23}")
 @dataclass(frozen=True, slots=True)
 class FirewallMode:
     """One mode of a switchable :class:`Firewall`: the ports it opens (*ingress*), what it
-    may send beyond the image's egress (*egress_rules*) and how many seconds it lasts once
-    switched to (*lasts*; ``0``, production's alone, until the next switch)."""
+    may send beyond the image's egress (*egress_rules*), how many seconds it lasts once
+    switched to (*lasts*; ``0``, production's alone, until the next switch), and optional
+    transition guards (*after*, the mode that must be in force first, and *wait*, seconds
+    that *after* must have been active on ``CLOCK_BOOTTIME``)."""
 
     name: str
     ingress: tuple[Port | int, ...] = ()
     egress_rules: tuple[EgressRule, ...] = ()
     lasts: int = 0
+    after: str | None = None
+    wait: int = 0
 
     def __post_init__(self) -> None:
         _require_ports(self, "ingress")
@@ -3306,6 +3310,24 @@ class FirewallMode:
             )
         if isinstance(self.lasts, bool) or not isinstance(self.lasts, int) or self.lasts < 0:
             raise _fail(self, f"lasts {self.lasts!r} is not seconds.", hint="lasts=1800")
+        if self.after is not None and (
+            not isinstance(self.after, str)
+            or not _MODE_NAME.fullmatch(self.after)
+            or self.after in MODE_RESERVED
+        ):
+            raise _fail(
+                self,
+                f"after {self.after!r} is not a firewall mode name.",
+                hint='Pass another mode name such as after="stopped".',
+            )
+        if isinstance(self.wait, bool) or not isinstance(self.wait, int) or self.wait < 0:
+            raise _fail(self, f"wait {self.wait!r} is not seconds.", hint="wait=300")
+        if self.wait and self.after is None:
+            raise _fail(
+                self,
+                "wait= requires after= to name the mode to wait in first.",
+                hint='FirewallMode("maintenance", ..., after="stopped", wait=300)',
+            )
 
 
 def _check_modes(firewall: Firewall) -> None:
@@ -3321,6 +3343,7 @@ def _check_modes(firewall: Firewall) -> None:
             f"modes {names} must start with {PRODUCTION_MODE!r}, each name once.",
             hint='modes={"production": Mode(...), "maintenance": Mode(ingress=[TCP(22)])}',
         )
+    by_name = {mode.name: mode for mode in firewall.modes}
     production = firewall.modes[0]
     if production.lasts:
         raise _fail(
@@ -3328,6 +3351,13 @@ def _check_modes(firewall: Firewall) -> None:
             "the production mode closes after lasts=, but the image boots into it and returns "
             "to it.",
             hint="Drop lasts= from production.",
+        )
+    if production.after is not None or production.wait:
+        raise _fail(
+            firewall,
+            "the production mode cannot guard entry with after= or wait=: the image boots into "
+            "it and returns to it on expiry.",
+            hint="Drop after= and wait= from production.",
         )
     if any(isinstance(port, Port) and port.number == 22 for port in production.ingress):
         raise _fail(
@@ -3343,6 +3373,28 @@ def _check_modes(firewall: Firewall) -> None:
                 f"mode {mode.name!r} never closes: every mode but production lasts a while.",
                 hint=f'{mode.name}: Mode(..., lasts="30m").',
             )
+        if mode.after is not None:
+            if mode.after == mode.name:
+                raise _fail(
+                    firewall,
+                    f"mode {mode.name!r} names itself in after=.",
+                    hint='Name a different mode, such as after="stopped".',
+                )
+            prereq = by_name.get(mode.after)
+            if prereq is None:
+                raise _fail(
+                    firewall,
+                    f"mode {mode.name!r} requires after={mode.after!r}, which is not declared "
+                    f"({', '.join(names)}).",
+                    hint=f'Add "{mode.after}": Mode() to modes=.',
+                )
+            if prereq.lasts and mode.wait >= prereq.lasts:
+                raise _fail(
+                    firewall,
+                    f"mode {mode.name!r} waits {mode.wait}s in {prereq.name!r}, which expires "
+                    f"after {prereq.lasts}s.",
+                    hint=f'Give "{prereq.name}" a longer lasts= than {mode.name!r}\'s wait=.',
+                )
 
 
 CLOUD_METADATA = ("169.254.169.254", "168.63.129.16", "fd20:ce::254")

@@ -12,14 +12,18 @@ isolated searcher environment (**`bob`**) inside an Intel TDX VM:
 
 - **Encrypted persistent storage** holds chain state, logs, and searcher data on a LUKS2 volume
   unlocked only by the instance owner after remote attestation.
-- **Two firewall modes** govern the searcher:
+- **Three firewall modes** govern the searcher:
   - `production` (boot default): no SSH into `bob`, no general internet or DNS, outbound
     limited strictly to pinned order-flow endpoints (`backruns`, `tx-stream`, and the 6
     BuilderNet nodes).
-  - `maintenance`: opens `bob`'s SSH on TCP 10022 and allows outbound DNS/HTTP/HTTPS for
-    fetching code/packages, while **explicitly blocking** `tx-stream`, all 6 BuilderNet nodes,
-    cloud metadata, and the internal Prometheus proxy. Every mode transition is extended into
-    **TDX RTMR3** and atomically terminates old-mode flows.
+  - `stopped` (`lasts="15m"`): disconnects `tx-stream` and BuilderNet immediately while keeping
+    maintenance SSH and internet closed for the 5-minute timing-isolation cooldown.
+  - `maintenance` (`after="stopped"`, `wait="5m"`): reachable only after 5 minutes on monotonic
+    `CLOCK_BOOTTIME` in `stopped`; opens `bob`'s SSH on TCP 10022 and allows outbound
+    DNS/HTTP/HTTPS for fetching code/packages, while **explicitly blocking** `tx-stream`, all 6
+    BuilderNet nodes, cloud metadata, and the internal Prometheus proxy. `reboot` is also
+    restricted to `maintenance` mode. Every mode transition is extended into **TDX RTMR3** and
+    atomically terminates old-mode flows.
 - **One-way input channels** feed live signals into `bob` (UDP 27017 with outbound replies
   dropped at the firewall, and mutually-pinned TLS 1.3 on TCP 27018 forwarded one way into a
   Unix socket).

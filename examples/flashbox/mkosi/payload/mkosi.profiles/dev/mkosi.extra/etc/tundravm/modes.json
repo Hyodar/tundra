@@ -9,9 +9,16 @@
       "lasts": 0
     },
     {
-      "name": "maintenance",
+      "name": "stopped",
       "mark": 2,
-      "lasts": 1800
+      "lasts": 900
+    },
+    {
+      "name": "maintenance",
+      "mark": 3,
+      "lasts": 1800,
+      "after": "stopped",
+      "wait": 300
     }
   ]
 }

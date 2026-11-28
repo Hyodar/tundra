@@ -23,6 +23,7 @@ from .model import (
     EgressRule,
     File,
     Firewall,
+    FirewallMode,
     Go,
     Install,
     Listen,
@@ -459,6 +460,8 @@ def nftables_conf(firewall: Firewall, items: Iterable[Declaration]) -> str:
         *_established(firewall),
         "ct state invalid drop",
         'iifname "lo" accept',
+        'iifname != "lo" ip saddr 127.0.0.0/8 drop comment "loopback spoof"',
+        'iifname != "lo" ip6 saddr ::1 drop comment "loopback spoof"',
         *_container_input(networks),
         f"icmpv6 type {{ {', '.join(ICMPV6_ESSENTIAL)} }} accept",
         'udp sport 67 udp dport 68 accept comment "DHCPv4 replies"',
@@ -570,6 +573,8 @@ def _output_rules(firewall: Firewall, items: Iterable[Declaration]) -> list[str]
             *_established(firewall),
             "ct state invalid drop",
             'oifname "lo" accept',
+            'oifname != "lo" ip daddr 127.0.0.0/8 drop comment "loopback spoof"',
+            'oifname != "lo" ip6 daddr ::1 drop comment "loopback spoof"',
             f"icmpv6 type {{ {', '.join(ICMPV6_ESSENTIAL)} }} accept",
             f'meta skuid "{NETWORKD_USER}" udp sport 68 udp dport 67 accept '
             'comment "DHCPv4 requests"',
@@ -682,16 +687,27 @@ def _port_order(rule: EgressRule) -> tuple[int, str]:
 
 def modes_config(firewall: Firewall, *, production: bool) -> str:
     """:data:`MODES_CONFIG`: the table, whether the output chain switches, the build's kind
-    (a production build switches only for a pinned operator) and each mode's mark and span."""
+    (a production build switches only for a pinned operator) and each mode's mark, span, and
+    optional transition guard."""
     marks = mode_marks(firewall)
+
+    def _entry(mode: FirewallMode) -> dict[str, object]:
+        entry: dict[str, object] = {
+            "name": mode.name,
+            "mark": marks[mode.name],
+            "lasts": mode.lasts,
+        }
+        if mode.after is not None:
+            entry["after"] = mode.after
+        if mode.wait:
+            entry["wait"] = mode.wait
+        return entry
+
     payload = {
         "table": "inet filter",
         "output": firewall.egress == "filter",
         "production_build": production,
-        "modes": [
-            {"name": mode.name, "mark": marks[mode.name], "lasts": mode.lasts}
-            for mode in firewall.modes
-        ],
+        "modes": [_entry(mode) for mode in firewall.modes],
     }
     return json.dumps(payload, indent=2) + "\n"
 

@@ -68,7 +68,13 @@ searcher = Searcher(
 )
 
 # ── Access, firewall modes & metrics ────────────────────────────────────────
-network = Network(modes={"production": Mode(), "maintenance": Mode(ingress=[searcher.ssh])})
+network = Network(
+    modes={
+        "production": Mode(),
+        "stopped": Mode(lasts="15m"),
+        "maintenance": Mode(ingress=[searcher.ssh], after="stopped", wait="5m"),
+    }
+)
 operator = Login(
     "searcher",
     owner=True,
@@ -78,7 +84,7 @@ operator = Login(
         "toggle": network.commands.switch,
         "logs": Command.tail(searcher.logs, help="the searcher's delayed output"),
         "restart-lighthouse": Command.restart(lighthouse),
-        "reboot": Command.reboot(),
+        "reboot": Command.reboot(modes=["maintenance"]),
         "shell": Command.shell(help="a shell as searcher"),
     },
 )

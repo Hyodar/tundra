@@ -28,6 +28,8 @@ table inet filter {
 		ct state established,related accept
 		ct state invalid drop
 		iifname "lo" accept
+		iifname != "lo" ip saddr 127.0.0.0/8 drop comment "loopback spoof"
+		iifname != "lo" ip6 saddr ::1 drop comment "loopback spoof"
 		icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
 		udp sport 67 udp dport 68 accept comment "DHCPv4 replies"
 		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment "DHCPv6 replies"
@@ -44,6 +46,8 @@ table inet filter {
 		ct state established,related accept
 		ct state invalid drop
 		oifname "lo" accept
+		oifname != "lo" ip daddr 127.0.0.0/8 drop comment "loopback spoof"
+		oifname != "lo" ip6 daddr ::1 drop comment "loopback spoof"
 		icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
 		meta skuid "systemd-network" udp sport 68 udp dport 67 accept comment "DHCPv4 requests"
 		meta skuid "systemd-network" udp sport 546 udp dport 547 accept comment "DHCPv6 requests"

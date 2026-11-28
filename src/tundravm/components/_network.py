@@ -152,6 +152,8 @@ class Network(Component):
                 if mode.egress is None
                 else egress_rules(((f"{name} mode", mode.egress),)),
                 lasts=0 if name == "production" else mode.seconds,
+                after=mode.after,
+                wait=mode.wait_seconds,
             )
             for name, mode in ordered
         )
@@ -507,7 +509,14 @@ def _validate_modes(owner: str, modes: object) -> FrozenMap[Mode]:
             "it and returns to it.",
             hint='Drop lasts= from "production".',
         )
-    for name, mode in frozen.items():
+    if frozen and (frozen["production"].after is not None or frozen["production"].wait is not None):
+        raise ValidationError(
+            f"{owner}: the production mode cannot guard entry with after= or wait=: the image "
+            "boots into it and returns to it.",
+            hint='Drop after= and wait= from "production".',
+        )
+    ordered = sorted(frozen.items(), key=lambda entry: entry[0] != "production")
+    lowered = tuple(
         dm.FirewallMode(
             name,
             ingress=tuple(dm.Port(p.port, p.protocol) for p in mode.ingress if p is not None),
@@ -515,7 +524,13 @@ def _validate_modes(owner: str, modes: object) -> FrozenMap[Mode]:
             if mode.egress is None
             else egress_rules(((f"{name} mode", mode.egress),)),
             lasts=0 if name == "production" else mode.seconds,
+            after=mode.after,
+            wait=mode.wait_seconds,
         )
+        for name, mode in ordered
+    )
+    if lowered:
+        dm.Firewall(modes=lowered)
     return frozen
 
 

@@ -46,18 +46,21 @@ Built into production:
   Enabled units (26): azure-complete-provisioning.service gcp-hostname.service gcp-forwarded-ips.timer chrony.service systemd-time-wait-sync.service systemd-resolved.service tdxs.socket systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service box-loop.service box.service app.service tundravm-volume-owner.service tundravm-endpoint.service ssh-host-keys.service ssh.service credential-api-token.service attested-tls-443-key.service attested-tls-443.service nftables.service egress-resolve.timer tundravm-root-mode.service tdx-evidence.service tundravm-instance-key.service tundravm-power-button.service
   Units started on demand (2): gcp-forwarded-ips.service tdxs.service
   Masked units (11): apt-daily.timer apt-daily-upgrade.timer dpkg-db-backup.timer getty@tty1.service acpid.path acpid.service acpid.socket nvmf-autoconnect.service nvmefc-boot-connections.service uuidd.socket uuidd.service
-  Firewall (11):
-    in   22/tcp                                                         ssh.service
-    in   443/tcp                                                        attested-tls-443.service
-    in   8745/tcp                                                       attested-endpoint
-    in   9000/udp → box                                                 box.service
-    out  168.63.129.16                                                  azure-complete-provisioning.service
-    out  169.254.169.254                                                gcp-hostname.service
-    out  169.254.169.254                                                gcp-forwarded-ips.service
-    out  169.254.169.254:123/udp                                        metadata time
-    out  123/udp, time.cloudflare.com:4460/tcp, nts.netnod.se:4460/tcp  chrony.service
-    out  1.1.1.1:853/tcp, 1.0.0.1:853/tcp                               systemd-resolved.service
-    out  192.0.2.7:443/tcp                                              box.service
+  Firewall (14):
+    in    iifname != "lo" ip saddr 127.0.0.0/8                           loopback spoof
+    in    iifname != "lo" ip6 saddr ::1                                  loopback spoof
+    in    22/tcp                                                         ssh.service
+    in    443/tcp                                                        attested-tls-443.service
+    in    8745/tcp                                                       attested-endpoint
+    in    9000/udp → box                                                 box.service
+    deny  127.0.0.0/8, ::1                                               loopback spoof
+    out   168.63.129.16                                                  azure-complete-provisioning.service
+    out   169.254.169.254                                                gcp-hostname.service
+    out   169.254.169.254                                                gcp-forwarded-ips.service
+    out   169.254.169.254:123/udp                                        metadata time
+    out   123/udp, time.cloudflare.com:4460/tcp, nts.netnod.se:4460/tcp  chrony.service
+    out   1.1.1.1:853/tcp, 1.0.0.1:853/tcp                               systemd-resolved.service
+    out   192.0.2.7:443/tcp                                              box.service
   Control plane (3):
     endpoint          8745/tcp, TLS bound to the quote
     volume data       the operator, over the endpoint
