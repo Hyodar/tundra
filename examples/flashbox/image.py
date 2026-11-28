@@ -26,11 +26,13 @@ from tundravm import (
     Mode,
     Network,
     Observability,
+    OperatorPush,
     PrometheusRemoteWrite,
     Proxy,
     RootFS,
     Secret,
     SigV4,
+    Vault,
     Volume,
 )
 
@@ -88,9 +90,13 @@ operator = Login(
         "shell": Command.shell(help="a shell as searcher"),
     },
 )
+metrics_vault = Vault("https://vault.flashbox.example", auth="gcp", role="flashbox")
 metrics = PrometheusRemoteWrite(
     url="https://metrics.flashbox.example/api/v1/write",
-    credential=SigV4("us-east-2", Secret("metrics-aws")),
+    credential=SigV4(
+        "us-east-2",
+        Secret("metrics-aws", source=[metrics_vault.secret("node/metrics"), OperatorPush()]),
+    ),
     rules=health_rules(searcher, data),
 )
 

@@ -932,18 +932,13 @@ class Runtime:
             )
         )
         write_paths = (
-            CREDENTIALS_DIRECTORY,
             *(("-/run/tundravm/unlock",) if has_vol_pull else ()),
             *key_dirs,
         )
-        prep: list[str] = [
-            f"+/usr/bin/install -d -o {SECRET_FETCH_USER} -g root -m 0750 {CREDENTIALS_DIRECTORY}"
-        ]
-        for directory in key_dirs:
-            prep.append(
-                f"+/usr/bin/install -d -o {SECRET_FETCH_USER} -g root -m 0755 "
-                f"{shlex.quote(directory)}"
-            )
+        prep = tuple(
+            f"+/usr/bin/install -d -o {SECRET_FETCH_USER} -g root -m 0755 {shlex.quote(directory)}"
+            for directory in key_dirs
+        )
         wants = (
             "network-online.target",
             *(("tdxs.socket",) if uses_tdx else ()),
@@ -961,11 +956,18 @@ class Runtime:
             groups=(_tdxs.Tdxs().group,) if uses_tdx else (),
             wants=wants,
             after=wants,
+            runtime="tundravm/credentials",
             write_paths=write_paths,
             needs=(),
             hardening=Hardening.preset("static"),
             egress=own_egress,
-            exec_start_pre=tuple(prep),
+            exec_start_pre=prep,
+            directives={
+                "Service": {
+                    "RuntimeDirectoryMode": "0750",
+                    "RuntimeDirectoryPreserve": "yes",
+                }
+            },
         )
 
     def changes(

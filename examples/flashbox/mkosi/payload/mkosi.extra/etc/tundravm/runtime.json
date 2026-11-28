@@ -11,6 +11,14 @@
       "required": true,
       "sources": [
         {
+          "auth": "gcp",
+          "kind": "vault",
+          "mount": "secret",
+          "remote": "node/metrics",
+          "role": "flashbox",
+          "url": "https://vault.flashbox.example"
+        },
+        {
           "kind": "operator-push"
         }
       ],

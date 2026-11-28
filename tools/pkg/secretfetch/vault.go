@@ -83,7 +83,7 @@ func (r *Runner) vaultLogin(ctx context.Context, client *http.Client, base, auth
 			"metadata":  meta,
 		}
 	case "gcp":
-		jwt, err := r.IMDS.GCPIdentityJWT(ctx, "vault/"+role)
+		jwt, err := r.IMDS.GCPIdentityJWT(ctx, "http://vault/"+role)
 		if err != nil {
 			return "", err
 		}

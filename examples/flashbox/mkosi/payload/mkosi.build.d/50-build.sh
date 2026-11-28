@@ -30,6 +30,9 @@ echo 'tundravm: source build attested-endpoint is not pinned: run tundravm lock,
 # tundravm build: {"build":{"development":["dev"],"digest":"4a7050c3d2df7cb4035a2d7cfb6513b6989d07e9ca390db2ca741248892d1713","env":{},"kind":"go","ldflags":"-s -w -buildid=","output":"searcher","package":".","packages":["golang"],"tags":[],"tree":"tundravm-cli/searcher"},"install":[{"dest":"/usr/libexec/tundravm/cli/searcher","kind":"file","mode":"0755","path":"build/searcher"}],"name":"tundravm-cli-searcher","source":{"kind":"local","path":"tundravm:tools"}}
 # unpinned: tundravm:tools
 echo 'tundravm: source build tundravm-cli-searcher is not pinned: run tundravm lock, then tundravm build' >&2 && exit 1
+# tundravm build: {"build":{"env":{},"kind":"go","ldflags":"-s -w -buildid=","output":"secret-fetch","package":"./cmd/secret-fetch","packages":["golang"],"tags":[]},"install":[{"dest":"/usr/bin/secret-fetch","kind":"file","mode":"0755","path":"build/secret-fetch"}],"name":"secret-fetch","source":{"kind":"local","path":"tundravm:tools"}}
+# unpinned: tundravm:tools
+echo 'tundravm: source build secret-fetch is not pinned: run tundravm lock, then tundravm build' >&2 && exit 1
 # tundravm build: {"build":{"env":{},"kind":"go","ldflags":"-s -w -buildid=","output":"mode-switch","package":"./cmd/mode-switch","packages":["golang"],"tags":[]},"install":[{"dest":"/usr/bin/mode-switch","kind":"file","mode":"0755","path":"build/mode-switch"}],"name":"mode-switch","source":{"kind":"local","path":"tundravm:tools"}}
 # unpinned: tundravm:tools
 echo 'tundravm: source build mode-switch is not pinned: run tundravm lock, then tundravm build' >&2 && exit 1

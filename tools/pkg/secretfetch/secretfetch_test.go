@@ -500,6 +500,89 @@ func TestVaultTDXAndKVFallback(t *testing.T) {
 	}
 }
 
+func TestVaultGCPGCEAuth(t *testing.T) {
+	imdsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Metadata-Flavor") != "Google" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Metadata-Flavor", "Google")
+		switch r.URL.Path {
+		case "/computeMetadata/v1/project/project-id":
+			_, _ = w.Write([]byte("flashbox-proj"))
+		case "/computeMetadata/v1/instance/service-accounts/default/identity":
+			if r.URL.Query().Get("audience") != "http://vault/flashbox" || r.URL.Query().Get("format") != "full" {
+				http.Error(w, "unexpected identity query: "+r.URL.RawQuery, http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte("gce-signed-jwt"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer imdsSrv.Close()
+
+	vaultSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/auth/gcp/login":
+			var req map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req["role"] != "flashbox" || req["jwt"] != "gce-signed-jwt" {
+				http.Error(w, "bad gcp login", http.StatusForbidden)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"auth": map[string]string{"client_token": "hvs.gcp-token"},
+			})
+		case "/v1/secret/data/node/metrics":
+			if r.Header.Get("X-Vault-Token") != "hvs.gcp-token" {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"data": map[string]string{
+						"value": "[default]\naws_access_key_id = AKIA...\n",
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer vaultSrv.Close()
+
+	loc := filepath.Join(t.TempDir(), "metrics-aws")
+	runner := &Runner{
+		Config: &Config{
+			Schema: 1,
+			Secrets: []SecretSpec{{
+				Name:     "metrics-aws",
+				Required: true,
+				Location: loc,
+				Sources: []SourceSpec{{
+					Kind:   "vault",
+					URL:    vaultSrv.URL,
+					Auth:   "gcp",
+					Role:   "flashbox",
+					Mount:  "secret",
+					Remote: "node/metrics",
+				}},
+			}},
+		},
+		IMDS:          &IMDSClient{BaseURL: imdsSrv.URL, Client: imdsSrv.Client()},
+		BaseTransport: vaultSrv.Client().Transport.(*http.Transport),
+	}
+	pending, err := runner.RunOnce(context.Background())
+	if err != nil || pending != 0 {
+		t.Fatalf("Vault GCP RunOnce: pending=%d err=%v", pending, err)
+	}
+	got, _ := os.ReadFile(loc)
+	if !strings.Contains(string(got), "aws_access_key_id = AKIA...") {
+		t.Fatalf("got %q", string(got))
+	}
+}
+
 func TestAlreadyPushedSecretIsNotOverwritten(t *testing.T) {
 	loc := filepath.Join(t.TempDir(), "pushed")
 	if err := os.WriteFile(loc, []byte("operator-value"), 0o600); err != nil {

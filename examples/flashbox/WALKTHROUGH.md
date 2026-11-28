@@ -52,7 +52,7 @@ isolated searcher environment (**`bob`**) inside an Intel TDX VM:
 | **One-way input channels** | UDP 27017 (`--sport 27017 -j DROP`) + `input-only-proxy` on TCP 27018 → `/persistent/input/input.sock` + `setup-input-directory.sh` | `UDP(27017, one_way=True)` + `input-proxy` (mutual Ed25519 TLS 1.3 pinned to `bob.host_key` & owner key, stale socket cleanup) | `etc/nftables.conf` (`forward` chain), `input-proxy.service` |
 | **Delayed log & rotation** | `delay-pipe.service` (300s delay) + `logrotate.conf` / `searcher-logrotate.conf` via root cron | `delay-pipe.service` (300s delay) + unprivileged hourly `bob-logrotate.timer` (`User=bob`) and `output-logrotate.timer` (`User=delay-pipe`) | `delay-pipe.service`, `bob-logrotate.{service,timer}`, `output-logrotate.{service,timer}` |
 | **Operator SSH menu** | `dropbear` + C `searchersh` (`status`, `toggle`, `logs`, `restart-lighthouse`, `reboot`) + `/etc/sudoers.d/99-searcher` | `Login("searcher", owner=True, commands=...)` compiled into a typed Go CLI (`logincli`) + exact argv sudoers | `tundravm-cli/searcher/main.go`, `etc/sudoers.d/searcher`, `etc/ssh/sshd_config.d/` |
-| **Observability & health rules** | `prometheus` + `node-exporter` (minimal collectors) + `process-exporter` + `flashbox-image-measurement` + SigV4 remote-write via `10.88.0.100` | `PrometheusRemoteWrite(credential=SigV4(...), rules=health_rules(...))` + `Proxy.passthrough("10.88.0.100", 443)` + `image-metrics` + minimal `node-exporter` | `etc/tundravm/metrics-export.json`, `metrics-rules.yml`, `etc/default/prometheus-node-exporter` |
+| **Observability & health rules** | `prometheus` + `node-exporter` (minimal collectors) + `process-exporter` + `flashbox-image-measurement` + Vault GCP IMDS pull (`vault.sh`) + SigV4 remote-write via `10.88.0.100` | `PrometheusRemoteWrite(credential=SigV4(..., Secret("metrics-aws", source=[Vault(..., auth="gcp", role="flashbox").secret("node/metrics"), OperatorPush()])), rules=health_rules(...))` + `Proxy.passthrough("10.88.0.100", 443)` + `image-metrics` + minimal `node-exporter` | `etc/tundravm/metrics-export.json`, `metrics-rules.yml`, `secrets-pull.json`, `tundravm-secret-fetch.service`, `etc/default/prometheus-node-exporter` |
 
 ---
 
@@ -92,7 +92,15 @@ isolated searcher environment (**`bob`**) inside an Intel TDX VM:
     supporting exactly 5 production commands (`status`, `toggle`, `logs`, `restart-lighthouse`,
     `reboot`) plus a dev-only `shell`. Each `sudo=True` command gets exact-argv lines in
     `/etc/sudoers.d/searcher` — no shell expansion, no free-form flags.
-- **Observability** (`lines 85–89`, `line 126`):
+- **Observability & Vault pull** (`lines 91–101`, `line 140`):
+  - `metrics_vault = Vault("https://vault.flashbox.example", auth="gcp", role="flashbox")` mirrors
+    Flashbots' `vault.sh`: on GCP, unprivileged `tundravm-secret-fetch.service` (`User=secret-fetch`,
+    with GCP IMDS and `vault.flashbox.example:443` scoped exclusively to `meta skuid "secret-fetch"`)
+    authenticates with a GCE instance-identity JWT (`audience=http://vault/flashbox`) and pulls
+    `secret/data/node/metrics` into `/run/tundravm/credentials/metrics-aws`.
+  - Listing `OperatorPush()` second keeps QEMU and Azure deployments covered (0 target-gap warnings)
+    and lets an operator deliver `metrics-aws` over `:8745`; if neither arrives, only
+    `metrics-export.service` stays held while Nethermind, Lighthouse, and `bob` boot unaffected.
   - `PrometheusRemoteWrite` evaluates `health_rules(searcher, data)` locally and exports only
     those recorded `flashbox:*` series plus the 3 `tundravm_image_*`/`tundravm_mode` identity
     series via SigV4.
