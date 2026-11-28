@@ -14,13 +14,13 @@ from tundravm import Debian, File, Image, Profile, RootFS, Service
 from tundravm.components.access import DevAccess
 from tundravm.components.observability import JournalExport, Observability, PrometheusRemoteWrite
 from tundravm.ports import AttestedTLS
-from tundravm.secrets import Generated, InstanceKey, Secret
+from tundravm.secrets import GeneratedKey, InstanceKey, Secret
 from tundravm.sources import GoBinary, Local
 from tundravm.storage import OperatorKey, Volume
 from tundravm.systemd import Every, Resources, TcpProbe
 
 data = Volume("data", unlock=OperatorKey())
-jwt = Generated("jwt")
+jwt = GeneratedKey("jwt")
 nethermind = Nethermind(jwt=jwt, config="hoodi", state=data.directory("nethermind"))
 lighthouse = Lighthouse(
     execution=nethermind.engine_api,

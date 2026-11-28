@@ -10,11 +10,11 @@ from components.nethermind import Nethermind
 
 from tundravm import Debian, Image, RootFS
 from tundravm.components.access import DevAccess
-from tundravm.secrets import Generated
+from tundravm.secrets import GeneratedKey
 from tundravm.storage import OperatorKey, Volume
 
 data = Volume("data", unlock=OperatorKey())
-jwt = Generated("jwt")
+jwt = GeneratedKey("jwt")
 nethermind = Nethermind(jwt=jwt, config="hoodi", state=data.directory("nethermind"))
 
 image = Image(

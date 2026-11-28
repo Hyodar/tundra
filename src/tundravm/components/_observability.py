@@ -106,6 +106,18 @@ METRICS_SINK_CONFIG = "/etc/tundravm/metrics-sink.yml"
 """The in-guest receiver's configuration: it scrapes nothing, so it is empty."""
 
 _NODE_EXPORTER_DEFAULTS = "/etc/default/prometheus-node-exporter"
+_NODE_EXPORTER_COLLECTORS = (
+    "boottime",
+    "cpu",
+    "diskstats",
+    "filesystem",
+    "loadavg",
+    "meminfo",
+    "netdev",
+    "textfile",
+    "vmstat",
+)
+_NODE_EXPORTER_EXCLUDED_MOUNTS = "^/(dev|proc|sys|run|var/lib/docker)($|/)"
 
 EXPORT_PRESETS: dict[str, tuple[str, ...]] = {
     "health": (
@@ -872,8 +884,15 @@ class Observability(Component):
             yield ConfigFile.env(
                 _NODE_EXPORTER_DEFAULTS,
                 {
-                    "ARGS": "--web.listen-address=127.0.0.1:9100 "
-                    f"--collector.textfile.directory={IMAGE_METRICS_DIRECTORY}"
+                    "ARGS": " ".join(
+                        (
+                            "--web.listen-address=127.0.0.1:9100",
+                            "--collector.disable-defaults",
+                            *(f"--collector.{c}" for c in _NODE_EXPORTER_COLLECTORS),
+                            f"--collector.textfile.directory={IMAGE_METRICS_DIRECTORY}",
+                            f"--collector.filesystem.mount-points-exclude={_NODE_EXPORTER_EXCLUDED_MOUNTS}",
+                        )
+                    )
                 },
             )
             yield from self.metrics.identity()

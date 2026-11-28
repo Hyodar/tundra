@@ -30,7 +30,7 @@ Quick lookup for tundravm, mkosi, and Intel TDX terms. You don't need to read th
 
 **Owner.** The single SSH key authorized to sign writes on an image with an `OperatorKey()` volume. Pinned in the volume header on first signed write.
 
-**Secret.** A runtime credential never baked into the image. Delivered over attested TLS (`Secret`) or generated fresh on tmpfs at boot (`Generated`).
+**Secret.** A runtime credential never baked into the image. Delivered over attested TLS (`Secret`) or generated fresh on tmpfs at boot (`GeneratedKey`).
 
 **Instance key.** A fresh secp256k1 key pair generated on tmpfs at every boot and bound into the attestation quote.
 

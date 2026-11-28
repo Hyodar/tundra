@@ -13,7 +13,7 @@ from tundravm import Package, Service
 from tundravm.components import Component, Diagnostic, Egress, Endpoint, Resolved, Rule
 from tundravm.errors import ValidationError
 from tundravm.ports import TCP, UDP
-from tundravm.secrets import Generated, Secret
+from tundravm.secrets import GeneratedKey, Secret
 from tundravm.sources import Build, Http, Install
 from tundravm.storage import VolumeDirectory
 from tundravm.systemd import DropIn, HttpProbe
@@ -47,7 +47,7 @@ class Lighthouse(Component):
     """
 
     execution: Endpoint
-    jwt: Secret | Generated
+    jwt: Secret | GeneratedKey
     checkpoint_sync_url: str | None = None
     network: str = "hoodi"
     state: VolumeDirectory | None = None

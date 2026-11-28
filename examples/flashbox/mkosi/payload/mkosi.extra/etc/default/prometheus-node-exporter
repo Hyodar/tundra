@@ -1,1 +1,1 @@
-ARGS="--web.listen-address=127.0.0.1:9100 --collector.textfile.directory=/run/image-metrics"
+ARGS="--web.listen-address=127.0.0.1:9100 --collector.disable-defaults --collector.boottime --collector.cpu --collector.diskstats --collector.filesystem --collector.loadavg --collector.meminfo --collector.netdev --collector.textfile --collector.vmstat --collector.textfile.directory=/run/image-metrics --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker)(\$|/)"

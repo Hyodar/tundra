@@ -167,7 +167,7 @@ from .secrets import (
     Credential as Credential,
 )
 from .secrets import (
-    Generated as Generated,
+    GeneratedKey as GeneratedKey,
 )
 from .secrets import (
     InstanceKey as InstanceKey,

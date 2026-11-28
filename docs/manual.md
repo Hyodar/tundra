@@ -93,7 +93,7 @@ The build verifies every requested option survives `olddefconfig`. Setting `hard
 
 ## Services
 
-`Service(name, argv, ...)` runs one program under a dedicated system user with `Type=exec`, `Restart=on-failure`, and the `static` sandbox. `argv` is always a word list (never parsed by a shell): strings, ints, `Endpoint`s, `Secret`/`Generated`/`InstanceKey` (or `.arg("--flag=")`), `state / "file"`, `port.address`, or a leading `GoBinary`/`CargoBinary`.
+`Service(name, argv, ...)` runs one program under a dedicated system user with `Type=exec`, `Restart=on-failure`, and the `static` sandbox. `argv` is always a word list (never parsed by a shell): strings, ints, `Endpoint`s, `Secret`/`GeneratedKey`/`InstanceKey` (or `.arg("--flag=")`), `state.file("file")`, `port.address`, or a leading `GoBinary`/`CargoBinary`.
 
 Key options:
 
@@ -102,7 +102,7 @@ Key options:
 - `expose=[TCP(8080)]` — opens the port in the firewall (prefer `ingress=` with loopback `app.endpoint(8080)` for TLS).
 - `egress=Egress(...)` — per-service outbound rules matched by its user (`meta skuid`).
 - `state=` / `logs=` — persistent `volume.directory("app")` or volatile systemd directory name.
-- `credentials=` / `environment=` — binds `Secret`, `Generated`, or `InstanceKey()` via `LoadCredential=` (prefer passing secrets or `secret.arg("--flag=")` directly in `argv` to auto-bind).
+- `credentials=` / `environment=` — binds `Secret`, `GeneratedKey`, or `InstanceKey()` via `LoadCredential=` (prefer passing secrets or `secret.arg("--flag=")` directly in `argv` to auto-bind).
 - `hardening=` — sandbox preset (`"static"`, `"jit"`, `"node"`, `"python"`, `"dotnet"`, `"relaxed"`) or `Hardening.preset("static", capabilities=[...], devices=[...])`.
 - `timer=` / `socket=` — `Every("15m")` / `Calendar("daily")` oneshot schedule, or `Listen(8080)` socket activation.
 - `quotes=True` — joins group `tdx` and requires `EVIDENCE` (refused as `root` or `endpoint`).
@@ -141,7 +141,7 @@ Import everything for everyday image authoring from top-level `tundravm`, or fro
 - `requires=[nethermind.rpc]` relays host loopback endpoints into the container at the same address.
 - `serves=` + `probe=TcpProbe(...)` exports container ports to the host via `container.endpoint(port)`.
 - `binds=[Bind(data.directory("in"), writable=True), logs_dir]` mounts host/volume paths (bare `VolumeDirectory` binds read-only; refuses `/run/tundravm`, `/proc`, `/sys`, `/dev`, `/boot`, and whole system roots).
-- `credentials=[...]` binds `Secret`/`Generated` credentials; `ssh=ContainerSsh(port=10022, owner=True)` runs a per-container sshd whose host key is bound in the TDX quote.
+- `credentials=[...]` binds `Secret`/`GeneratedKey` credentials; `ssh=ContainerSsh(port=10022, owner=True)` runs a per-container sshd whose host key is bound in the TDX quote.
 
 ## Profiles
 
@@ -170,7 +170,7 @@ Bind directories with `data.directory("app")` (or `group=login` / `group=contain
 | Type | Source | Guest path |
 |---|---|---|
 | `Secret("name")` | Delivered via `secrets deliver` after attestation (`required=True` blocks boot until delivered) | `/run/tundravm/credentials/<name>` (tmpfs `0600`) |
-| `Generated("name")` | Generated fresh each boot (32 random bytes hex) inside the guest | `/run/tundravm/secrets/<name>` (tmpfs `0600`) |
+| `GeneratedKey("name")` | Generated fresh each boot inside the guest (`.hex`/`.base64`/`.raw`/`.ed25519`/`.ecdsa`/`.rsa`) | `/run/tundravm/secrets/<name>` (tmpfs `0600`) |
 | `InstanceKey()` | Fresh secp256k1 key pair generated each boot, public key bound in quote | `/run/tundravm/instance-key.pem` (tmpfs `0600`) |
 
 Pass a secret or `secret.arg("--flag=")` directly in `Service` `argv` (or `environment=`, or `credentials=[]`) to render `LoadCredential=` automatically.

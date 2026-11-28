@@ -11,8 +11,8 @@ values become the declarations the tools and systemd already understand:
 - the secrets are entries of one ``Secrets`` block whose targets are files under
   ``/run/tundravm/credentials``, written by the attested endpoint on a session whose TLS
   key a fresh quote bound, plus one boot unit per secret that finishes once it has arrived;
-- a :class:`~tundravm.secrets.Generated` secret is a root boot oneshot that writes random
-  hex under ``/run/tundravm/secrets``, which every service binding it requires;
+- a :class:`~tundravm.secrets.GeneratedKey` is a root boot oneshot that generates a secret
+  or key under ``/run/tundravm/secrets``, which every service binding it requires;
 - a volume an operator unlocks, any secret or an ``AttestedTLS`` ingress brings the
   control plane: that ``Secrets`` block is the attested endpoint on the management port
   (evidence, credentials, unlock, the operator's SSH key), and
@@ -57,7 +57,7 @@ from ._secrets import (
     GENERATED_DIRECTORY,
     RUNTIME_DIRECTORY,
     BrokerKey,
-    Generated,
+    GeneratedKey,
     Secret,
 )
 from ._service import Service
@@ -485,7 +485,7 @@ class Runtime:
         """The boot units *service* waits for: its required secrets, the generated ones and
         its volume."""
         units = [secret.ready.unit for secret in service.secrets if secret.required]
-        units += [item.unit for item in service.bindings if isinstance(item, Generated)]
+        units += [item.unit for item in service.bindings if isinstance(item, GeneratedKey)]
         units += [item.ready.unit for item in service.volume_directories]
         return tuple(dict.fromkeys(units))
 
@@ -497,19 +497,19 @@ class Runtime:
 
     # ── The image ────────────────────────────────────────────────────
 
-    def generated(self) -> tuple[Generated, ...]:
-        """The generated secrets the services bind, one per name, in order of first use."""
-        found: dict[str, Generated] = {}
+    def generated(self) -> tuple[GeneratedKey, ...]:
+        """The generated keys the services bind, one per name, in order of first use."""
+        found: dict[str, GeneratedKey] = {}
         for service in self.services:
             for item in service.bindings:
-                if not isinstance(item, Generated):
+                if not isinstance(item, GeneratedKey):
                     continue
                 known = found.setdefault(item.name, item)
                 if known != item:
                     raise ValidationError(
-                        f"Image: two different generated secrets are called {item.name!r}: "
+                        f"Image: two different generated keys are called {item.name!r}: "
                         f"{known!r} and {item!r}.",
-                        hint="Declare the Generated once and pass that value to every "
+                        hint="Declare the GeneratedKey once and pass that value to every "
                         "service that reads it.",
                     )
         return tuple(found.values())
@@ -805,14 +805,39 @@ def _upstream_ready(way: AttestedTLS | TLS) -> tuple[str, ...]:
     return (service.probe_unit or service.unit_name,)
 
 
-def _generate(secret: Generated) -> dm.Task:
+_OPENSSL_CURVES = {
+    "p256": "prime256v1",
+    "p384": "secp384r1",
+    "secp256k1": "secp256k1",
+}
+
+
+def _generate_command(secret: GeneratedKey, path: str) -> str:
+    """The shell command that writes *secret* to ``<path>.tmp``."""
+    tmp = f"{path}.tmp"
+    if secret.method == "hex":
+        return f"od -An -v -N{secret.bytes} -tx1 /dev/urandom | tr -d ' \\n' > {tmp}"
+    if secret.method == "base64":
+        return f"head -c {secret.bytes} /dev/urandom | base64 -w0 > {tmp}"
+    if secret.method == "raw":
+        return f"head -c {secret.bytes} /dev/urandom > {tmp}"
+    if secret.method == "ed25519":
+        return f"openssl genpkey -algorithm ED25519 -out {tmp}"
+    if secret.method == "ecdsa":
+        assert secret.curve is not None
+        curve = _OPENSSL_CURVES[secret.curve]
+        return f"openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:{curve} -out {tmp}"
+    assert secret.bits is not None
+    return f"openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:{secret.bits} -out {tmp}"
+
+
+def _generate(secret: GeneratedKey) -> dm.Task:
     """The root oneshot that writes *secret* once per boot, on tmpfs only."""
     path = shlex.quote(secret.source)
+    body = _generate_command(secret, path)
     script = (
         f"mkdir -p -m 0711 {RUNTIME_DIRECTORY} && mkdir -p -m 0700 {GENERATED_DIRECTORY} && "
-        f"if [ ! -s {path} ]; then "
-        f"od -An -v -N{secret.bytes} -tx1 /dev/urandom | tr -d ' \\n' > {path}.tmp && "
-        f"[ -s {path}.tmp ] && mv {path}.tmp {path}; fi"
+        f"if [ ! -s {path} ]; then {body} && [ -s {path}.tmp ] && mv {path}.tmp {path}; fi"
     )
     return dm.Task(
         secret.unit.removesuffix(".service"),

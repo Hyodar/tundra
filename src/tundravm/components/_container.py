@@ -23,7 +23,7 @@ from typing import ClassVar, Literal
 
 from tundravm._image._component import BootReady, Component, Endpoint, ServiceReady
 from tundravm._image._metrics import UnitMetrics
-from tundravm._image._secrets import Generated, Secret
+from tundravm._image._secrets import GeneratedKey, Secret
 from tundravm._image._service import Sandbox, Service, _sandbox
 from tundravm._image._storage import VolumeDirectory
 from tundravm._image._values import (
@@ -73,6 +73,9 @@ the container's unit can, since systemd attaches the image first for every comma
 LOOP_BUILT_IN: ContextVar[bool] = ContextVar("tundravm_loop_built_in", default=False)
 """Whether the image being lowered boots a built kernel, which has ``loop`` built in (every
 container asks it for ``CONFIG_BLK_DEV_LOOP=y``), so no container composes a loader."""
+IMAGE_RESOLVERS: ContextVar[tuple[str, ...]] = ContextVar("tundravm_image_resolvers", default=())
+"""The image's ``Network(dns=...)`` resolver IP addresses, written to a container's
+``/etc/resolv.conf`` when the container allows DNS egress."""
 LOADER_SANDBOX = Hardening.strict(
     kernel=False,
     network="none",
@@ -321,7 +324,7 @@ class Container(Component):
     address only (:meth:`endpoint`), and *probe* (a ``TcpProbe`` of one of them) is
     what a host service that requires that endpoint waits for. With none of these its
     namespace holds ``lo`` only. *binds* (:class:`Bind`) show host paths in it, read-only
-    unless marked writable. *credentials* are ``Secret`` and ``Generated`` values it reads
+    unless marked writable. *credentials* are ``Secret`` and ``GeneratedKey`` values it reads
     as files, as a ``Service`` does: ``LoadCredential=`` copies each into its unit's
     ``$CREDENTIALS_DIRECTORY`` (``/run/credentials/<unit>``, inside its root too) at start,
     root's alone on the host and readable by *user* inside, so ``jwt.path`` is an argv word
@@ -347,7 +350,8 @@ class Container(Component):
     ssh: ContainerSsh | None = None
     hardening: Sandbox = "static"
     binds: Sequence[Bind] = ()
-    credentials: Sequence[Secret | Generated] = ()
+    credentials: Sequence[Secret | GeneratedKey] = ()
+    dns: Sequence[str] = ()
 
     def __init__(
         self,
@@ -367,7 +371,8 @@ class Container(Component):
         ssh: ContainerSsh | None = None,
         hardening: Sandbox = "static",
         binds: Sequence[Bind | VolumeDirectory] = (),
-        credentials: Sequence[Secret | Generated] = (),
+        credentials: Sequence[Secret | GeneratedKey] = (),
+        dns: Sequence[str] = (),
     ) -> None:
         given = {
             "name": name,
@@ -386,13 +391,14 @@ class Container(Component):
             "hardening": hardening,
             "binds": binds,
             "credentials": credentials,
+            "dns": dns,
         }
         for keyword, value in given.items():
             object.__setattr__(self, keyword, value)
         self.__post_init__()
 
     def __post_init__(self) -> None:
-        lists = ("argv", "packages", "files", "expose", "requires", "serves", "binds")
+        lists = ("argv", "packages", "files", "expose", "requires", "serves", "binds", "dns")
         for keyword in (*lists, "credentials"):
             value = getattr(self, keyword)
             if isinstance(value, (str, bytes, TCP, UDP, File, Endpoint)) or not isinstance(
@@ -429,6 +435,25 @@ class Container(Component):
                     hint="Pin each peer in egress= or modes=: "
                     'Egress(hosts=[Host("api.example", ["203.0.113.7"], port=443)]).',
                 )
+            if self.dns and posixpath.normpath(item.path) == "/etc/resolv.conf":
+                raise _fail(
+                    "files= writes /etc/resolv.conf, which dns= renders.",
+                    hint="Pass resolvers via dns=['1.1.1.1'], or drop dns=.",
+                )
+        resolved_dns: list[str] = []
+        for entry in self.dns:
+            if not isinstance(entry, str) or not entry:
+                raise _fail(f"dns= holds {entry!r}, not an IP address.", hint='dns=["1.1.1.1"]')
+            address = entry.partition("#")[0]
+            try:
+                ipaddress.ip_address(address)
+            except ValueError:
+                raise _fail(
+                    f"dns= holds {entry!r}, not an IP address.",
+                    hint='Pass resolver IP addresses such as dns=["1.1.1.1", "1.0.0.1"].',
+                ) from None
+            resolved_dns.append(address)
+        object.__setattr__(self, "dns", tuple(resolved_dns))
         if self.state is not None and not isinstance(self.state, VolumeDirectory):
             raise _fail(
                 f"state= holds {self.state!r}, not a volume directory.",
@@ -584,11 +609,11 @@ class Container(Component):
     def _check_credentials(self) -> None:
         names: set[str] = set()
         for item in self.credentials:
-            if not isinstance(item, (Secret, Generated)):
+            if not isinstance(item, (Secret, GeneratedKey)):
                 raise _fail(
-                    f"credentials= holds {item!r}, not a Secret or a Generated: a container "
+                    f"credentials= holds {item!r}, not a Secret or a GeneratedKey: a container "
                     "reads only what is delivered or made at boot, never a host file.",
-                    hint='credentials=[Secret("api-token")], or Generated("jwt") shared with '
+                    hint='credentials=[Secret("api-token")], or GeneratedKey("jwt") shared with '
                     "the host services that read it.",
                 )
             if item.name in names:
@@ -886,13 +911,28 @@ class Container(Component):
                 f"[Socket]\nNetworkNamespacePath={NETNS}/{self.name}\n",
             )
 
+    def _allows_dns(self) -> bool:
+        """Whether the container's egress or any mode allows DNS (port 53)."""
+        for egress in (self.egress, *self.modes.values()):
+            if any(port.port == 53 for port in egress.ports):
+                return True
+        return False
+
     def _root(self, network: dm.ContainerNetwork | None) -> dm.ContainerRoot:
         """The root image: its packages and files, sshd's with *ssh*, its network, the
-        peers its egress pins and the user with the ids the host pins."""
+        peers its egress pins, ``/etc/resolv.conf`` when it allows DNS, and the user with
+        the ids the host pins."""
         binds = self._binds(sshd=True)
         mounts = tuple(item.target for item in binds if not item.file)
         points = tuple(item.target for item in binds if item.file)
         files = [dm.File(item.path, item.content, item.mode) for item in self.files]
+        has_resolv = any(posixpath.normpath(item.path) == "/etc/resolv.conf" for item in self.files)
+        if not has_resolv and (self.dns or self._allows_dns()):
+            resolvers = self.dns or IMAGE_RESOLVERS.get() or ("1.1.1.1", "1.0.0.1")
+            resolv_body = "# tundravm Container: resolvers for DNS egress\n" + "".join(
+                f"nameserver {ip}\n" for ip in resolvers
+            )
+            files.append(dm.File.text("/etc/resolv.conf", resolv_body, mode=0o644))
         packages = list(self.packages)
         ssh = self.ssh
         if ssh is not None:

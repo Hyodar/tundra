@@ -359,17 +359,19 @@ class _Firewall(Component, name="firewall"):
     allow: Sequence[PortValue] = ()
     egress: Egress | Open | None = None
     modes: tuple[dm.FirewallMode, ...] = ()
+    protected: tuple[str, ...] = ()
 
     def compose(self) -> Iterator[object]:
         allow = tuple(dm.Port(p.port, p.protocol) for p in self.allow)
         if isinstance(self.egress, Open):
-            yield dm.Firewall(allow=allow, modes=self.modes)
+            yield dm.Firewall(allow=allow, modes=self.modes, protected=self.protected)
             return
         yield dm.Firewall(
             allow=allow,
             egress="filter",
             egress_rules=egress_rules((("image", self.egress or Egress()),)),
             modes=self.modes,
+            protected=self.protected,
         )
 
 

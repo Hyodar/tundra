@@ -3225,6 +3225,7 @@ class Firewall(Declared):
     egress: Literal["unfiltered", "filter"] = "unfiltered"
     egress_rules: tuple[EgressRule, ...] = ()
     modes: tuple[FirewallMode, ...] = ()
+    protected: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _require_ports(self, "allow")
@@ -3232,7 +3233,16 @@ class Firewall(Declared):
         _require_choice(self, self.egress, ("unfiltered", "filter"), "egress")
         _require_bool(self, self.ssh, "ssh")
         _require_bool(self, self.collect, "collect")
-        _freeze(self, "egress_rules")
+        _freeze(self, "egress_rules", "protected")
+        for host in self.protected:
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                raise _fail(
+                    self,
+                    f"protected host {host!r} is not an IP address.",
+                    hint='Pass an IP address such as "10.88.0.100".',
+                ) from None
         for rule in self.egress_rules:
             if not isinstance(rule, EgressRule):
                 raise _fail(

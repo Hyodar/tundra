@@ -8,10 +8,10 @@ from tundravm import Package, Service
 from tundravm.components import Component, Diagnostic, Endpoint, Resolved, Rule
 from tundravm.components.network import Egress
 from tundravm.ports import TCP, UDP
-from tundravm.secrets import Generated, Secret
+from tundravm.secrets import GeneratedKey, Secret
 from tundravm.sources import Build, Dotnet, Git, Install
 from tundravm.storage import VolumeDirectory
-from tundravm.systemd import TcpProbe
+from tundravm.systemd import DropIn, TcpProbe
 
 SOURCE = Git("https://github.com/NethermindEth/nethermind.git", "1.32.3")
 HOME = "/usr/lib/nethermind"
@@ -47,7 +47,7 @@ class Nethermind(Component):
     It dials peers on 30303 and accepts none unless *expose_p2p*.
     """
 
-    jwt: Secret | Generated
+    jwt: Secret | GeneratedKey
     state: VolumeDirectory | None = None
     config: str = "hoodi"
     rpc_port: int = 8545
@@ -98,6 +98,7 @@ class Nethermind(Component):
             environment={"DOTNET_BUNDLE_EXTRACT_BASE_DIR": datadir},
             expose=[TCP(30303), UDP(30303)] if self.expose_p2p else [],
             hardening="dotnet",
+            unit=DropIn(limits={"NOFILE": 100000}),
         )
 
     rules = (

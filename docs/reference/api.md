@@ -1151,7 +1151,8 @@ Container(
     ssh: ContainerSsh | None = None,
     hardening: Sandbox = 'static',
     binds: Sequence[Bind | VolumeDirectory] = (),
-    credentials: Sequence[Secret | Generated] = (),
+    credentials: Sequence[Secret | GeneratedKey] = (),
+    dns: Sequence[str] = (),
 )
 ```
 
@@ -1467,22 +1468,35 @@ A systemd credential a service reads: `Credential("jwt", "/etc/app/jwt")`.
 |---|---|
 | `Credential.ready` | The boot unit that generates this credential, or `None` when static. |
 
-### `Generated`
+### `GeneratedKey`
 
 *dataclass*
 
 ```python
-Generated(name: str, *, bytes: int = 32)
+GeneratedKey(
+    name: str,
+    *,
+    method: GeneratedKeyMethod = 'hex',
+    bytes: int | None = None,
+    curve: EcdsaCurve | None = None,
+    bits: RsaBits | None = None,
+)
 ```
 
-A secret the image makes at boot instead of having it delivered: `Generated("jwt")`.
+A key or secret the image makes fresh at boot on tmpfs instead of having it delivered: `GeneratedKey("jwt")`.
 
 | Member | Does |
 |---|---|
-| `Generated.arg(prefix: str) -> CredentialArg` | `<prefix>${CREDENTIALS_DIRECTORY}/<name>` as an argv word that binds this secret. |
-| `Generated.path` | Where a bound service reads it: `${CREDENTIALS_DIRECTORY}/<name>`, an argv word. |
-| `Generated.ready` | "This boot's value exists": what a bound service requires. |
-| `Generated.unit` | The oneshot that writes it. |
+| `GeneratedKey.arg(prefix: str) -> CredentialArg` | `<prefix>${CREDENTIALS_DIRECTORY}/<name>` as an argv word that binds this key. |
+| `GeneratedKey.base64(name: str, *, bytes: int = 32) -> GeneratedKey` | *bytes* random bytes encoded as single-line standard base64. |
+| `GeneratedKey.ecdsa(name: str, *, curve: EcdsaCurve = 'p256') -> GeneratedKey` | An ECDSA private key in PKCS#8 PEM format on *curve* (`p256`, `p384`, `secp256k1`). |
+| `GeneratedKey.ed25519(name: str) -> GeneratedKey` | An Ed25519 private key in PKCS#8 PEM format. |
+| `GeneratedKey.hex(name: str, *, bytes: int = 32) -> GeneratedKey` | *bytes* random bytes encoded as lowercase hex without a trailing newline. |
+| `GeneratedKey.path` | Where a bound service reads it: `${CREDENTIALS_DIRECTORY}/<name>`, an argv word. |
+| `GeneratedKey.raw(name: str, *, bytes: int = 32) -> GeneratedKey` | *bytes* raw binary random bytes. |
+| `GeneratedKey.ready` | "This boot's value exists": what a bound service requires. |
+| `GeneratedKey.rsa(name: str, *, bits: RsaBits = 3072) -> GeneratedKey` | An RSA private key in PKCS#8 PEM format of *bits* (`2048`, `3072`, `4096`). |
+| `GeneratedKey.unit` | The oneshot that writes it. |
 
 ### `InstanceKey`
 
@@ -2498,6 +2512,16 @@ Declaration = (
 
 One item of a resolved profile: what the image's values and components lowered to, in the compiler's words; `Resolved.bind(value.ref)` finds the one a value made.
 
+### `EcdsaCurve`
+
+*alias*
+
+```python
+EcdsaCurve = Literal['p256', 'p384', 'secp256k1']
+```
+
+Named elliptic curves accepted by `ecdsa`.
+
 ### `Extra`
 
 *alias*
@@ -2507,6 +2531,16 @@ Extra = Mapping[str, Mapping[str, str | tuple[str, ...]]]
 ```
 
 `extra={"Service": {"OOMScoreAdjust": "-500"}}`: section -> directive -> value(s).
+
+### `GeneratedKeyMethod`
+
+*alias*
+
+```python
+GeneratedKeyMethod = Literal['hex', 'base64', 'raw', 'ed25519', 'ecdsa', 'rsa']
+```
+
+How `GeneratedKey` creates the key or secret at boot.
 
 ### `HostsEntry`
 
@@ -2614,6 +2648,16 @@ Requirement = (
 ```
 
 What `requires=` takes: a readiness handle, an export that carries one, or a setup task's `task.output(path)` (start after it, and only if it wrote *path*).
+
+### `RsaBits`
+
+*alias*
+
+```python
+RsaBits = Literal[2048, 3072, 4096]
+```
+
+Key sizes accepted by `rsa`.
 
 ### `RuleCheck`
 

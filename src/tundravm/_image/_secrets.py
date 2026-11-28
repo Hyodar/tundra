@@ -1,5 +1,5 @@
 """Delivered secrets: :class:`Secret` requirements and the :class:`BrokerKey` that may
-release them; :class:`Generated` secrets the image makes at boot instead.
+release them; :class:`GeneratedKey` values the image generates at boot instead.
 
 A secret is a requirement of the image, never a value in it: the value arrives at run
 time in ``/run/tundravm/credentials/<name>`` and a service reads it as a systemd
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import KW_ONLY, dataclass
+from typing import Literal
 
 from tundravm._location import Located
 from tundravm._modules import instance_key
@@ -27,11 +28,28 @@ __all__ = [
     "RUNTIME_DIRECTORY",
     "BrokerKey",
     "CredentialArg",
-    "Generated",
+    "EcdsaCurve",
+    "GeneratedKey",
+    "GeneratedKeyMethod",
     "InstanceKey",
+    "RsaBits",
     "Secret",
     "credential_wait_unit",
 ]
+
+type GeneratedKeyMethod = Literal["hex", "base64", "raw", "ed25519", "ecdsa", "rsa"]
+"""How :class:`GeneratedKey` creates the key or secret at boot."""
+
+type EcdsaCurve = Literal["p256", "p384", "secp256k1"]
+"""Named elliptic curves accepted by :meth:`GeneratedKey.ecdsa`."""
+
+type RsaBits = Literal[2048, 3072, 4096]
+"""Key sizes accepted by :meth:`GeneratedKey.rsa`."""
+
+_SYMMETRIC_METHODS = ("hex", "base64", "raw")
+_ALL_METHODS = (*_SYMMETRIC_METHODS, "ed25519", "ecdsa", "rsa")
+_ECDSA_CURVES = ("p256", "p384", "secp256k1")
+_RSA_BITS = (2048, 3072, 4096)
 
 RUNTIME_DIRECTORY = "/run/tundravm"
 """The root-owned tmpfs directory the runtime contracts write into (plan section 6.3)."""
@@ -41,7 +59,7 @@ CREDENTIALS_DIRECTORY = f"{RUNTIME_DIRECTORY}/credentials"
 into the bound unit's own credential directory."""
 
 GENERATED_DIRECTORY = f"{RUNTIME_DIRECTORY}/secrets"
-"""Where a :class:`Generated` secret is written at boot, one file per name, mode 0600."""
+"""Where a :class:`GeneratedKey` value is written at boot, one file per name, mode 0600."""
 
 CREDENTIAL_REFERENCE = re.compile(r"\$\{CREDENTIALS_DIRECTORY\}/([A-Za-z0-9_.-]+)")
 """How an argv names a credential it reads: ``secret.path``, systemd's
@@ -201,40 +219,153 @@ class Secret(Located):
 
 
 @dataclass(frozen=True, slots=True, init=False, repr=False)
-class Generated(Credential):
-    """A secret the image makes at boot instead of having it delivered: ``Generated("jwt")``.
+class GeneratedKey(Credential):
+    """A key or secret the image makes fresh at boot on tmpfs instead of having it delivered:
+    ``GeneratedKey("jwt")``.
 
-    For a value only the image's own services share, such as the Engine API secret an
-    execution client and its consensus client authenticate with, so nobody has to deliver
-    it. A root oneshot (``tundravm-generated-<name>.service``, no network, no capabilities)
-    writes *bytes* random bytes as one line of lower-case hex, without a newline, to
-    ``/run/tundravm/secrets/<name>`` (root-owned tmpfs, mode 0600), fresh every boot and
-    kept if the unit runs again. A service binds it as it binds a :class:`Secret` (in argv,
-    in ``environment=`` or with ``credentials=``), renders
-    ``LoadCredential=<name>:/run/tundravm/secrets/<name>`` and requires the oneshot, so
-    every service bound to one name reads the same value. Nothing outside the image ever
-    holds it.
+    For values only the image's own services share (such as an Engine API JWT secret) or
+    ephemeral per-boot signing/TLS keys, so nobody outside the guest ever holds them. A root
+    oneshot (``tundravm-generated-<name>.service``, no network, no capabilities) writes the
+    key to ``/run/tundravm/secrets/<name>`` (root-owned tmpfs, mode 0600), fresh every boot
+    and kept if the unit runs again. A service binds it as it binds a :class:`Secret` (in
+    argv, in ``environment=`` or with ``credentials=``), renders
+    ``LoadCredential=<name>:/run/tundravm/secrets/<name>`` and requires the oneshot.
+
+    Defaults to 32 random bytes as lowercase hex (``GeneratedKey("jwt")``). Use the
+    classmethods to pick a generation method and size:
+
+    - :meth:`hex` — *bytes* random bytes as lowercase hex (16..4096, default 32)
+    - :meth:`base64` — *bytes* random bytes as single-line base64 (16..4096, default 32)
+    - :meth:`raw` — *bytes* raw binary bytes (16..4096, default 32)
+    - :meth:`ed25519` — Ed25519 private key in PKCS#8 PEM
+    - :meth:`ecdsa` — ECDSA private key in PKCS#8 PEM (``p256``, ``p384``, ``secp256k1``)
+    - :meth:`rsa` — RSA private key in PKCS#8 PEM (``2048``, ``3072``, ``4096`` bits)
     """
 
-    bytes: int = 32
+    method: GeneratedKeyMethod = "hex"
+    bytes: int | None = 32
+    curve: EcdsaCurve | None = None
+    bits: RsaBits | None = None
 
-    def __init__(self, name: str, *, bytes: int = 32) -> None:
-        object.__setattr__(self, "bytes", bytes)
+    def __init__(
+        self,
+        name: str,
+        *,
+        method: GeneratedKeyMethod = "hex",
+        bytes: int | None = None,
+        curve: EcdsaCurve | None = None,
+        bits: RsaBits | None = None,
+    ) -> None:
         if not isinstance(name, str) or not _NAME.fullmatch(name):
             raise ValidationError(
-                f"Generated: {name!r} is not a secret name.",
-                hint="Use lower-case letters, digits, '-', '_' and '.': Generated('jwt').",
+                f"GeneratedKey: {name!r} is not a key name.",
+                hint="Use lower-case letters, digits, '-', '_' and '.': GeneratedKey('jwt').",
             )
-        if isinstance(bytes, bool) or not isinstance(bytes, int) or not 16 <= bytes <= 4096:
+        if not isinstance(method, str) or method not in _ALL_METHODS:
             raise ValidationError(
-                f"Generated: bytes={bytes!r} is not a length in 16..4096.",
-                hint="Leave the default, 32 random bytes (64 hex characters).",
+                f"GeneratedKey: method={method!r} is not supported.",
+                hint=f"Use one of {', '.join(repr(m) for m in _ALL_METHODS)}.",
             )
+        resolved_bytes: int | None = None
+        resolved_curve: EcdsaCurve | None = None
+        resolved_bits: RsaBits | None = None
+        if method in _SYMMETRIC_METHODS:
+            if curve is not None or bits is not None:
+                raise ValidationError(
+                    f"GeneratedKey: method={method!r} takes bytes=, not curve= or bits=.",
+                    hint=f"GeneratedKey.{method}({name!r}, bytes=32)",
+                )
+            resolved_bytes = 32 if bytes is None else bytes
+            if (
+                isinstance(resolved_bytes, bool)
+                or not isinstance(resolved_bytes, int)
+                or not 16 <= resolved_bytes <= 4096
+            ):
+                raise ValidationError(
+                    f"GeneratedKey: bytes={resolved_bytes!r} is not a length in 16..4096.",
+                    hint="Leave the default, 32 random bytes (64 hex characters).",
+                )
+        elif method == "ed25519":
+            if bytes is not None or curve is not None or bits is not None:
+                raise ValidationError(
+                    "GeneratedKey: method='ed25519' takes no size or curve parameters.",
+                    hint=f"GeneratedKey.ed25519({name!r})",
+                )
+        elif method == "ecdsa":
+            if bytes is not None or bits is not None:
+                raise ValidationError(
+                    "GeneratedKey: method='ecdsa' takes curve=, not bytes= or bits=.",
+                    hint=f"GeneratedKey.ecdsa({name!r}, curve='p256')",
+                )
+            resolved_curve = "p256" if curve is None else curve
+            if not isinstance(resolved_curve, str) or resolved_curve not in _ECDSA_CURVES:
+                raise ValidationError(
+                    f"GeneratedKey: curve={resolved_curve!r} is not a supported ECDSA curve.",
+                    hint=f"Use one of {', '.join(repr(c) for c in _ECDSA_CURVES)}.",
+                )
+        else:
+            if bytes is not None or curve is not None:
+                raise ValidationError(
+                    "GeneratedKey: method='rsa' takes bits=, not bytes= or curve=.",
+                    hint=f"GeneratedKey.rsa({name!r}, bits=3072)",
+                )
+            resolved_bits = 3072 if bits is None else bits
+            if isinstance(resolved_bits, bool) or resolved_bits not in _RSA_BITS:
+                raise ValidationError(
+                    f"GeneratedKey: bits={resolved_bits!r} is not a supported RSA key size.",
+                    hint=f"Use one of {', '.join(str(b) for b in _RSA_BITS)}.",
+                )
+        object.__setattr__(self, "method", method)
+        object.__setattr__(self, "bytes", resolved_bytes)
+        object.__setattr__(self, "curve", resolved_curve)
+        object.__setattr__(self, "bits", resolved_bits)
         Credential.__init__(self, name, f"{GENERATED_DIRECTORY}/{name}")
 
+    @classmethod
+    def hex(cls, name: str, *, bytes: int = 32) -> GeneratedKey:
+        """*bytes* random bytes encoded as lowercase hex without a trailing newline."""
+        return cls(name, method="hex", bytes=bytes)
+
+    @classmethod
+    def base64(cls, name: str, *, bytes: int = 32) -> GeneratedKey:
+        """*bytes* random bytes encoded as single-line standard base64."""
+        return cls(name, method="base64", bytes=bytes)
+
+    @classmethod
+    def raw(cls, name: str, *, bytes: int = 32) -> GeneratedKey:
+        """*bytes* raw binary random bytes."""
+        return cls(name, method="raw", bytes=bytes)
+
+    @classmethod
+    def ed25519(cls, name: str) -> GeneratedKey:
+        """An Ed25519 private key in PKCS#8 PEM format."""
+        return cls(name, method="ed25519")
+
+    @classmethod
+    def ecdsa(cls, name: str, *, curve: EcdsaCurve = "p256") -> GeneratedKey:
+        """An ECDSA private key in PKCS#8 PEM format on *curve*
+        (``p256``, ``p384``, ``secp256k1``)."""
+        return cls(name, method="ecdsa", curve=curve)
+
+    @classmethod
+    def rsa(cls, name: str, *, bits: RsaBits = 3072) -> GeneratedKey:
+        """An RSA private key in PKCS#8 PEM format of *bits* (``2048``, ``3072``, ``4096``)."""
+        return cls(name, method="rsa", bits=bits)
+
     def __repr__(self) -> str:
-        extra = "" if self.bytes == 32 else f", bytes={self.bytes}"
-        return f"Generated({self.name!r}{extra})"
+        if self.method == "hex":
+            extra = "" if self.bytes == 32 else f", bytes={self.bytes}"
+            return f"GeneratedKey({self.name!r}{extra})"
+        if self.method in ("base64", "raw"):
+            extra = "" if self.bytes == 32 else f", bytes={self.bytes}"
+            return f"GeneratedKey.{self.method}({self.name!r}{extra})"
+        if self.method == "ed25519":
+            return f"GeneratedKey.ed25519({self.name!r})"
+        if self.method == "ecdsa":
+            extra = "" if self.curve == "p256" else f", curve={self.curve!r}"
+            return f"GeneratedKey.ecdsa({self.name!r}{extra})"
+        extra = "" if self.bits == 3072 else f", bits={self.bits}"
+        return f"GeneratedKey.rsa({self.name!r}{extra})"
 
     @property
     def unit(self) -> str:
@@ -247,7 +378,7 @@ class Generated(Credential):
         return "${CREDENTIALS_DIRECTORY}/" + self.name
 
     def arg(self, prefix: str) -> CredentialArg:
-        """``<prefix>${CREDENTIALS_DIRECTORY}/<name>`` as an argv word that binds this secret."""
+        """``<prefix>${CREDENTIALS_DIRECTORY}/<name>`` as an argv word that binds this key."""
         return _credential_arg(self, prefix)
 
     @property

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-KERNEL_CACHE="${BUILDDIR:-$BUILDROOT/build}/kernel-6.18.57-396a30fe9329-2ff600d29ee4-fc2ec27163fab962"
-KERNEL_CHROOT="${BUILDDIR:-/build}/kernel-6.18.57-396a30fe9329-2ff600d29ee4-fc2ec27163fab962"
+KERNEL_CACHE="${BUILDDIR:-$BUILDROOT/build}/kernel-6.18.57-075d8dd59098-2ff600d29ee4-fc2ec27163fab962"
+KERNEL_CHROOT="${BUILDDIR:-/build}/kernel-6.18.57-075d8dd59098-2ff600d29ee4-fc2ec27163fab962"
 KERNEL_VERSION="6.18.57"
 # make runs in the image through mkosi-chroot, where the build packages are, and the cache
 # is $KERNEL_CHROOT; the build stamps are fixed, so two builds give the same bytes
@@ -12,7 +12,7 @@ kmake() {
 }
 
 if [ -d "$KERNEL_CACHE/done" ]; then
-    echo "Using cached kernel build: kernel-6.18.57-396a30fe9329-2ff600d29ee4-fc2ec27163fab962"
+    echo "Using cached kernel build: kernel-6.18.57-075d8dd59098-2ff600d29ee4-fc2ec27163fab962"
 else
     rm -rf "$KERNEL_CACHE"
     mkdir -p "$KERNEL_CACHE"
@@ -206,8 +206,12 @@ else
     kconfig_check CONFIG_IKCONFIG y || dropped=1
     kconfig_check CONFIG_IKCONFIG_PROC y || dropped=1
     kconfig_check CONFIG_DEFAULT_FQ y || dropped=1
+    kconfig_check CONFIG_DEFAULT_FQ_CODEL n || dropped=1
+    kconfig_check CONFIG_DEFAULT_NET_SCH '"fq"' || dropped=1
     kconfig_check CONFIG_TCP_CONG_BBR y || dropped=1
     kconfig_check CONFIG_DEFAULT_BBR y || dropped=1
+    kconfig_check CONFIG_DEFAULT_CUBIC n || dropped=1
+    kconfig_check CONFIG_DEFAULT_TCP_CONG '"bbr"' || dropped=1
     kconfig_check CONFIG_VETH y || dropped=1
     kconfig_check CONFIG_NF_NAT y || dropped=1
     kconfig_check CONFIG_NFT_NAT y || dropped=1
@@ -221,6 +225,9 @@ else
     kconfig_check CONFIG_EROFS_FS_XATTR y || dropped=1
     kconfig_check CONFIG_EROFS_FS_POSIX_ACL y || dropped=1
     kconfig_check CONFIG_OVERLAY_FS y || dropped=1
+    kconfig_check CONFIG_CRYPTO_USER_API y || dropped=1
+    kconfig_check CONFIG_CRYPTO_USER_API_HASH y || dropped=1
+    kconfig_check CONFIG_CRYPTO_USER_API_SKCIPHER y || dropped=1
     kconfig_check CONFIG_BLK_DEV_LOOP y || dropped=1
     # A built kernel loads no module: every driver a target boots with must be built in, unless
     # the source no longer has the option (a newer kernel dropped crc32c-intel for lib/crc)

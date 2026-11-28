@@ -86,6 +86,7 @@ __all__ = [
     "CONTAINER_KERNEL",
     "OWNERS_STEP",
     "VERITY_KERNEL",
+    "VOLUME_KERNEL",
     "component_classes",
     "kernel_of",
     "recipe_of",
@@ -122,6 +123,17 @@ CONTAINER_KERNEL = KernelFragment(
 in, since a built kernel loads no module, so no container of it gets a loader. The drivers
 check already wanted both."""
 
+VOLUME_KERNEL = KernelFragment(
+    {
+        "CONFIG_CRYPTO_USER_API": "y",
+        "CONFIG_CRYPTO_USER_API_HASH": "y",
+        "CONFIG_CRYPTO_USER_API_SKCIPHER": "y",
+    },
+    reason="an encrypted Volume: cryptsetup opens LUKS2 keyslots through AF_ALG",
+)
+"""What an encrypted ``Volume`` asks of a built kernel: the AF_ALG socket interfaces
+(``skcipher`` and ``hash``) that Debian's ``cryptsetup`` requires to open LUKS2 volumes."""
+
 
 def kernel_of(image: Image) -> dm.Kernel:
     """The internal kernel *image*'s ``Kernel.build(...)`` lowers to: what CI's kernel
@@ -129,16 +141,30 @@ def kernel_of(image: Image) -> dm.Kernel:
     return _Lowering(image).kernel()
 
 
+def _image_resolvers(image: Image) -> tuple[str, ...]:
+    """The resolver IP addresses of *image*'s :class:`Network` (without ``#tls-name``)."""
+    from tundravm.components.network import Network
+    from tundravm.declarative import utils as du
+
+    net = image.network
+    if net is None:
+        net = next((c for c in image.components if isinstance(c, Network)), None)
+    dns = Network().dns if net is None else net.dns
+    return tuple(du.dot_resolver("Network", entry)[0] for entry in dns)
+
+
 def recipe_of(image: Image) -> dm.Recipe:
     """The internal recipe *image* lowers to, with every implied declaration in place; a
     built kernel's containers compose no ``loop`` loader (:data:`CONTAINER_KERNEL`)."""
-    from tundravm.components._container import LOOP_BUILT_IN
+    from tundravm.components._container import IMAGE_RESOLVERS, LOOP_BUILT_IN
 
-    token = LOOP_BUILT_IN.set(image.kernel.built)
+    loop_token = LOOP_BUILT_IN.set(image.kernel.built)
+    dns_token = IMAGE_RESOLVERS.set(_image_resolvers(image))
     try:
         return _recipe(image)
     finally:
-        LOOP_BUILT_IN.reset(token)
+        IMAGE_RESOLVERS.reset(dns_token)
+        LOOP_BUILT_IN.reset(loop_token)
 
 
 def _recipe(image: Image) -> dm.Recipe:
@@ -447,11 +473,17 @@ class _Lowering:
         network = network or self.explicit(Network) or Network()
         tee = self.explicit(TeeBase) or TeeBase()
         tdxs = self.explicit(Tdxs) or Tdxs()
+        from tundravm.components._observability import Observability, _as_proxy
+
         egress = Egress() if network.egress is None else network.egress
+        obs = self.image.observability
+        obs_proxy = _as_proxy(obs, obs.proxy) if isinstance(obs, Observability) else None
+        protected = () if obs_proxy is None else (obs_proxy.address,)
         firewall = _Firewall(
             allow=network.allow,
             egress=egress,
             modes=network.lowered_modes() if network.modes else (),
+            protected=protected,
         )
         filtering = self.component(firewall)
         if isinstance(egress, Egress):
@@ -632,6 +664,8 @@ class _Lowering:
                     )
         if image.rootfs.layout == "verity":
             yield VERITY_KERNEL
+        if image.volumes:
+            yield VOLUME_KERNEL
         contents = (*image.components, *(i for p in image.profiles.values() for i in p.add))
         if any(_declares_container(item) for item in contents):
             yield CONTAINER_KERNEL

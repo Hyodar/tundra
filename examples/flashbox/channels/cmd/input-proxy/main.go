@@ -96,7 +96,26 @@ func (c *pinCache) get() (*x509.CertPool, ed25519.PublicKey, error) {
 	return pool, pin, nil
 }
 
+func cleanupStaleSocket(socket string) {
+	info, err := os.Stat(socket)
+	if err != nil || info.Mode()&os.ModeSocket == 0 {
+		return
+	}
+	table, err := os.ReadFile("/proc/net/unix")
+	if err != nil {
+		return
+	}
+	suffix := " " + socket
+	for _, line := range strings.Split(string(table), "\n") {
+		if strings.HasSuffix(line, suffix) {
+			return
+		}
+	}
+	_ = os.Remove(socket)
+}
+
 func serve(listener net.Listener, socket string, key ed25519.PrivateKey, pinPath string) error {
+	cleanupStaleSocket(socket)
 	cert, err := certificate(key)
 	if err != nil {
 		return err

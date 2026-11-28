@@ -24,7 +24,7 @@ from tundravm.components.observability import Observability, PrometheusRemoteWri
 from tundravm.declarative import Disk, Key, Secrets
 from tundravm.errors import ValidationError
 from tundravm.ports import TCP, TLS, AttestedTLS
-from tundravm.secrets import Generated, Secret
+from tundravm.secrets import GeneratedKey, Secret
 from tundravm.sources import Git
 from tundravm.storage import BrokerKey, OperatorKey, TpmSeal, Volume
 from tundravm.systemd import TcpProbe
@@ -467,7 +467,7 @@ def test_secret_values_are_checked() -> None:
 
 
 def test_a_generated_secret_is_written_at_boot_for_the_services_that_share_it() -> None:
-    shared = Generated("jwt")
+    shared = GeneratedKey("jwt")
     services = [Service(name, [f"/usr/bin/{name}", "--jwt", shared]) for name in ("el", "cl")]
     image = Image("pair", services=services)
     assert not image.secrets  # nothing to deliver, so no control plane
@@ -480,11 +480,11 @@ def test_a_generated_secret_is_written_at_boot_for_the_services_that_share_it() 
     assert writer.get("Service", "User") is None  # root, without capabilities
     assert writer.get("Service", "RestrictAddressFamilies") == "none"
     assert "-N32 -tx1 /dev/urandom" in (writer.get("Service", "ExecStart") or "")
-    twin = Service("cl", ["/usr/bin/cl", "--jwt", Generated("jwt", bytes=64)])
-    with pytest.raises(ValidationError, match="two different generated secrets"):
+    twin = Service("cl", ["/usr/bin/cl", "--jwt", GeneratedKey("jwt", bytes=64)])
+    with pytest.raises(ValidationError, match="two different generated keys"):
         plan(Image("pair", services=[services[0], twin]), "production")
     with pytest.raises(ValidationError, match="16..4096"):
-        Generated("jwt", bytes=8)
+        GeneratedKey("jwt", bytes=8)
 
 
 def test_a_broker_is_recorded_and_waited_for_like_an_operator() -> None:

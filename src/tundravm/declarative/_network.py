@@ -258,6 +258,18 @@ def _container_forward(
             servers = sorted(host for host in CLOUD_METADATA if _family(host) == family)
             spelled = servers[0] if len(servers) == 1 else "{ " + ", ".join(servers) + " }"
             rules += _refuse(f"{sent} {family} daddr {spelled}", f"{name}: cloud metadata")
+        explicit_hosts = {rule.host for rule in own if rule.host is not None}
+        blocked = tuple(
+            host
+            for host in firewall.protected
+            if host not in CLOUD_METADATA and host not in explicit_hosts
+        )
+        for family in ("ip", "ip6"):
+            hosts = sorted(host for host in blocked if _family(host) == family)
+            if not hosts:
+                continue
+            spelled = hosts[0] if len(hosts) == 1 else "{ " + ", ".join(hosts) + " }"
+            rules += _refuse(f"{sent} {family} daddr {spelled}", f"{name}: protected host")
         for rule in own:
             if rule.host not in CLOUD_METADATA:
                 why = _comment([rule.comment])

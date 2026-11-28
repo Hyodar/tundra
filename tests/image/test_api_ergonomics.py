@@ -27,7 +27,7 @@ from tundravm import (
     DevAccess,
     Egress,
     File,
-    Generated,
+    GeneratedKey,
     Git,
     Host,
     HostMetrics,
@@ -138,7 +138,7 @@ def test_command_positional_list_and_inline_params_match_explicit_form() -> None
 
 
 def test_credential_arg_auto_binds_secret_generated_and_instance_key() -> None:
-    jwt = Generated("jwt")
+    jwt = GeneratedKey("jwt")
     token = Secret("api-token")
     key = InstanceKey()
 
@@ -566,3 +566,111 @@ def test_host_metrics_root_and_command_restart_and_kernel_needs() -> None:
     )
     merged = {k: v for frag in kernel_of(img).fragments for k, v in frag.options.items()}
     assert merged["CONFIG_NF_CONNTRACK_MARK"] == "y"
+
+
+def test_generated_key_methods_and_validation() -> None:
+    keys = [
+        GeneratedKey("jwt"),
+        GeneratedKey.hex("h64", bytes=64),
+        GeneratedKey.base64("b64", bytes=48),
+        GeneratedKey.raw("raw", bytes=32),
+        GeneratedKey.ed25519("ed"),
+        GeneratedKey.ecdsa("ec-p256"),
+        GeneratedKey.ecdsa("ec-k256", curve="secp256k1"),
+        GeneratedKey.rsa("rsa-3k"),
+        GeneratedKey.rsa("rsa-4k", bits=4096),
+    ]
+    assert repr(keys[0]) == "GeneratedKey('jwt')"
+    assert repr(keys[1]) == "GeneratedKey('h64', bytes=64)"
+    assert repr(keys[2]) == "GeneratedKey.base64('b64', bytes=48)"
+    assert repr(keys[4]) == "GeneratedKey.ed25519('ed')"
+    assert repr(keys[6]) == "GeneratedKey.ecdsa('ec-k256', curve='secp256k1')"
+    assert repr(keys[8]) == "GeneratedKey.rsa('rsa-4k', bits=4096)"
+
+    svc = Service("app", ["/usr/bin/app"], credentials=keys)
+    planned = plan(Image("keys", services=[svc]), "production")
+
+    def cmd(name: str) -> str:
+        return planned.unit(f"tundravm-generated-{name}.service").get("Service", "ExecStart") or ""
+
+    assert "od -An -v -N32 -tx1 /dev/urandom" in cmd("jwt")
+    assert "od -An -v -N64 -tx1 /dev/urandom" in cmd("h64")
+    assert "head -c 48 /dev/urandom | base64 -w0" in cmd("b64")
+    assert "head -c 32 /dev/urandom > /run/tundravm/secrets/raw.tmp" in cmd("raw")
+    assert "openssl genpkey -algorithm ED25519" in cmd("ed")
+    assert "ec_paramgen_curve:prime256v1" in cmd("ec-p256")
+    assert "ec_paramgen_curve:secp256k1" in cmd("ec-k256")
+    assert "rsa_keygen_bits:3072" in cmd("rsa-3k")
+    assert "rsa_keygen_bits:4096" in cmd("rsa-4k")
+
+    with pytest.raises(ValidationError, match="not supported"):
+        GeneratedKey("x", method="md5")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError, match="curve="):
+        GeneratedKey.ecdsa("x", curve="secp128r1")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError, match="bits="):
+        GeneratedKey.rsa("x", bits=1024)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError, match="takes no size"):
+        GeneratedKey("x", method="ed25519", bytes=32)
+
+
+def test_container_resolv_conf_protected_proxy_volume_kernel_and_node_exporter(
+    tmp_path: Path,
+) -> None:
+    data = Volume.operator("data")
+    box = Container(
+        "bob",
+        packages=["busybox"],
+        state=data.directory("bob"),
+        ssh=ContainerSsh(port=10022, keys=Secret("bob-key")),
+        modes={"maintenance": Egress(ports=[UDP(53), TCP(443)])},
+    )
+    img = Image(
+        "audit",
+        components=[box],
+        network=Network(
+            dns=["9.9.9.9#dns.quad9.net"],
+            modes={"production": Mode(), "maintenance": Mode(ingress=[box.ssh])},
+        ),
+        observability=Observability(
+            metrics=PrometheusRemoteWrite(
+                url="https://metrics.example/api/v1/write", export="health"
+            ),
+            proxy=Proxy.passthrough("10.88.0.100", 443),
+        ),
+        kernel=Kernel.build(
+            "6.18.57",
+            Git("https://github.com/gregkh/linux", "0" * 40),
+            base=DebianConfig("6.18.15-1~bpo13+1", snapshot="20261003T143013Z", sha256="a" * 64),
+        ),
+    )
+    planned = plan(img, "production")
+
+    # Container with DNS egress receives /etc/resolv.conf matching Network(dns=)
+    compile(img).write(tmp_path)
+    resolv = (tmp_path / "mkosi.images/bob/mkosi.extra/etc/resolv.conf").read_text(encoding="utf-8")
+    assert "nameserver 9.9.9.9\n" in resolv
+
+    # Container is refused access to the Observability proxy IP
+    nft = planned.file("/etc/nftables.conf").text
+    fwd = nft.split("chain forward {", 1)[1].split("\t}", 1)[0]
+    block_proxy = (
+        'iifname "ve-bob" ip daddr 10.88.0.100 meta l4proto tcp '
+        'reject with tcp reset comment "bob: protected host"'
+    )
+    allow_443 = 'iifname "ve-bob" tcp dport 443'
+    assert block_proxy in fwd
+    assert fwd.index(block_proxy) < fwd.index(allow_443)
+
+    # Encrypted volume requests AF_ALG options in built kernel
+    from tundravm._image._lower import kernel_of
+
+    merged = {k: v for frag in kernel_of(img).fragments for k, v in frag.options.items()}
+    assert merged["CONFIG_CRYPTO_USER_API"] == "y"
+    assert merged["CONFIG_CRYPTO_USER_API_HASH"] == "y"
+    assert merged["CONFIG_CRYPTO_USER_API_SKCIPHER"] == "y"
+
+    # Node exporter disables unused default collectors
+    exporter = planned.file("/etc/default/prometheus-node-exporter").text
+    assert "--collector.disable-defaults" in exporter
+    assert "--collector.boottime" in exporter
+    assert "--collector.filesystem.mount-points-exclude=" in exporter

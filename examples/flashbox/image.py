@@ -17,7 +17,7 @@ from tundravm import (
     Debian,
     DebianConfig,
     DevAccess,
-    Generated,
+    GeneratedKey,
     Git,
     Image,
     Kernel,
@@ -36,7 +36,7 @@ from tundravm import (
 
 # ── Storage & L1 node ───────────────────────────────────────────────────────
 data = Volume.operator("data")
-jwt = Generated("jwt")
+jwt = GeneratedKey("jwt")
 
 nethermind = Nethermind(
     jwt=jwt, config="mainnet", state=data.directory("nethermind"), expose_p2p=True
@@ -101,7 +101,15 @@ kernel = Kernel.build(
     ),
     fragments=[
         KernelFragment(
-            {"CONFIG_DEFAULT_FQ": "y", "CONFIG_TCP_CONG_BBR": "y", "CONFIG_DEFAULT_BBR": "y"},
+            {
+                "CONFIG_DEFAULT_FQ": "y",
+                "CONFIG_DEFAULT_FQ_CODEL": "n",
+                "CONFIG_DEFAULT_NET_SCH": '"fq"',
+                "CONFIG_TCP_CONG_BBR": "y",
+                "CONFIG_DEFAULT_BBR": "y",
+                "CONFIG_DEFAULT_CUBIC": "n",
+                "CONFIG_DEFAULT_TCP_CONG": '"bbr"',
+            },
             reason="fq paces TCP and BBR is flashbox's congestion control",
         )
     ],

@@ -79,7 +79,7 @@ OBSERVABILITY = [
     "VolumeMetrics",
 ]
 STORAGE = ["BrokerKey", "OperatorKey", "TpmSeal", "Volume", "VolumeDirectory"]
-SECRETS = ["Credential", "Generated", "InstanceKey", "Secret"]
+SECRETS = ["Credential", "GeneratedKey", "InstanceKey", "Secret"]
 SOURCES = [
     "Build",
     "Cargo",
