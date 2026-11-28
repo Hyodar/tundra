@@ -20,15 +20,25 @@ from tundravm.components import Endpoint
 from tundravm.components.access import DevAccess
 from tundravm.components.container import Container, ContainerSsh
 from tundravm.components.network import Egress, Network
-from tundravm.components.observability import Observability, PrometheusRemoteWrite, SigV4
+from tundravm.components.observability import Observability, PrometheusRemoteWrite, Proxy, SigV4
 from tundravm.declarative import Disk, Key, Secrets
 from tundravm.errors import ValidationError
 from tundravm.ports import TCP, TLS, AttestedTLS
-from tundravm.secrets import GeneratedKey, Secret
+from tundravm.secrets import (
+    AttestedPull,
+    AwsSecretsManager,
+    AzureKeyVault,
+    GcpSecretManager,
+    GeneratedKey,
+    OperatorPush,
+    Secret,
+    SecretBinding,
+    Vault,
+)
 from tundravm.sources import Git
-from tundravm.storage import BrokerKey, OperatorKey, TpmSeal, Volume
+from tundravm.storage import OperatorKey, TpmSeal, Volume
 from tundravm.systemd import TcpProbe
-from tundravm.testing import PlannedImage, assert_clean, plan
+from tundravm.testing import PlannedImage, assert_clean, assert_diagnostic, plan
 
 pytestmark = pytest.mark.usefixtures("isolated_cwd")
 
@@ -167,13 +177,13 @@ def test_a_profile_service_keeps_its_state_on_the_volume_too() -> None:
     ("unlock", "held"),
     [
         (OperatorKey(), True),
-        (BrokerKey("https://broker.example", audience="x"), True),
+        (AttestedPull("https://broker.example", audience="x"), True),
         (TpmSeal(platform="azure", pcrs=[7], recovery="none"), False),
     ],
-    ids=["operator", "broker", "tpm"],
+    ids=["operator", "attested-pull", "tpm"],
 )
 def test_a_volume_waiting_for_its_key_never_holds_the_boot_target(
-    unlock: OperatorKey | BrokerKey | TpmSeal, held: bool
+    unlock: OperatorKey | AttestedPull | TpmSeal, held: bool
 ) -> None:
     vault = Volume("vault", unlock=unlock)
     image = Image(
@@ -463,7 +473,28 @@ def test_secret_values_are_checked() -> None:
     with pytest.raises(ValidationError, match="rotation"):
         Secret("x", rotation="restart")  # type: ignore[call-arg]
     with pytest.raises(ValidationError, match="https://"):
-        BrokerKey("http://kbs", audience="x")
+        AttestedPull("http://kbs", audience="x")
+    with pytest.raises(ValidationError, match="protocol"):
+        AttestedPull("https://kbs.example", audience="x", protocol="raw")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError, match="role"):
+        Vault("https://vault.example:8200", auth="gcp")
+    with pytest.raises(ValidationError, match="auth"):
+        Vault("https://vault.example:8200", auth="kerberos")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError, match="version"):
+        GcpSecretManager(version="0")
+    with pytest.raises(ValidationError, match="https://"):
+        AzureKeyVault("http://vault.azure.net")
+    with pytest.raises(ValidationError, match="region"):
+        AwsSecretsManager(region="NOT A REGION")
+    with pytest.raises(ValidationError, match="empty"):
+        Secret("x", source=[])
+    with pytest.raises(ValidationError, match="more than once"):
+        Secret("x", source=[OperatorPush(), OperatorPush()])
+    with pytest.raises(ValidationError, match="twice"):
+        gcp = GcpSecretManager()
+        Secret("x", source=[gcp, gcp])
+    with pytest.raises(ValidationError, match="single word"):
+        GcpSecretManager().secret("bad name")
 
 
 def test_a_generated_secret_is_written_at_boot_for_the_services_that_share_it() -> None:
@@ -487,8 +518,8 @@ def test_a_generated_secret_is_written_at_boot_for_the_services_that_share_it() 
         GeneratedKey("jwt", bytes=8)
 
 
-def test_a_broker_is_recorded_and_waited_for_like_an_operator() -> None:
-    broker = BrokerKey("https://kbs.example", audience="prover")
+def test_attested_pull_is_recorded_and_waited_for() -> None:
+    broker = AttestedPull("https://kbs.example", audience="prover", protocol="kbs")
     released = Secret("api-token", source=broker)
     fleet = Volume("data", mount="/persistent", unlock=broker)
     service = Service(
@@ -498,10 +529,184 @@ def test_a_broker_is_recorded_and_waited_for_like_an_operator() -> None:
         credentials=[released],
     )
     image = Image("fleet", services=[service])
-    manifest = json.loads(plan(image, "production").file("/etc/tundravm/runtime.json").text)
-    source = {"kind": "broker-key", "url": "https://kbs.example", "audience": "prover"}
-    assert manifest["secrets"][0]["source"] == source
+    planned = plan(image, "production")
+    manifest = json.loads(planned.file("/etc/tundravm/runtime.json").text)
+    source = {
+        "kind": "attested-pull",
+        "url": "https://kbs.example",
+        "audience": "prover",
+        "protocol": "kbs",
+    }
+    assert manifest["secrets"][0]["sources"] == [source]
     assert manifest["volumes"][0]["unlock"] == source
+    # Pull-only secret is not accepted over operator push (:8745) unless OperatorPush() is listed.
+    assert "api-token" not in planned.file("/etc/tdx/secrets.yaml").text
+    assert "credential-api-token.service" in _after(planned, "app.service")
+    pull_cfg = json.loads(planned.file("/etc/tundravm/secrets-pull.json").text)
+    assert pull_cfg == {
+        "schema": 1,
+        "secrets": [
+            {
+                "name": "api-token",
+                "required": True,
+                "location": "/run/tundravm/credentials/api-token",
+                "allows_push": False,
+                "key_files": [],
+                "sources": [source],
+            }
+        ],
+        "volumes": [
+            {
+                "name": "data",
+                "pipe": "/run/tundravm/unlock/data",
+                "source": source,
+            }
+        ],
+    }
+    nft = planned.file("/etc/nftables.conf").text
+    assert 'meta skuid "secret-fetch" ip daddr @host4_kbs.example tcp dport 443 accept' in nft
+    assert "169.254.169.254 accept" not in nft.split("secret-fetch")[1]
+
+
+def test_multi_source_secret_covers_clouds_and_scopes_egress_and_proxy() -> None:
+    proxy = Proxy.passthrough("10.88.0.101", 443)
+    broker = AttestedPull("https://kbs.example", audience="node", proxy=proxy)
+    vault = Vault("https://vault.example:8200", auth="tdx")
+    gcp = GcpSecretManager("my-proj")
+    azure = AzureKeyVault("https://my-kv.vault.azure.net")
+    aws = AwsSecretsManager(region="us-east-1")
+    binding = gcp.secret("prod-db-url", field="url")
+    assert isinstance(binding, SecretBinding)
+
+    db_url = Secret(
+        "db-url",
+        source=[
+            broker.secret("default/db/url"),
+            vault.secret("prod/db", field="url"),
+            binding,
+            azure.secret("db-url"),
+            aws.secret("prod/db-url", field="url"),
+            OperatorPush(),
+        ],
+    )
+    assert db_url.allows_push is True
+    assert len(db_url.pull_sources) == 5
+
+    box = Container(
+        "box",
+        argv=["/bin/busybox", "sleep", "infinity"],
+        packages=["busybox"],
+        egress=Egress(ports=[TCP(443)]),
+    )
+    app = Service("app", ["/usr/bin/app", "--db", db_url])
+    image = Image("multi", services=[app], components=[box], targets=("qemu", "gcp", "azure"))
+    planned = plan(image, "production")
+
+    # Hybrid secret accepts operator push AND writes secrets-pull.json.
+    assert "db-url" in planned.file("/etc/tdx/secrets.yaml").text
+    pull_cfg = json.loads(planned.file("/etc/tundravm/secrets-pull.json").text)
+    kinds = [s["kind"] for s in pull_cfg["secrets"][0]["sources"]]
+    assert kinds == [
+        "attested-pull",
+        "vault",
+        "gcp-secret-manager",
+        "azure-key-vault",
+        "aws-secrets-manager",
+    ]
+    assert pull_cfg["secrets"][0]["allows_push"] is True
+    assert pull_cfg["secrets"][0]["sources"][0]["remote"] == "default/db/url"
+    assert pull_cfg["secrets"][0]["sources"][2]["remote"] == "prod-db-url"
+    assert pull_cfg["secrets"][0]["sources"][2]["field"] == "url"
+
+    # Firewall scopes pull egress + IMDS to secret-fetch and protects the proxy IP from boxes.
+    nft = planned.file("/etc/nftables.conf").text
+    assert 'meta skuid "secret-fetch" ip daddr 169.254.169.254 accept comment "secrets-pull"' in nft
+    assert 'meta skuid "secret-fetch" ip daddr 10.88.0.101 tcp dport 443 accept' in nft
+    assert 'meta skuid "secret-fetch" ip daddr @host4_vault.example tcp dport 8200 accept' in nft
+    gcp_rule = (
+        'meta skuid "secret-fetch" ip daddr @host4_secretmanager.googleapis.com '
+        "tcp dport 443 accept"
+    )
+    assert gcp_rule in nft
+    azure_rule = (
+        'meta skuid "secret-fetch" ip daddr @host4_my-kv.vault.azure.net tcp dport 443 accept'
+    )
+    assert azure_rule in nft
+    aws_rule = (
+        'meta skuid "secret-fetch" ip daddr @host4_secretsmanager.us-east-1.amazonaws.com '
+        "tcp dport 443 accept"
+    )
+    assert aws_rule in nft
+    box_reject = 'ip daddr 10.88.0.101 meta l4proto tcp reject with tcp reset comment "box:'
+    assert box_reject in nft
+    assert "10.88.0.101 kbs.example" in planned.file("/etc/hosts").text
+
+    # IMDS trust is info; no target gap since OperatorPush/TDX cover every target.
+    assert_diagnostic(planned, "secret-imds-trust", severity="info", subject="db-url")
+    codes = {d.code for d in planned.lint()}
+    assert "secret-source-target-gap" not in codes
+
+
+def test_pull_only_cloud_secret_omits_control_plane_and_warns_on_target_gap() -> None:
+    secret = Secret("api-key", source=GcpSecretManager())
+    image = Image(
+        "cloud-only",
+        services=[Service("app", ["/usr/bin/app", secret.arg("--key=")])],
+        targets=("qemu", "gcp", "azure"),
+    )
+    planned = plan(image, "production")
+    # Pull-only with no volumes/modes/AttestedTLS omits :8745 but still waits for the secret.
+    manifest = json.loads(planned.file("/etc/tundravm/runtime.json").text)
+    assert manifest["control_plane"] is None
+    assert "credential-api-key.service" in _after(planned, "app.service")
+    assert "8745" not in planned.file("/etc/nftables.conf").text
+    assert_diagnostic(planned, "secret-source-target-gap", severity="warning", subject="api-key")
+    assert_diagnostic(planned, "secret-imds-trust", severity="info", subject="api-key")
+
+    # Covering all declared targets clears the warning without needing OperatorPush().
+    covered = Image(
+        "gcp-azure",
+        services=[
+            Service(
+                "app",
+                [
+                    "/usr/bin/app",
+                    Secret(
+                        "api-key",
+                        source=[GcpSecretManager(), AzureKeyVault("https://kv.vault.azure.net")],
+                    ).arg("--key="),
+                ],
+            )
+        ],
+        targets=("gcp", "azure"),
+    )
+    covered_plan = plan(covered, "production")
+    assert "secret-source-target-gap" not in {d.code for d in covered_plan.lint()}
+    assert_diagnostic(covered_plan, "secret-imds-trust", severity="info", subject="api-key")
+
+
+def test_open_egress_image_still_allows_secret_fetch_imds_only() -> None:
+    from tundravm.components.network import Open
+
+    secret = Secret("db", source=Vault("https://vault.example:8200", auth="gcp", role="app"))
+    image = Image(
+        "open-imds",
+        network=Network(egress=Egress()),
+        services=[Service("app", ["/usr/bin/app", secret])],
+        targets=("gcp",),
+    )
+    open_image = Image(
+        "open-imds",
+        network=Network(egress=Open()),
+        services=[Service("app", ["/usr/bin/app", secret])],
+        targets=("gcp",),
+    )
+    meta_accept = 'meta skuid "secret-fetch" ip daddr 169.254.169.254 accept comment "secrets-pull"'
+    meta_drop = 'drop comment "cloud metadata"'
+    for img in (image, open_image):
+        nft = plan(img, "production").file("/etc/nftables.conf").text
+        assert meta_accept in nft
+        assert nft.index(meta_accept) < nft.index(meta_drop)
 
 
 # ── The control plane and the ingress ───────────────────────────────────

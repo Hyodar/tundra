@@ -30,7 +30,7 @@ The checks, each only when its declaration exists (:func:`derive`):
   device when it has a key; an owned one (``OperatorKey()``) also says ``owner SHA256:...``
   (or ``owner none``), is a ``skip`` while it waits for ``tundravm secrets unlock`` (the
   probe does not wait for an operator), and fails when its header's owner is not the one
-  the volume keeps inside; a ``BrokerKey`` one is a ``skip`` while it waits for its broker.
+  the volume keeps inside; an ``AttestedPull`` one is a ``skip`` while it waits for its broker.
   The probe is ordered after nothing of a service whose state is on such a volume, and its
   ``service:`` and ``port:`` rows are a ``skip locked`` while the volume is not mounted, so
   a boot waiting for its operator still finishes its probe. Once the volume's step and the
@@ -939,7 +939,7 @@ def _owned(items: Iterable[Declaration]) -> Iterator[tuple[str, str, str]]:
 
 def _held(items: Sequence[Declaration]) -> dict[str, tuple[str, str]]:
     """``{volume: (mount, operator|broker)}``: each volume whose key arrives over a FIFO
-    (``OperatorKey()``, ``BrokerKey``), which stays closed until someone hands it over."""
+    (``OperatorKey()``, ``AttestedPull``), which stays closed until someone hands it over."""
     from tundravm.declarative.model import Disk, Key, Ref
 
     pipes = {i.name for i in items if isinstance(i, Key) and i.strategy == "pipe"}

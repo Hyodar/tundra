@@ -178,16 +178,18 @@ class Image(Located):
     what binds them, so a volume or a secret is written once, where it is used:
 
     - LUKS2 volumes that unlock at boot (``OperatorKey()``, ``TpmSeal(...)`` or
-      ``BrokerKey(...)``): a service binds a directory on one with
+      ``AttestedPull(...)``): a service binds a directory on one with
       ``state=volume.directory("x")`` and waits for it.
-    - Secrets delivered after attestation and read as systemd credentials
+    - Secrets delivered after attestation (pushed by an operator or pulled from an attested
+      broker, Vault, or cloud secret manager) and read as systemd credentials
       (``Service(name, [app, "--jwt", jwt])``); nothing is written into the image.
     - ``ingress=[AttestedTLS(port, upstream=...)]`` (or ``TLS``): the only path from
       outside to a service that listens on the loopback.
     - ``rootfs=RootFS.verity()``: a dm-verity erofs root instead of the initrd.
     - ``observability=Observability(logs=..., metrics=...)``: the authenticated export path.
 
-    An image with an ``OperatorKey`` or ``BrokerKey`` volume, or with secrets, also gets
+    An image with an ``OperatorKey`` or ``AttestedPull`` volume, or with operator-pushed
+    secrets, also gets
     the control plane: the attested endpoint on the management port serves evidence whose
     quote binds its TLS key, the SSH host keys and the instance public key, and takes the
     secrets, the passphrase and the operator's SSH public key (which root SSH then accepts,

@@ -56,7 +56,7 @@ class KeySpec:
         if self.strategy == "pipe" and not self.pipe_path:
             raise ValidationError(
                 "pipe strategy requires pipe_path.",
-                hint="Unlock the volume with OperatorKey(), BrokerKey(...) or TpmSeal(...).",
+                hint="Unlock the volume with OperatorKey(), AttestedPull(...) or TpmSeal(...).",
                 context={"key": self.name},
             )
         if self.strategy != "pipe" and self.pipe_path is not None:

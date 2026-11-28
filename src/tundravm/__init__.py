@@ -164,7 +164,19 @@ from .ports import (
     AttestedTLS as AttestedTLS,
 )
 from .secrets import (
+    AttestedPull as AttestedPull,
+)
+from .secrets import (
+    AwsSecretsManager as AwsSecretsManager,
+)
+from .secrets import (
+    AzureKeyVault as AzureKeyVault,
+)
+from .secrets import (
     Credential as Credential,
+)
+from .secrets import (
+    GcpSecretManager as GcpSecretManager,
 )
 from .secrets import (
     GeneratedKey as GeneratedKey,
@@ -173,7 +185,16 @@ from .secrets import (
     InstanceKey as InstanceKey,
 )
 from .secrets import (
+    OperatorPush as OperatorPush,
+)
+from .secrets import (
     Secret as Secret,
+)
+from .secrets import (
+    SecretBinding as SecretBinding,
+)
+from .secrets import (
+    Vault as Vault,
 )
 from .sources import (
     Build as Build,
@@ -204,9 +225,6 @@ from .sources import (
 )
 from .sources import (
     Local as Local,
-)
-from .storage import (
-    BrokerKey as BrokerKey,
 )
 from .storage import (
     OperatorKey as OperatorKey,

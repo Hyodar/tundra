@@ -48,6 +48,7 @@ from ._component import (
 from ._image import BASE_PROFILE, DEV_PROFILE, Image, Profile
 from ._runtime import (
     RUNTIME_FRAGMENT,
+    SECRET_FETCH_USER,
     Reads,
     Runtime,
     RuntimeFragment,
@@ -478,7 +479,14 @@ class _Lowering:
         egress = Egress() if network.egress is None else network.egress
         obs = self.image.observability
         obs_proxy = _as_proxy(obs, obs.proxy) if isinstance(obs, Observability) else None
-        protected = () if obs_proxy is None else (obs_proxy.address,)
+        protected = tuple(
+            dict.fromkeys(
+                (
+                    *([] if obs_proxy is None else [obs_proxy.address]),
+                    *self.runtime.pull_proxy_addresses(),
+                )
+            )
+        )
         firewall = _Firewall(
             allow=network.allow,
             egress=egress,
@@ -486,18 +494,31 @@ class _Lowering:
             protected=protected,
         )
         filtering = self.component(firewall)
+        pull_base = self.runtime.pull_egress(self.runtime.read.secrets)
         if isinstance(egress, Egress):
             sending = self.sending((tee, tdxs, network))
             local = self.sending((tee, tdxs, network), local=True)
-            self.sends = (("image", egress), *_sends(sending))
-            self.local_sends = (("image", egress), *_sends(local))
-            self.senders = {**_sender_map(sending), **_sender_map(local)}
+            pull_sends = (("secrets-pull", pull_base),) if pull_base is not None else ()
+            self.sends = (("image", egress), *_sends(sending), *pull_sends)
+            self.local_sends = (("image", egress), *_sends(local), *pull_sends)
+            self.senders = {
+                **_sender_map(sending),
+                **_sender_map(local),
+                "secrets-pull": (SECRET_FETCH_USER,),
+            }
             if not tee.dns:
                 self.senders.pop(network.name, None)
             self.owned_rules = (CHRONY_NTP,) if tee.time else ()
             rules = (*egress_rules(self.sends, self.senders), *self.owned_rules)
             with _at(network):
                 filtering = _with_rules(filtering, rules)
+        elif pull_base is not None and pull_base.metadata:
+            meta_rules = egress_rules(
+                (("secrets-pull", Egress(metadata=True)),),
+                {"secrets-pull": (SECRET_FETCH_USER,)},
+            )
+            with _at(network):
+                filtering = _with_rules(filtering, meta_rules)
         found: list[dm.Declaration | dm.Fragment] = [
             self.component(tee),
             filtering,
@@ -528,21 +549,45 @@ class _Lowering:
         inherited: Sequence[object] = (),
         *,
         local: tuple[bool, bool] = (False, False),
+        secrets: tuple[tuple[Secret, ...], tuple[Secret, ...]] | None = None,
     ) -> tuple[dm.Edit, ...]:
         """The edit of the firewall a profile needs so its output chain accepts what the
         components it adds (*added*, beyond the *inherited* ones of the profiles it extends)
-        send: none when the image does not filter egress or nothing changes. *local* says
+        and its pull secrets send: none when nothing changes. *local* says
         whether the profile it extends and the profile itself are development ones, whose
         observability sends nothing."""
         from tundravm.components._network import egress_rules
 
+        before_pull = (
+            self.runtime.pull_egress(secrets[0])
+            if secrets is not None
+            else self.runtime.pull_egress(self.runtime.read.secrets)
+        )
+        after_pull = self.runtime.pull_egress(secrets[1]) if secrets is not None else before_pull
         if self.sends is None:
-            return ()
+            before_meta = before_pull is not None and before_pull.metadata
+            after_meta = after_pull is not None and after_pull.metadata
+            if before_meta == after_meta:
+                return ()
+            rules = (
+                egress_rules(
+                    (("secrets-pull", Egress(metadata=True)),),
+                    {"secrets-pull": (SECRET_FETCH_USER,)},
+                )
+                if after_meta
+                else ()
+            )
+            return (dm.Ref("Firewall").edit(egress_rules=rules),)
         parent, own = local
-        before = (*self.base_sends(parent), *_sends(_forms(inherited, local=parent)))
-        after = (*self.base_sends(own), *_sends(_forms((*inherited, *added), local=own)))
+        base_before = tuple(e for e in self.base_sends(parent) if e[0] != "secrets-pull")
+        base_after = tuple(e for e in self.base_sends(own) if e[0] != "secrets-pull")
+        pull_before = (("secrets-pull", before_pull),) if before_pull is not None else ()
+        pull_after = (("secrets-pull", after_pull),) if after_pull is not None else ()
+        before = (*base_before, *_sends(_forms(inherited, local=parent)), *pull_before)
+        after = (*base_after, *_sends(_forms((*inherited, *added), local=own)), *pull_after)
         senders = {
             **self.senders,
+            "secrets-pull": (SECRET_FETCH_USER,),
             **_sender_map(_forms(inherited, local=parent)),
             **_sender_map(_forms((*inherited, *added), local=own)),
         }
@@ -814,13 +859,18 @@ class _Lowering:
         hosts = self.pins(f"egress-{name}", self.egresses(profile.add))
         if hosts is not None:
             items.append(hosts)
-        runtime, waits = self.runtime.changes(
-            self.reads(profile.extends or BASE_PROFILE), self.reads(name), local
-        )
+        parent_reads = self.reads(profile.extends or BASE_PROFILE)
+        own_reads = self.reads(name)
+        runtime, waits = self.runtime.changes(parent_reads, own_reads, local)
         items.extend(waits)
         items = self.owners(items, name)
         with _at(profile):
-            egress = self.profile_egress(profile.add, inherited, local=local)
+            egress = self.profile_egress(
+                profile.add,
+                inherited,
+                local=local,
+                secrets=(parent_reads.secrets, own_reads.secrets),
+            )
         return dm.Variant(
             name,
             inherits=profile.extends or BASE_PROFILE,
@@ -1044,13 +1094,16 @@ class _Lowering:
                 items.append(tool)
         else:
             items.append(self.component(dev))
-        runtime, waits = self.runtime.changes(
-            self.runtime.read, self.reads(DEV_PROFILE), (False, True)
-        )
+        dev_reads = self.reads(DEV_PROFILE)
+        runtime, waits = self.runtime.changes(self.runtime.read, dev_reads, (False, True))
         items.extend(waits)
         items = self.owners(items, DEV_PROFILE)
         with _at(dev):
-            egress = self.profile_egress([dev], local=(False, True))
+            egress = self.profile_egress(
+                [dev],
+                local=(False, True),
+                secrets=(self.runtime.read.secrets, dev_reads.secrets),
+            )
         return dm.Variant(
             DEV_PROFILE,
             inherits=BASE_PROFILE,

@@ -17,7 +17,11 @@
       "location": "/run/tundravm/credentials/greeting-token",
       "name": "greeting-token",
       "required": false,
-      "source": null,
+      "sources": [
+        {
+          "kind": "operator-push"
+        }
+      ],
       "units": [
         "box-ssh.service",
         "box.service",
@@ -28,7 +32,11 @@
       "location": "/run/tundravm/credentials/box-keys",
       "name": "box-keys",
       "required": false,
-      "source": null,
+      "sources": [
+        {
+          "kind": "operator-push"
+        }
+      ],
       "units": []
     }
   ],

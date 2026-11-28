@@ -14,9 +14,11 @@ from tundravm import (
     TCP,
     TLS,
     UDP,
+    AttestedPull,
     AttestedTLS,
+    AwsSecretsManager,
+    AzureKeyVault,
     Bind,
-    BrokerKey,
     Command,
     CommandParam,
     Component,
@@ -27,6 +29,7 @@ from tundravm import (
     DevAccess,
     Egress,
     File,
+    GcpSecretManager,
     GeneratedKey,
     Git,
     Host,
@@ -41,17 +44,20 @@ from tundravm import (
     Network,
     Observability,
     OperatorKey,
+    OperatorPush,
     Package,
     Profile,
     PrometheusRemoteWrite,
     Proxy,
     RecordingRule,
     Secret,
+    SecretBinding,
     Service,
     SshAccess,
     StaticAddress,
     TcpProbe,
     TpmSeal,
+    Vault,
     Volume,
     compile,
 )
@@ -355,9 +361,22 @@ def test_volume_directory_file_and_arg_helpers() -> None:
     assert Volume.tpm("sealed", platform="azure", pcrs=[7]) == Volume(
         "sealed", unlock=TpmSeal(platform="azure", pcrs=[7])
     )
-    assert Volume.broker("kms", "https://kms.example/k", audience="tdx") == Volume(
-        "kms", unlock=BrokerKey("https://kms.example/k", audience="tdx")
+    assert Volume.pull("kms", "https://kms.example/k", audience="tdx") == Volume(
+        "kms", unlock=AttestedPull("https://kms.example/k", audience="tdx")
     )
+    assert Volume.pull("kbs", "https://kbs.example", audience="tdx", protocol="kbs") == Volume(
+        "kbs", unlock=AttestedPull("https://kbs.example", audience="tdx", protocol="kbs")
+    )
+    for symbol in (
+        AttestedPull,
+        AwsSecretsManager,
+        AzureKeyVault,
+        GcpSecretManager,
+        OperatorPush,
+        SecretBinding,
+        Vault,
+    ):
+        assert symbol is not None
     state = data.directory("app")
     assert state.file("output.log") == "/persistent/data/app/output.log"
     assert not hasattr(state, "__truediv__")

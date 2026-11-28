@@ -79,7 +79,7 @@ class DiskSpec:
             if key.output is None:
                 raise ValidationError(
                     f"disk {self.name!r}: key {key.name!r} has no output path to read.",
-                    hint="Unlock the volume with OperatorKey(), BrokerKey(...) or TpmSeal(...).",
+                    hint="Unlock the volume with OperatorKey(), AttestedPull(...) or TpmSeal(...).",
                 )
             if self.key_path is not None and self.key_path != key.output:
                 raise ValidationError(

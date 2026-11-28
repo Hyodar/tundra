@@ -26,7 +26,7 @@ Quick lookup for tundravm, mkosi, and Intel TDX terms. You don't need to read th
 
 ## Storage, secrets & network
 
-**Volume.** A persistent LUKS2-encrypted ext4 disk that survives reboots and must be *unlocked* at each boot (`OperatorKey()`, `TpmSeal(...)`, or `BrokerKey(...)`).
+**Volume.** A persistent LUKS2-encrypted ext4 disk that survives reboots and must be *unlocked* at each boot (`OperatorKey()`, `TpmSeal(...)`, or `AttestedPull(...)`).
 
 **Owner.** The single SSH key authorized to sign writes on an image with an `OperatorKey()` volume. Pinned in the volume header on first signed write.
 

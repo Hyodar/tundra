@@ -26,7 +26,8 @@ from tundravm.components.network import Egress, Network
 from tundravm.components.observability import JournalExport, Observability, PrometheusRemoteWrite
 from tundravm.declarative import Git
 from tundravm.ports import TCP, UDP
-from tundravm.storage import BrokerKey, OperatorKey, Volume
+from tundravm.secrets import AttestedPull
+from tundravm.storage import OperatorKey, Volume
 from tundravm.systemd import Every, Hardening
 from tundravm.testing._model import CompiledTree
 
@@ -129,11 +130,11 @@ def test_the_root_check_is_what_rootfs_declared(
 
 @pytest.mark.parametrize(
     ("unlock", "how"),
-    [(OperatorKey(), "operator"), (BrokerKey("https://broker.example", audience="p"), "broker")],
+    [(OperatorKey(), "operator"), (AttestedPull("https://broker.example", audience="p"), "broker")],
     ids=["operator", "broker"],
 )
 def test_a_service_on_a_locked_volume_never_holds_the_probe(
-    tmp_path: Path, unlock: OperatorKey | BrokerKey, how: str
+    tmp_path: Path, unlock: OperatorKey | AttestedPull, how: str
 ) -> None:
     vault = Volume("vault", unlock=unlock)
     image = Image(

@@ -1366,16 +1366,6 @@ What the node exporter reports for one mount, as selectors: a `Volume`'s `.metri
 
 Persistent storage: encrypted volumes, the directories services keep on them, and how each volume unlocks.
 
-### `BrokerKey`
-
-*dataclass*
-
-```python
-BrokerKey(url: str, *, audience: str)
-```
-
-A key broker that releases a value after it has verified this image's attestation, to the *audience* its policy names, over the protocol `tundravm secrets deliver` speaks (plan section 6.3). The image's half is a pull client, which gate 3 builds in tools/, so today the image records *url* and *audience* in its runtime manifest and waits for the value exactly as it waits for an operator's delivery. Until the client lands the value never arrives unattended, but an operator can stand in for the broker over the attested endpoint.
-
 ### `OperatorKey`
 
 *dataclass*
@@ -1423,10 +1413,10 @@ A persistent, encrypted volume: `Volume("data", unlock=...)`.
 
 | Member | Does |
 |---|---|
-| `Volume.broker(name: str, url: str, *, audience: str, mount: str = '/persistent/<name>', filesystem: Literal['ext4'] = 'ext4') -> Volume` | A persistent volume unlocked by a key broker at *url*. |
 | `Volume.directory(name: str, *, mode: int = 0o750, group: str \| object \| None = None) -> VolumeDirectory` | The directory *name* on this volume, for a service's (or component's) state. |
 | `Volume.metrics` | Its filesystem's series as PromQL selectors, for a `RecordingRule`: `data.metrics.available.over("128Gi")`. |
 | `Volume.operator(name: str, *, mount: str = '/persistent/<name>', filesystem: Literal['ext4'] = 'ext4') -> Volume` | A persistent volume unlocked by the operator after attestation (`Volume(name, unlock=OperatorKey())`). |
+| `Volume.pull(name: str, url: str, *, audience: str, protocol: AttestedProtocol = 'tundravm', mount: str = '/persistent/<name>', filesystem: Literal['ext4'] = 'ext4') -> Volume` | A persistent volume unlocked by hardware-attested pull from *url*. |
 | `Volume.ready` | "It is open, mounted, and its directories exist". |
 | `Volume.tpm(name: str, *, platform: Literal['azure', 'gcp', 'swtpm'], pcrs: Sequence[int] = (), recovery: Literal['none'] = 'none', mount: str = '/persistent/<name>', filesystem: Literal['ext4'] = 'ext4') -> Volume` | A persistent volume unlocked by a vTPM seal on *platform*. |
 
@@ -1457,6 +1447,72 @@ A directory on a `Volume`: `data.directory("app")`, bound as a state. `state.fil
 
 Secrets: values an image needs at run time and never contains.
 
+### `AttestedPull`
+
+*dataclass*
+
+```python
+AttestedPull(
+    url: str,
+    *,
+    audience: str,
+    protocol: AttestedProtocol = 'tundravm',
+    proxy: Proxy | str | None = None,
+)
+```
+
+Hardware-attested pull from a key broker or attestation-verifying secret server.
+
+| Member | Does |
+|---|---|
+| `AttestedPull.egress() -> Egress` |  |
+| `AttestedPull.platform` |  |
+| `AttestedPull.proxy_hosts() -> tuple[HostsEntry, ...]` |  |
+| `AttestedPull.proxy_value` |  |
+| `AttestedPull.secret(remote: str, *, field: str \| None = None) -> SecretBinding` | Bind a specific *remote* resource path (and optional JSON *field*) on this broker. |
+| `AttestedPull.uses_imds` |  |
+| `AttestedPull.uses_tdx` |  |
+
+### `AwsSecretsManager`
+
+*dataclass*
+
+```python
+AwsSecretsManager(*, region: str)
+```
+
+AWS Secrets Manager source, authenticated via EC2 IMDSv2 IAM role credentials.
+
+| Member | Does |
+|---|---|
+| `AwsSecretsManager.egress() -> Egress` |  |
+| `AwsSecretsManager.platform` |  |
+| `AwsSecretsManager.proxy_hosts() -> tuple[HostsEntry, ...]` |  |
+| `AwsSecretsManager.proxy_value` |  |
+| `AwsSecretsManager.secret(remote: str, *, field: str \| None = None) -> SecretBinding` | Bind a specific *remote* AWS secret ID/ARN (and optional JSON *field*). |
+| `AwsSecretsManager.uses_imds` |  |
+| `AwsSecretsManager.uses_tdx` |  |
+
+### `AzureKeyVault`
+
+*dataclass*
+
+```python
+AzureKeyVault(url: str)
+```
+
+Azure Key Vault secret source, authenticated via Azure IMDS managed identity.
+
+| Member | Does |
+|---|---|
+| `AzureKeyVault.egress() -> Egress` |  |
+| `AzureKeyVault.platform` |  |
+| `AzureKeyVault.proxy_hosts() -> tuple[HostsEntry, ...]` |  |
+| `AzureKeyVault.proxy_value` |  |
+| `AzureKeyVault.secret(remote: str, *, field: str \| None = None) -> SecretBinding` | Bind a specific *remote* Azure Key Vault secret name (and optional JSON *field*). |
+| `AzureKeyVault.uses_imds` |  |
+| `AzureKeyVault.uses_tdx` |  |
+
 ### `Credential`
 
 *dataclass*
@@ -1470,6 +1526,26 @@ A systemd credential a service reads: `Credential("jwt", "/etc/app/jwt")`.
 | Member | Does |
 |---|---|
 | `Credential.ready` | The boot unit that generates this credential, or `None` when static. |
+
+### `GcpSecretManager`
+
+*dataclass*
+
+```python
+GcpSecretManager(project: str | None = None, *, version: str = 'latest')
+```
+
+Google Cloud Secret Manager source, authenticated via the GCP instance metadata server.
+
+| Member | Does |
+|---|---|
+| `GcpSecretManager.egress() -> Egress` |  |
+| `GcpSecretManager.platform` |  |
+| `GcpSecretManager.proxy_hosts() -> tuple[HostsEntry, ...]` |  |
+| `GcpSecretManager.proxy_value` |  |
+| `GcpSecretManager.secret(remote: str, *, field: str \| None = None) -> SecretBinding` | Bind a specific *remote* GCP secret name (and optional JSON *field*). |
+| `GcpSecretManager.uses_imds` |  |
+| `GcpSecretManager.uses_tdx` |  |
 
 ### `GeneratedKey`
 
@@ -1517,21 +1593,95 @@ This boot's instance key, for a service that signs with it: `InstanceKey()`.
 | `InstanceKey.path` | Where a bound service reads it: `${CREDENTIALS_DIRECTORY}/instance-key`. |
 | `InstanceKey.ready` | "This boot's key exists": what a bound service requires. |
 
+### `OperatorPush`
+
+*dataclass*
+
+```python
+OperatorPush()
+```
+
+Operator-pushed delivery over the attested endpoint (`:8745`): the default source for every `Secret`.
+
+| Member | Does |
+|---|---|
+| `OperatorPush.egress() -> Egress \| None` |  |
+| `OperatorPush.platform` |  |
+| `OperatorPush.proxy_hosts() -> tuple[HostsEntry, ...]` |  |
+| `OperatorPush.proxy_value` |  |
+| `OperatorPush.uses_imds` |  |
+| `OperatorPush.uses_tdx` |  |
+
 ### `Secret`
 
 *dataclass*
 
 ```python
-Secret(name: str, *, required: bool = True, source: BrokerKey | None = None)
+Secret(
+    name: str,
+    *,
+    required: bool = True,
+    source: SecretSource | Sequence[SecretSource] | None = None,
+)
 ```
 
 A secret the image needs at run time and never contains: `Secret("jwt")`.
 
 | Member | Does |
 |---|---|
+| `Secret.allows_push` | Whether the attested endpoint accepts operator delivery for this secret. |
 | `Secret.arg(prefix: str) -> CredentialArg` | `<prefix>${CREDENTIALS_DIRECTORY}/<name>` as an argv word that binds this secret. |
 | `Secret.path` | Where a bound service reads it: `${CREDENTIALS_DIRECTORY}/<name>`, an argv word. |
+| `Secret.pull_sources` | The non-push sources this secret pulls from, in priority order. |
 | `Secret.ready` | "It has been delivered": what `requires=` takes for a required secret. An optional one has no wait, so nothing can wait for it. |
+| `Secret.sources` | The ordered sources that may deliver this secret (default `(OperatorPush(),)`). |
+
+### `SecretBinding`
+
+*dataclass*
+
+```python
+SecretBinding(source: PullSource, remote: str, *, field: str | None = None)
+```
+
+A pull source bound to a specific *remote* path or secret name (and optional JSON *field*), created via `source.secret("remote-name", field=...)` when the remote identifier differs from the guest `Secret` name.
+
+| Member | Does |
+|---|---|
+| `SecretBinding.egress() -> Egress` |  |
+| `SecretBinding.platform` |  |
+| `SecretBinding.proxy_hosts() -> tuple[HostsEntry, ...]` |  |
+| `SecretBinding.proxy_value` |  |
+| `SecretBinding.uses_imds` |  |
+| `SecretBinding.uses_tdx` |  |
+
+### `Vault`
+
+*dataclass*
+
+```python
+Vault(
+    url: str,
+    *,
+    auth: VaultAuth = 'tdx',
+    role: str | None = None,
+    mount: str = 'secret',
+    auth_mount: str | None = None,
+    proxy: Proxy | str | None = None,
+)
+```
+
+HashiCorp Vault / OpenBao KV secret source.
+
+| Member | Does |
+|---|---|
+| `Vault.egress() -> Egress` |  |
+| `Vault.platform` |  |
+| `Vault.proxy_hosts() -> tuple[HostsEntry, ...]` |  |
+| `Vault.proxy_value` |  |
+| `Vault.secret(remote: str, *, field: str \| None = None) -> SecretBinding` | Bind a specific *remote* Vault path (and optional KV *field*). |
+| `Vault.uses_imds` |  |
+| `Vault.uses_tdx` |  |
 
 ## tundravm.sources
 
@@ -2418,6 +2568,16 @@ Argument = str | int | Endpoint | EndpointArg | Binding | CredentialArg | Built
 
 What an argv element may be: a word (`port.address` and `state.file("file")` are words), an `int` rendered in decimal, an `Endpoint` (or `endpoint.arg("--flag=")`) rendered as its URL, a `Secret` (or `Credential`, or `secret.arg("--flag=")`) rendered as the path the service reads it at, which binds it, or a built binary as the first element.
 
+### `AttestedProtocol`
+
+*alias*
+
+```python
+AttestedProtocol = Literal['tundravm', 'kbs']
+```
+
+Attested pull protocols accepted by `AttestedPull`.
+
 ### `Binding`
 
 *alias*
@@ -2615,6 +2775,16 @@ ProtectSystem = Literal['strict', 'full', 'yes', 'no']
 
 `ProtectSystem=`: `"strict"` mounts the whole file system read-only but the unit's own directories, `"full"` `/usr`, the boot loader and `/etc`, `"yes"` the first two, `"no"` none.
 
+### `PullSource`
+
+*alias*
+
+```python
+PullSource = AttestedPull | Vault | GcpSecretManager | AzureKeyVault | AwsSecretsManager
+```
+
+Any secret source that pulls a value from outside the guest.
+
 ### `Readied`
 
 *alias*
@@ -2682,6 +2852,16 @@ Sandbox = Hardening | Literal['static', 'jit', 'node', 'python', 'dotnet', 'rela
 
 What `hardening=` takes: a preset by name (`Hardening.preset(name)`, or `Hardening.relaxed()` for `"relaxed"`), or a `Hardening` with deviations.
 
+### `SecretSource`
+
+*alias*
+
+```python
+SecretSource = OperatorPush | PullSource | SecretBinding
+```
+
+Any delivery source a `Secret` accepts in `source=`.
+
 ### `Severity`
 
 *alias*
@@ -2747,7 +2927,17 @@ A relation target: a unit name (`"tdxs.socket"`) or a ref to a unit declaration.
 *alias*
 
 ```python
-Unlock = OperatorKey | TpmSeal | BrokerKey
+Unlock = OperatorKey | TpmSeal | AttestedPull
 ```
 
 How a `Volume`'s LUKS2 key arrives.
+
+### `VaultAuth`
+
+*alias*
+
+```python
+VaultAuth = Literal['tdx', 'gcp', 'azure', 'aws']
+```
+
+Authentication methods accepted by `Vault`.

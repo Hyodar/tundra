@@ -1390,8 +1390,28 @@ _REGISTRY: tuple[Rule, ...] = (
         "Google's hypervisor), so the platform, not an attested release, decides who opens "
         "it; today's key-gen binds no PCR.",
         "Unlock it with OperatorKey() (an operator sends the key after attesting the "
-        "instance) or BrokerKey(url, audience=...) (a key broker does); keep TpmSeal(...) "
+        "instance) or AttestedPull(url, audience=...) (a key broker does); keep TpmSeal(...) "
         "when that platform's vTPM is a boundary you accept.",
+    ),
+    Rule(
+        "secret-source-target-gap",
+        "warning",
+        "A Secret lists only cloud-specific pull sources (GcpSecretManager, AzureKeyVault, "
+        "AwsSecretsManager, or Vault with cloud auth) and none covers one of the image's "
+        "targets=, so that target has no source that can deliver the secret at boot.",
+        "Add a source for the uncovered target, add a cloud-agnostic source "
+        "(OperatorPush(), AttestedPull(url, audience=...), or Vault(url, auth='tdx')), "
+        "or narrow Image(targets=[...]).",
+    ),
+    Rule(
+        "secret-imds-trust",
+        "info",
+        "A Secret pulls through a cloud instance-metadata identity source "
+        "(GcpSecretManager, AzureKeyVault, AwsSecretsManager, or Vault with cloud auth), "
+        "so secret release trusts the cloud platform rather than a hardware TDX quote.",
+        "Use AttestedPull(url, audience=...) or Vault(url, auth='tdx') to gate release on "
+        "hardware TDX attestation; keep the cloud source when platform identity is a "
+        "boundary you accept.",
     ),
     # ── components ──
     Rule(

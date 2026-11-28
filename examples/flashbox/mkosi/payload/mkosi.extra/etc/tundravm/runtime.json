@@ -9,7 +9,11 @@
       "location": "/run/tundravm/credentials/metrics-aws",
       "name": "metrics-aws",
       "required": true,
-      "source": null,
+      "sources": [
+        {
+          "kind": "operator-push"
+        }
+      ],
       "units": [
         "metrics-export.service"
       ]

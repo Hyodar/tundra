@@ -3,7 +3,7 @@
 An image's :class:`~tundravm.storage.Volume`, :class:`~tundravm.secrets.Secret` and ingress
 values become the declarations the tools and systemd already understand:
 
-- a volume is a ``Key`` (``key-gen``: a FIFO for ``OperatorKey``/``BrokerKey``, a
+- a volume is a ``Key`` (``key-gen``: a FIFO for ``OperatorKey``/``AttestedPull``, a
   vTPM-persisted random key for ``TpmSeal``) and a LUKS2 ``Disk`` (``disk-setup``, found
   by its ``/dev/disk/by-id/`` name, formatted only while uninitialised), plus a boot step
   that creates the directories services bind, owned by them; on Azure a udev rule gives
@@ -50,19 +50,22 @@ from tundravm.declarative import model as dm
 from tundravm.declarative import utils as du
 from tundravm.declarative.systemd import Dynamic, Hardening, Root
 from tundravm.errors import ValidationError
+from tundravm.models import HostsEntry
 
 from ._component import Component, composed
 from ._ingress import TLS, AttestedTLS
 from ._secrets import (
     GENERATED_DIRECTORY,
     RUNTIME_DIRECTORY,
-    BrokerKey,
+    AttestedPull,
     GeneratedKey,
+    PullSource,
     Secret,
+    SecretBinding,
 )
 from ._service import Service
 from ._storage import TPM_PLATFORMS, OperatorKey, TpmSeal, Volume, VolumeDirectory
-from ._values import MANAGEMENT_PORT
+from ._values import MANAGEMENT_PORT, Egress
 
 if TYPE_CHECKING:
     from tundravm.components.container import Container
@@ -71,6 +74,9 @@ __all__ = [
     "CONTROL_PLANE",
     "RUNTIME_FRAGMENT",
     "RUNTIME_MANIFEST",
+    "SECRETS_PULL_CONFIG",
+    "SECRETS_PULL_HOSTS",
+    "SECRET_FETCH_USER",
     "Reads",
     "Runtime",
     "RuntimeFragment",
@@ -86,6 +92,15 @@ __all__ = [
 
 RUNTIME_MANIFEST = "/etc/tundravm/runtime.json"
 """What the image needs at run time, for the tools that deliver it."""
+
+SECRETS_PULL_CONFIG = "/etc/tundravm/secrets-pull.json"
+"""Declarative manifest of pull-delivered secrets and volumes for the in-guest fetcher."""
+
+SECRETS_PULL_HOSTS = "secrets-pull-proxy"
+"""The ``Hosts`` declaration mapping secret-pull proxy names to fixed addresses."""
+
+SECRET_FETCH_USER = "secret-fetch"
+"""Dedicated system user whose sockets are permitted to reach configured secret pull sources."""
 
 CONTROL_PLANE = "tundravm"
 """The ``Secrets`` block that is the control plane: the attested endpoint."""
@@ -436,15 +451,60 @@ class Runtime:
 
     @property
     def control_plane(self) -> bool:
-        """Whether the image runs the attested endpoint: a secret, a volume an operator
-        unlocks, an attested TLS ingress whose certificate its quotes bind, or firewall
-        modes to switch."""
+        """Whether the image runs the attested endpoint: an operator-pushed secret, a
+        volume an operator or broker unlocks, an attested TLS ingress whose certificate
+        its quotes bind, or firewall modes to switch."""
         return (
-            bool(self.secrets)
+            any(secret.allows_push for secret in self.secrets)
             or bool(self.attested)
             or self.switchable
-            or any(isinstance(volume.unlock, (OperatorKey, BrokerKey)) for volume in self.volumes)
+            or any(
+                isinstance(volume.unlock, (OperatorKey, AttestedPull)) for volume in self.volumes
+            )
         )
+
+    def pull_sources_of(self, secrets: Iterable[Secret]) -> tuple[PullSource | SecretBinding, ...]:
+        """Every distinct pull source referenced by *secrets* and by ``AttestedPull`` volumes."""
+        found: list[PullSource | SecretBinding] = []
+        for secret in secrets:
+            for source in secret.pull_sources:
+                if source not in found:
+                    found.append(source)
+        for volume in self.volumes:
+            if isinstance(volume.unlock, AttestedPull) and volume.unlock not in found:
+                found.append(volume.unlock)
+        return tuple(found)
+
+    def has_pull(self, secrets: Iterable[Secret]) -> bool:
+        """Whether *secrets* or any volume pulls from an external source."""
+        return bool(self.pull_sources_of(secrets))
+
+    def pull_egress(self, secrets: Iterable[Secret]) -> Egress | None:
+        """Combined egress required by the pull sources of *secrets* and ``AttestedPull``
+        volumes, or ``None`` when there are none."""
+        combined: Egress | None = None
+        for source in self.pull_sources_of(secrets):
+            part = source.egress()
+            combined = part if combined is None else combined | part
+        return combined
+
+    def pull_proxy_hosts(self, secrets: Iterable[Secret]) -> tuple[HostsEntry, ...]:
+        """``/etc/hosts`` entries required by TLS/passthrough proxies on pull sources."""
+        entries: list[HostsEntry] = []
+        for source in self.pull_sources_of(secrets):
+            for entry in source.proxy_hosts():
+                if entry not in entries:
+                    entries.append(entry)
+        return tuple(entries)
+
+    def pull_proxy_addresses(self) -> tuple[str, ...]:
+        """Fixed IP addresses of every proxy used by any pull source across the image."""
+        addresses: list[str] = []
+        for source in self.pull_sources_of(self.secrets):
+            proxy = source.proxy_value
+            if proxy is not None and proxy.address not in addresses:
+                addresses.append(proxy.address)
+        return tuple(addresses)
 
     @property
     def attested(self) -> tuple[AttestedTLS, ...]:
@@ -456,9 +516,25 @@ class Runtime:
             )
         )
 
+    def _profile_secrets(self, resolved: dm.Resolved) -> tuple[Secret, ...]:
+        """The secrets active in *resolved*, from its runtime manifest when present."""
+        manifest_file = next(
+            (
+                item
+                for item in resolved.items
+                if isinstance(item, dm.File) and item.path == RUNTIME_MANIFEST
+            ),
+            None,
+        )
+        if manifest_file is not None and isinstance(manifest_file.content, str):
+            payload = json.loads(manifest_file.content)
+            names = {entry["name"] for entry in payload.get("secrets", ())}
+            return tuple(secret for secret in self.secrets if secret.name in names)
+        return self.read.secrets
+
     def check(self, resolved: dm.Resolved) -> tuple[dm.Diagnostic, ...]:
-        """``volume-tpm-on-cloud``: a volume sealed to a cloud's vTPM, whose trust boundary
-        is the platform's, where an operator or a broker could release the key instead."""
+        """Runtime trust and portability diagnostics: ``volume-tpm-on-cloud``,
+        ``secret-source-target-gap`` and ``secret-imds-trust``."""
         found: list[dm.Diagnostic] = []
         for volume in self.volumes:
             unlock = volume.unlock
@@ -473,10 +549,44 @@ class Runtime:
                     subject=volume.name,
                     location=display_location(declared_at(volume)),
                     hint="To release the key only to an instance that attested, unlock it "
-                    "with OperatorKey() (an operator sends it each boot) or BrokerKey(url, "
+                    "with OperatorKey() (an operator sends it each boot) or AttestedPull(url, "
                     "audience=...) (a key broker does, unattended).",
                 )
             )
+        for secret in self._profile_secrets(resolved):
+            sources = secret.sources
+            if not any(source.platform is None for source in sources):
+                covered = {source.platform for source in sources if source.platform is not None}
+                missing = [target for target in resolved.targets if target not in covered]
+                if missing:
+                    found.append(
+                        dm.Diagnostic(
+                            "secret-source-target-gap",
+                            "warning",
+                            f"secret {secret.name!r} has no source for target(s) "
+                            f"{', '.join(missing)}",
+                            subject=secret.name,
+                            location=display_location(declared_at(secret)),
+                            hint="Add a source for the uncovered target, add a cloud-agnostic "
+                            "source (OperatorPush(), AttestedPull(url, audience=...) or "
+                            "Vault(url, auth='tdx')), or narrow Image(targets=[...]).",
+                        )
+                    )
+            imds = [source for source in sources if source.uses_imds]
+            if imds:
+                kinds = ", ".join(dict.fromkeys(str(source.manifest()["kind"]) for source in imds))
+                found.append(
+                    dm.Diagnostic(
+                        "secret-imds-trust",
+                        "info",
+                        f"secret {secret.name!r} pulls through cloud metadata identity ({kinds}), "
+                        "which trusts the cloud platform rather than a hardware TDX quote",
+                        subject=secret.name,
+                        location=display_location(declared_at(secret)),
+                        hint="To gate release on hardware TDX attestation, use "
+                        "AttestedPull(url, audience=...) or Vault(url, auth='tdx').",
+                    )
+                )
         return tuple(found)
 
     # ── Per service ──────────────────────────────────────────────────
@@ -547,6 +657,15 @@ class Runtime:
         found.extend(_generate(item) for item in self.generated())
         if self.control_plane:
             found.extend(self.delivery())
+        found.extend(self.waits_for(self.read.secrets))
+        if self.has_pull(self.secrets):
+            found.append(dm.User(SECRET_FETCH_USER, system=True))
+        pull_cfg = self.pull_config(self.read)
+        if pull_cfg is not None:
+            found.append(dm.File(SECRETS_PULL_CONFIG, pull_cfg))
+        pull_hosts = self.pull_proxy_hosts(self.read.secrets)
+        if pull_hosts:
+            found.append(dm.Hosts(SECRETS_PULL_HOSTS, pull_hosts))
         if self.attested:
             found.append(dm.File(attested_tls.SCRIPT_PATH, attested_tls.SCRIPT, mode=0o755))
         for way in self.ingress:
@@ -639,11 +758,11 @@ class Runtime:
             yield dataclasses.replace(self.ssh, from_delivery=self.root_delivery)
         else:
             yield SshAccess(from_delivery=True)
-        yield from self.waits_for(self.read.secrets)
 
     def entries(self, secrets: Iterable[Secret]) -> tuple[dm.Secret, ...]:
-        """The endpoint's entry of each of *secrets*: its credential file, and the
-        ``authorized_keys`` files of the logins and containers it is the keys of."""
+        """The endpoint's entry of each operator-pushed secret in *secrets*: its credential
+        file, and the ``authorized_keys`` files of the logins and containers it is the keys
+        of."""
         return tuple(
             dm.Secret(
                 secret.name,
@@ -654,6 +773,7 @@ class Runtime:
                 required=secret.required,
             )
             for secret in secrets
+            if secret.allows_push
         )
 
     def waits_for(self, secrets: Iterable[Secret]) -> Iterator[dm.Task]:
@@ -666,32 +786,86 @@ class Runtime:
                     f"until [ -e {shlex.quote(secret.location)} ]; do sleep 1; done",
                 )
 
+    def pull_config(self, read: Reads) -> str | None:
+        """``/etc/tundravm/secrets-pull.json`` for the profile reading *read*, or ``None``
+        when nothing pulls."""
+        if not self.has_pull(read.secrets):
+            return None
+        secrets = [
+            {
+                "name": secret.name,
+                "required": secret.required,
+                "location": secret.location,
+                "allows_push": secret.allows_push,
+                "key_files": [p for s, p in self.key_files if s == secret.name],
+                "sources": [source.manifest() for source in secret.pull_sources],
+            }
+            for secret in read.secrets
+            if secret.pull_sources
+        ]
+        volumes = [
+            {
+                "name": volume.name,
+                "pipe": volume.pipe,
+                "source": volume.unlock.manifest(),
+            }
+            for volume in self.volumes
+            if isinstance(volume.unlock, AttestedPull)
+        ]
+        payload: dict[str, object] = {"schema": 1, "secrets": secrets}
+        if volumes:
+            payload["volumes"] = volumes
+        return json.dumps(payload, indent=2, sort_keys=True) + "\n"
+
     def changes(
         self, parent: Reads, own: Reads, local: tuple[bool, bool] = (False, False)
-    ) -> tuple[tuple[dm.Edit | dm.Remove, ...], tuple[dm.Task, ...]]:
+    ) -> tuple[tuple[dm.Edit | dm.Remove, ...], tuple[dm.Declaration, ...]]:
         """What turns a profile's runtime from the one that reads *parent* into the one that
         reads *own* (*local*: whether each is a development one): the edits of the
-        endpoint's entries, of its terminal for the owner login's key and of the manifest,
-        the removal of each wait it no longer needs, and the waits it adds."""
+        endpoint's entries, of its terminal for the owner login's key, of the manifests and
+        pull hosts, the removal of each wait it no longer needs, and the declarations it
+        adds."""
         terminal = self.terminal(local[1])
-        if not self.control_plane or (parent == own and terminal == self.terminal(local[0])):
+        if parent == own and terminal == self.terminal(local[0]):
             return (), ()
         found: list[dm.Edit | dm.Remove] = []
-        fields: dict[str, object] = {}
-        entries = self.entries(own.secrets)
-        if entries != self.entries(parent.secrets):
-            fields["entries"] = entries
-        if terminal != self.terminal(local[0]):
-            fields["ssh_terminal"] = terminal
-        if fields:
-            found.append(dm.Secrets.ref(CONTROL_PLANE).edit(**fields))
-        manifest = self.manifest(own)
-        if manifest != self.manifest(parent):
-            found.append(dm.File.ref(RUNTIME_MANIFEST).edit(content=manifest))
+        added: list[dm.Declaration] = []
+        if self.control_plane:
+            fields: dict[str, object] = {}
+            entries = self.entries(own.secrets)
+            if entries != self.entries(parent.secrets):
+                fields["entries"] = entries
+            if terminal != self.terminal(local[0]):
+                fields["ssh_terminal"] = terminal
+            if fields:
+                found.append(dm.Secrets.ref(CONTROL_PLANE).edit(**fields))
+        if self.volumes or self.secrets or self.ingress:
+            manifest = self.manifest(own)
+            if manifest != self.manifest(parent):
+                found.append(dm.File.ref(RUNTIME_MANIFEST).edit(content=manifest))
+        before_pull = self.pull_config(parent)
+        after_pull = self.pull_config(own)
+        if before_pull != after_pull:
+            if before_pull is None and after_pull is not None:
+                added.append(dm.File(SECRETS_PULL_CONFIG, after_pull))
+            elif before_pull is not None and after_pull is None:
+                found.append(dm.File.ref(SECRETS_PULL_CONFIG).remove())
+            elif after_pull is not None:
+                found.append(dm.File.ref(SECRETS_PULL_CONFIG).edit(content=after_pull))
+        before_hosts = self.pull_proxy_hosts(parent.secrets)
+        after_hosts = self.pull_proxy_hosts(own.secrets)
+        if before_hosts != after_hosts:
+            if not before_hosts:
+                added.append(dm.Hosts(SECRETS_PULL_HOSTS, after_hosts))
+            elif not after_hosts:
+                found.append(dm.Hosts.ref(SECRETS_PULL_HOSTS).remove())
+            else:
+                found.append(dm.Hosts.ref(SECRETS_PULL_HOSTS).edit(entries=after_hosts))
         before = {task.name: task for task in self.waits_for(parent.secrets)}
         after = {task.name: task for task in self.waits_for(own.secrets)}
         found.extend(task.ref.remove() for name, task in before.items() if name not in after)
-        return tuple(found), tuple(task for name, task in after.items() if name not in before)
+        added.extend(task for name, task in after.items() if name not in before)
+        return tuple(found), tuple(added)
 
     def relay(self, way: AttestedTLS | TLS) -> Iterator[dm.Declaration]:
         """The TLS listener relaying *way*'s port to its upstream, started once the
@@ -765,7 +939,7 @@ class Runtime:
                 "name": secret.name,
                 "required": secret.required,
                 "location": secret.location,
-                "source": None if secret.source is None else secret.source.manifest(),
+                "sources": [source.manifest() for source in secret.sources],
                 "units": sorted(set(bound.get(secret.name, []))),
             }
             for secret in read.secrets

@@ -1928,13 +1928,17 @@ class Key(Declared):
             raise _fail(
                 self,
                 f"key {self.name!r}: the pipe strategy requires pipe=.",
-                hint="Pass the volume's unlock= as OperatorKey(), BrokerKey(...) or TpmSeal(...).",
+                hint=(
+                    "Pass the volume's unlock= as OperatorKey(), AttestedPull(...) or TpmSeal(...)."
+                ),
             )
         if self.strategy != "pipe" and self.pipe is not None:
             raise _fail(
                 self,
                 f"key {self.name!r}: pipe= is only valid with strategy='pipe'.",
-                hint="Pass the volume's unlock= as OperatorKey(), BrokerKey(...) or TpmSeal(...).",
+                hint=(
+                    "Pass the volume's unlock= as OperatorKey(), AttestedPull(...) or TpmSeal(...)."
+                ),
             )
         if self.pipe is not None:
             _require_absolute(self, self.pipe, "pipe")
@@ -2008,7 +2012,7 @@ class Disk(Declared):
                 raise _fail(
                     self,
                     f"disk {self.name!r}: a plain disk cannot set mapper=.",
-                    hint="Give the volume unlock=OperatorKey(), BrokerKey(...) or TpmSeal(...).",
+                    hint="Give the volume unlock=OperatorKey(), AttestedPull(...) or TpmSeal(...).",
                 )
         _require_choice(
             self, self.format, ("always", "on_initialize", "on_fail", "never"), "format"
@@ -3250,14 +3254,16 @@ class Firewall(Declared):
                     f"egress rule {rule!r} is not an EgressRule.",
                     hint="Egress(ports=[TCP(443)], hosts=[...])",
                 )
-        if self.egress == "unfiltered" and self.egress_rules:
+        if self.egress == "unfiltered" and any(
+            rule.host not in CLOUD_METADATA for rule in self.egress_rules
+        ):
             raise _fail(
                 self,
                 "egress_rules need egress='filter'; nothing is filtered outbound without it.",
                 hint="Pass egress='filter' to drop the outbound traffic no rule accepts.",
             )
         for rule in self.egress_rules:
-            if rule.host in CLOUD_METADATA:
+            if rule.host in CLOUD_METADATA and rule.user is None:
                 raise _fail(
                     self,
                     f"egress rule to {rule.host} opens the cloud metadata server to the whole "

@@ -39,7 +39,16 @@ from ._image import Image, Profile
 from ._ingress import TLS, AttestedTLS
 from ._lower import recipe_of
 from ._rootfs import RootFS
-from ._secrets import BrokerKey, Secret
+from ._secrets import (
+    AttestedPull,
+    AwsSecretsManager,
+    AzureKeyVault,
+    GcpSecretManager,
+    OperatorPush,
+    Secret,
+    SecretBinding,
+    Vault,
+)
 from ._service import Service
 from ._storage import OperatorKey, TpmSeal, Volume, VolumeDirectory
 from ._values import (
@@ -70,9 +79,11 @@ __all__ = [
     "TLS",
     "UDP",
     "AptRepository",
+    "AttestedPull",
     "AttestedTLS",
+    "AwsSecretsManager",
+    "AzureKeyVault",
     "BootReady",
-    "BrokerKey",
     "Build",
     "Calendar",
     "CargoBinary",
@@ -87,6 +98,7 @@ __all__ = [
     "Endpoint",
     "Every",
     "File",
+    "GcpSecretManager",
     "Git",
     "GoBinary",
     "Group",
@@ -102,12 +114,14 @@ __all__ = [
     "Mkosi",
     "Notify",
     "OperatorKey",
+    "OperatorPush",
     "Package",
     "Profile",
     "Resolved",
     "Resources",
     "RootFS",
     "Secret",
+    "SecretBinding",
     "Service",
     "ServiceReady",
     "ServiceRef",
@@ -117,6 +131,7 @@ __all__ = [
     "TpmSeal",
     "Tree",
     "User",
+    "Vault",
     "Volume",
     "VolumeDirectory",
     "build",

@@ -1,16 +1,41 @@
 """Secrets: values an image needs at run time and never contains.
 
-``Secret("jwt")`` is delivered after attestation (``tundravm secrets deliver INSTANCE
-jwt=@jwt.txt``) and read as a systemd credential: ``Service(credentials=[jwt])``.
-:class:`Credential` is a credential loaded from a file in the image, and
-``GeneratedKey("jwt")`` (or ``.hex``, ``.base64``, ``.raw``, ``.ed25519``, ``.ecdsa``,
-``.rsa``) a key or secret the image generates fresh on tmpfs at boot;
+``Secret("jwt")`` is delivered after attestation (by default pushed via
+``tundravm secrets deliver INSTANCE jwt=@jwt.txt``, :class:`OperatorPush`, or pulled via
+:class:`AttestedPull`, :class:`Vault`, :class:`GcpSecretManager`, :class:`AzureKeyVault`
+or :class:`AwsSecretsManager`) and read as a systemd credential:
+``Service(credentials=[jwt])``. :class:`Credential` is a credential loaded from a file in
+the image, and ``GeneratedKey("jwt")`` (or ``.hex``, ``.base64``, ``.raw``, ``.ed25519``,
+``.ecdsa``, ``.rsa``) a key or secret the image generates fresh on tmpfs at boot;
 :class:`InstanceKey` is this boot's secp256k1 key, which every image generates.
 """
 
 from __future__ import annotations
 
-from tundravm._image._secrets import GeneratedKey, InstanceKey, Secret
+from tundravm._image._secrets import (
+    AttestedPull,
+    AwsSecretsManager,
+    AzureKeyVault,
+    GcpSecretManager,
+    GeneratedKey,
+    InstanceKey,
+    OperatorPush,
+    Secret,
+    SecretBinding,
+    Vault,
+)
 from tundravm._image._values import Credential
 
-__all__ = ["Credential", "GeneratedKey", "InstanceKey", "Secret"]
+__all__ = [
+    "AttestedPull",
+    "AwsSecretsManager",
+    "AzureKeyVault",
+    "Credential",
+    "GcpSecretManager",
+    "GeneratedKey",
+    "InstanceKey",
+    "OperatorPush",
+    "Secret",
+    "SecretBinding",
+    "Vault",
+]

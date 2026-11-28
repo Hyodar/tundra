@@ -1,39 +1,54 @@
-"""Delivered secrets: :class:`Secret` requirements and the :class:`BrokerKey` that may
-release them; :class:`GeneratedKey` values the image generates at boot instead.
+"""Delivered secrets: :class:`Secret` requirements and the :data:`SecretSource` providers
+that may supply them; :class:`GeneratedKey` values the image generates at boot instead.
 
 A secret is a requirement of the image, never a value in it: the value arrives at run
 time in ``/run/tundravm/credentials/<name>`` and a service reads it as a systemd
-credential. Plan section 6.3 is the contract: the attested endpoint writes the file on a
-TLS session whose key a fresh quote bound, and its config records the requirement in the
-image.
+credential. By default an operator delivers it over the attested endpoint
+(:class:`OperatorPush`); a secret may instead (or also) pull from a hardware-attested
+broker (:class:`AttestedPull`), HashiCorp Vault (:class:`Vault`), or a cloud secret
+manager (:class:`GcpSecretManager`, :class:`AzureKeyVault`, :class:`AwsSecretsManager`).
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import KW_ONLY, dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+from urllib.parse import urlsplit
 
 from tundravm._location import Located
 from tundravm._modules import instance_key
 from tundravm.errors import ValidationError
+from tundravm.models import HostsEntry
 
 from ._component import BootReady
-from ._values import Credential
+from ._values import Credential, Egress, egress_host
+
+if TYPE_CHECKING:
+    from tundravm.components._observability import Proxy
 
 __all__ = [
     "CREDENTIALS_DIRECTORY",
     "CREDENTIAL_REFERENCE",
     "GENERATED_DIRECTORY",
     "RUNTIME_DIRECTORY",
-    "BrokerKey",
+    "AttestedPull",
+    "AwsSecretsManager",
+    "AzureKeyVault",
     "CredentialArg",
     "EcdsaCurve",
+    "GcpSecretManager",
     "GeneratedKey",
     "GeneratedKeyMethod",
     "InstanceKey",
+    "OperatorPush",
+    "PullSource",
     "RsaBits",
     "Secret",
+    "SecretBinding",
+    "SecretSource",
+    "Vault",
     "credential_wait_unit",
 ]
 
@@ -46,10 +61,21 @@ type EcdsaCurve = Literal["p256", "p384", "secp256k1"]
 type RsaBits = Literal[2048, 3072, 4096]
 """Key sizes accepted by :meth:`GeneratedKey.rsa`."""
 
+type AttestedProtocol = Literal["tundravm", "kbs"]
+"""Attested pull protocols accepted by :class:`AttestedPull`."""
+
+type VaultAuth = Literal["tdx", "gcp", "azure", "aws"]
+"""Authentication methods accepted by :class:`Vault`."""
+
+type CloudPlatform = Literal["gcp", "azure", "aws"]
+"""Cloud platforms whose instance metadata identity a pull source can rely on."""
+
 _SYMMETRIC_METHODS = ("hex", "base64", "raw")
 _ALL_METHODS = (*_SYMMETRIC_METHODS, "ed25519", "ecdsa", "rsa")
 _ECDSA_CURVES = ("p256", "p384", "secp256k1")
 _RSA_BITS = (2048, 3072, 4096)
+_ATTESTED_PROTOCOLS = ("tundravm", "kbs")
+_VAULT_AUTHS = ("tdx", "gcp", "azure", "aws")
 
 RUNTIME_DIRECTORY = "/run/tundravm"
 """The root-owned tmpfs directory the runtime contracts write into (plan section 6.3)."""
@@ -66,6 +92,8 @@ CREDENTIAL_REFERENCE = re.compile(r"\$\{CREDENTIALS_DIRECTORY\}/([A-Za-z0-9_.-]+
 ``${CREDENTIALS_DIRECTORY}`` plus the credential name."""
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,62}")
+_PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+_REGION = re.compile(r"[a-z0-9][a-z0-9-]{1,31}")
 
 
 def credential_wait_unit(name: str) -> str:
@@ -73,46 +101,568 @@ def credential_wait_unit(name: str) -> str:
     return f"credential-{name}.service"
 
 
-@dataclass(frozen=True, slots=True)
-class BrokerKey(Located):
-    """A key broker that releases a value after it has verified this image's attestation,
-    to the *audience* its policy names, over the protocol ``tundravm secrets deliver``
-    speaks (plan section 6.3). The image's half is a pull client, which gate 3 builds in
-    tools/, so today the image records *url* and *audience* in its runtime manifest and
-    waits for the value exactly as it waits for an operator's delivery. Until the client
-    lands the value never arrives unattended, but an operator can stand in for the broker
-    over the attested endpoint.
+def _check_https_url(owner: str, url: object, *, example: str) -> None:
+    if not isinstance(url, str) or not url.startswith("https://"):
+        raise ValidationError(
+            f"{owner}: url {url!r} must be an https:// URL.",
+            hint=f"Pass an authenticated https:// URL: {example}.",
+        )
+    if any(c.isspace() or c in "'\"" for c in url):
+        raise ValidationError(
+            f"{owner}: url {url!r} must be one word without quotes.",
+            hint=f"Pass the URL alone: {example}.",
+        )
+    try:
+        parts = urlsplit(url)
+        valid = bool(parts.hostname) and parts.port != 0
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValidationError(
+            f"{owner}: url {url!r} names no host, or a port outside 1..65535.",
+            hint=f"Pass a valid https:// URL: {example}.",
+        )
 
-    ``Volume(unlock=BrokerKey(url, audience=...))`` unlocks a volume with the key the
-    broker releases, for unattended fleets; ``Secret(name, source=BrokerKey(...))``
-    takes a secret from it instead of from an operator.
+
+def _url_destination(url: str) -> str:
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    port = parts.port or 443
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def _resolve_proxy(owner: object, proxy: object, url: str) -> Proxy | None:
+    if proxy is None:
+        return None
+    from tundravm.components._observability import Proxy, _as_proxy
+
+    kind = type(owner).__name__
+    try:
+        resolved = _as_proxy(owner, proxy)
+    except ValidationError as exc:
+        raise ValidationError(
+            str(exc.args[0]).replace("Observability:", f"{kind}:"),
+            hint=exc.hint,
+        ) from None
+    assert isinstance(resolved, Proxy)
+    if resolved.relay:
+        parts = urlsplit(url)
+        port = parts.port or 443
+        _, _, named = egress_host(owner, f"{parts.hostname}:{port}")
+        if parts.scheme != "https" or not named or port != resolved.port:
+            raise ValidationError(
+                f"{kind}: url {url!r} cannot go through the passthrough proxy at "
+                f"{resolved.endpoint}: it needs an https:// URL whose host is a name on "
+                f"port {resolved.port}.",
+                hint="Pass a named https:// URL on the passthrough proxy's port, or use "
+                "Proxy(address, port) for an HTTP CONNECT proxy.",
+            )
+    return resolved
+
+
+def _proxy_manifest(proxy: Proxy) -> dict[str, object]:
+    data: dict[str, object] = {"address": proxy.address, "port": proxy.port}
+    if proxy.tls_name is not None:
+        data["tls_name"] = proxy.tls_name
+    if proxy.relay:
+        data["relay"] = True
+    return data
+
+
+@dataclass(frozen=True, slots=True)
+class OperatorPush(Located):
+    """Operator-pushed delivery over the attested endpoint (``:8745``): the default source
+    for every :class:`Secret`.
+
+    After verifying the instance's TDX quote, an operator delivers the value with
+    ``tundravm secrets deliver INSTANCE NAME=@file``. Include ``OperatorPush()`` alongside
+    pull sources in ``Secret(name, source=[..., OperatorPush()])`` to keep operator push
+    available as a fallback or for local development.
+    """
+
+    @property
+    def platform(self) -> CloudPlatform | None:
+        return None
+
+    @property
+    def uses_tdx(self) -> bool:
+        return False
+
+    @property
+    def uses_imds(self) -> bool:
+        return False
+
+    @property
+    def proxy_value(self) -> Proxy | None:
+        return None
+
+    def egress(self) -> Egress | None:
+        return None
+
+    def proxy_hosts(self) -> tuple[HostsEntry, ...]:
+        return ()
+
+    def manifest(self) -> dict[str, object]:
+        """This source as the runtime manifest records it."""
+        return {"kind": "operator-push"}
+
+
+@dataclass(frozen=True, slots=True)
+class AttestedPull(Located):
+    """Hardware-attested pull from a key broker or attestation-verifying secret server.
+
+    The guest presents a fresh hardware TDX quote to *url* (for *audience*) and receives
+    the secret or LUKS2 volume key only when the broker's policy accepts the measurement.
+    Works identically on every TDX host (GCP, Azure, bare-metal, local TDX) without
+    trusting cloud instance metadata.
+
+    - *protocol*: ``"tundravm"`` (tundravm's quote-bound broker protocol, default) or
+      ``"kbs"`` (Confidential Containers Key Broker Service RCAR protocol).
+    - *proxy*: optional fixed-address ``Proxy`` or ``"IP:PORT"`` to reach *url* through
+      (the firewall allows the proxy address only, and blocks containers from it).
+
+    ``Volume(unlock=AttestedPull(url, audience=...))`` unlocks a volume unattended;
+    ``Secret(name, source=AttestedPull(...))`` (or ``source.secret("remote-name")``) pulls
+    a secret from it.
     """
 
     url: str
     _: KW_ONLY
     audience: str
+    protocol: AttestedProtocol = "tundravm"
+    proxy: Proxy | str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.url, str) or not self.url.startswith("https://"):
-            raise ValidationError(
-                f"BrokerKey: url {self.url!r} must be an https:// URL.",
-                hint="A broker releases keys over an authenticated channel: "
-                "BrokerKey('https://kbs.example', audience='prover').",
-            )
-        if any(c.isspace() for c in self.url):
-            raise ValidationError(
-                f"BrokerKey: url {self.url!r} must be one word.",
-                hint="Pass the broker's URL alone: BrokerKey('https://kbs.example', ...).",
-            )
+        _check_https_url(
+            "AttestedPull",
+            self.url,
+            example="AttestedPull('https://kbs.example', audience='prover')",
+        )
         if not isinstance(self.audience, str) or not self.audience or "\n" in self.audience:
             raise ValidationError(
-                "BrokerKey: audience must name who the broker releases to.",
+                "AttestedPull: audience must name who the broker releases to.",
                 hint="Pass audience='prover': the broker's policy names it.",
             )
+        if not isinstance(self.protocol, str) or self.protocol not in _ATTESTED_PROTOCOLS:
+            raise ValidationError(
+                f"AttestedPull: protocol={self.protocol!r} is not supported.",
+                hint="Pass protocol='tundravm' or protocol='kbs'.",
+            )
+        _resolve_proxy(self, self.proxy, self.url)
+
+    def secret(self, remote: str, *, field: str | None = None) -> SecretBinding:
+        """Bind a specific *remote* resource path (and optional JSON *field*) on this broker."""
+        return SecretBinding(self, remote, field=field)
+
+    @property
+    def platform(self) -> CloudPlatform | None:
+        return None
+
+    @property
+    def uses_tdx(self) -> bool:
+        return True
+
+    @property
+    def uses_imds(self) -> bool:
+        return False
+
+    @property
+    def proxy_value(self) -> Proxy | None:
+        return _resolve_proxy(self, self.proxy, self.url)
+
+    def egress(self) -> Egress:
+        proxy = self.proxy_value
+        dest = proxy.endpoint if proxy is not None else _url_destination(self.url)
+        return Egress(hosts=(dest,))
+
+    def proxy_hosts(self) -> tuple[HostsEntry, ...]:
+        proxy = self.proxy_value
+        return () if proxy is None else proxy.hosts((self.url,))
 
     def manifest(self) -> dict[str, object]:
-        """The broker as the runtime manifest records it."""
-        return {"kind": "broker-key", "url": self.url, "audience": self.audience}
+        """This source as the runtime and pull manifests record it."""
+        data: dict[str, object] = {
+            "kind": "attested-pull",
+            "url": self.url,
+            "audience": self.audience,
+            "protocol": self.protocol,
+        }
+        proxy = self.proxy_value
+        if proxy is not None:
+            data["proxy"] = _proxy_manifest(proxy)
+        return data
+
+
+@dataclass(frozen=True, slots=True)
+class Vault(Located):
+    """HashiCorp Vault / OpenBao KV secret source.
+
+    - *auth*: ``"tdx"`` (hardware TDX attestation plugin, cloud-agnostic, default) or a
+      cloud instance-identity auth backend (``"gcp"``, ``"azure"``, ``"aws"``).
+    - *role*: Vault auth role name (required when *auth* is a cloud method).
+    - *mount*: KV secrets engine mount path (default ``"secret"``).
+    - *auth_mount*: optional custom auth backend mount path (defaults to *auth*).
+    - *proxy*: optional fixed-address ``Proxy`` or ``"IP:PORT"`` to reach *url* through.
+    """
+
+    url: str
+    _: KW_ONLY
+    auth: VaultAuth = "tdx"
+    role: str | None = None
+    mount: str = "secret"
+    auth_mount: str | None = None
+    proxy: Proxy | str | None = None
+
+    def __post_init__(self) -> None:
+        _check_https_url(
+            "Vault",
+            self.url,
+            example="Vault('https://vault.example:8200', auth='tdx')",
+        )
+        if not isinstance(self.auth, str) or self.auth not in _VAULT_AUTHS:
+            raise ValidationError(
+                f"Vault: auth={self.auth!r} is not supported.",
+                hint=f"Pass one of {', '.join(repr(a) for a in _VAULT_AUTHS)}.",
+            )
+        if self.auth != "tdx" and (
+            not isinstance(self.role, str) or not self.role or "\n" in self.role
+        ):
+            raise ValidationError(
+                f"Vault: auth={self.auth!r} requires a non-empty role=.",
+                hint=f"Pass role='my-role': Vault(..., auth={self.auth!r}, role='my-role').",
+            )
+        if self.role is not None and (
+            not isinstance(self.role, str) or not self.role or "\n" in self.role
+        ):
+            raise ValidationError(
+                f"Vault: role={self.role!r} must be a non-empty single line.",
+                hint="Pass a Vault role name such as role='builder'.",
+            )
+        if (
+            not isinstance(self.mount, str)
+            or not self.mount
+            or self.mount.startswith("/")
+            or self.mount.endswith("/")
+            or ".." in self.mount.split("/")
+            or any(c.isspace() for c in self.mount)
+        ):
+            raise ValidationError(
+                f"Vault: mount={self.mount!r} is not a valid KV mount path.",
+                hint="Pass a relative mount path such as mount='secret' or mount='kv/prod'.",
+            )
+        if self.auth_mount is not None and (
+            not isinstance(self.auth_mount, str)
+            or not self.auth_mount
+            or self.auth_mount.startswith("/")
+            or self.auth_mount.endswith("/")
+            or ".." in self.auth_mount.split("/")
+            or any(c.isspace() for c in self.auth_mount)
+        ):
+            raise ValidationError(
+                f"Vault: auth_mount={self.auth_mount!r} is not a valid auth mount path.",
+                hint="Pass a relative auth mount path such as auth_mount='gcp-prod'.",
+            )
+        _resolve_proxy(self, self.proxy, self.url)
+
+    def secret(self, remote: str, *, field: str | None = None) -> SecretBinding:
+        """Bind a specific *remote* Vault path (and optional KV *field*)."""
+        return SecretBinding(self, remote, field=field)
+
+    @property
+    def platform(self) -> CloudPlatform | None:
+        return None if self.auth == "tdx" else self.auth
+
+    @property
+    def uses_tdx(self) -> bool:
+        return self.auth == "tdx"
+
+    @property
+    def uses_imds(self) -> bool:
+        return self.auth != "tdx"
+
+    @property
+    def proxy_value(self) -> Proxy | None:
+        return _resolve_proxy(self, self.proxy, self.url)
+
+    def egress(self) -> Egress:
+        proxy = self.proxy_value
+        dest = proxy.endpoint if proxy is not None else _url_destination(self.url)
+        return Egress(hosts=(dest,), metadata=self.uses_imds)
+
+    def proxy_hosts(self) -> tuple[HostsEntry, ...]:
+        proxy = self.proxy_value
+        return () if proxy is None else proxy.hosts((self.url,))
+
+    def manifest(self) -> dict[str, object]:
+        data: dict[str, object] = {
+            "kind": "vault",
+            "url": self.url,
+            "auth": self.auth,
+            "mount": self.mount,
+        }
+        if self.role is not None:
+            data["role"] = self.role
+        if self.auth_mount is not None:
+            data["auth_mount"] = self.auth_mount
+        proxy = self.proxy_value
+        if proxy is not None:
+            data["proxy"] = _proxy_manifest(proxy)
+        return data
+
+
+@dataclass(frozen=True, slots=True)
+class GcpSecretManager(Located):
+    """Google Cloud Secret Manager source, authenticated via the GCP instance metadata server.
+
+    - *project*: GCP project ID or number; when omitted, discovered from instance metadata
+      at boot so the same image works across projects.
+    - *version*: secret version (default ``"latest"``).
+
+    Trust boundary: relies on GCP IMDS service-account tokens rather than hardware TDX
+    attestation. Combine with other sources in ``Secret(name, source=[...])`` to keep one
+    image portable across clouds.
+    """
+
+    project: str | None = None
+    _: KW_ONLY
+    version: str = "latest"
+
+    def __post_init__(self) -> None:
+        if self.project is not None and (
+            not isinstance(self.project, str) or not _PROJECT.fullmatch(self.project)
+        ):
+            raise ValidationError(
+                f"GcpSecretManager: project={self.project!r} is not a GCP project ID.",
+                hint="Pass a project ID such as project='my-project', or omit it to detect "
+                "the project from GCP metadata.",
+            )
+        if not isinstance(self.version, str) or (
+            self.version != "latest" and (not self.version.isdigit() or int(self.version) <= 0)
+        ):
+            raise ValidationError(
+                f"GcpSecretManager: version={self.version!r} must be 'latest' or a positive "
+                "version number.",
+                hint="Leave version='latest' or pass a numeric version string like '3'.",
+            )
+
+    def secret(self, remote: str, *, field: str | None = None) -> SecretBinding:
+        """Bind a specific *remote* GCP secret name (and optional JSON *field*)."""
+        return SecretBinding(self, remote, field=field)
+
+    @property
+    def platform(self) -> CloudPlatform:
+        return "gcp"
+
+    @property
+    def uses_tdx(self) -> bool:
+        return False
+
+    @property
+    def uses_imds(self) -> bool:
+        return True
+
+    @property
+    def proxy_value(self) -> Proxy | None:
+        return None
+
+    def egress(self) -> Egress:
+        return Egress(hosts=("secretmanager.googleapis.com:443",), metadata=True)
+
+    def proxy_hosts(self) -> tuple[HostsEntry, ...]:
+        return ()
+
+    def manifest(self) -> dict[str, object]:
+        data: dict[str, object] = {"kind": "gcp-secret-manager", "version": self.version}
+        if self.project is not None:
+            data["project"] = self.project
+        return data
+
+
+@dataclass(frozen=True, slots=True)
+class AzureKeyVault(Located):
+    """Azure Key Vault secret source, authenticated via Azure IMDS managed identity.
+
+    - *url*: the Key Vault HTTPS URL (e.g. ``"https://my-vault.vault.azure.net"``).
+
+    Trust boundary: relies on Azure IMDS managed-identity tokens rather than hardware TDX
+    attestation. Combine with other sources in ``Secret(name, source=[...])`` to keep one
+    image portable across clouds.
+    """
+
+    url: str
+
+    def __post_init__(self) -> None:
+        _check_https_url(
+            "AzureKeyVault",
+            self.url,
+            example="AzureKeyVault('https://my-vault.vault.azure.net')",
+        )
+
+    def secret(self, remote: str, *, field: str | None = None) -> SecretBinding:
+        """Bind a specific *remote* Azure Key Vault secret name (and optional JSON *field*)."""
+        return SecretBinding(self, remote, field=field)
+
+    @property
+    def platform(self) -> CloudPlatform:
+        return "azure"
+
+    @property
+    def uses_tdx(self) -> bool:
+        return False
+
+    @property
+    def uses_imds(self) -> bool:
+        return True
+
+    @property
+    def proxy_value(self) -> Proxy | None:
+        return None
+
+    def egress(self) -> Egress:
+        return Egress(hosts=(_url_destination(self.url),), metadata=True)
+
+    def proxy_hosts(self) -> tuple[HostsEntry, ...]:
+        return ()
+
+    def manifest(self) -> dict[str, object]:
+        return {"kind": "azure-key-vault", "url": self.url}
+
+
+@dataclass(frozen=True, slots=True)
+class AwsSecretsManager(Located):
+    """AWS Secrets Manager source, authenticated via EC2 IMDSv2 IAM role credentials.
+
+    - *region*: AWS region of the Secrets Manager endpoint (e.g. ``"us-east-1"``).
+
+    Trust boundary: relies on AWS IMDSv2 role credentials rather than hardware TDX
+    attestation. Combine with other sources in ``Secret(name, source=[...])`` to keep one
+    image portable across clouds.
+    """
+
+    _: KW_ONLY
+    region: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.region, str) or not _REGION.fullmatch(self.region):
+            raise ValidationError(
+                f"AwsSecretsManager: region={self.region!r} is not an AWS region.",
+                hint="Pass an AWS region such as AwsSecretsManager(region='us-east-1').",
+            )
+
+    def secret(self, remote: str, *, field: str | None = None) -> SecretBinding:
+        """Bind a specific *remote* AWS secret ID/ARN (and optional JSON *field*)."""
+        return SecretBinding(self, remote, field=field)
+
+    @property
+    def platform(self) -> CloudPlatform:
+        return "aws"
+
+    @property
+    def uses_tdx(self) -> bool:
+        return False
+
+    @property
+    def uses_imds(self) -> bool:
+        return True
+
+    @property
+    def proxy_value(self) -> Proxy | None:
+        return None
+
+    def egress(self) -> Egress:
+        return Egress(
+            hosts=(f"secretsmanager.{self.region}.amazonaws.com:443",),
+            metadata=True,
+        )
+
+    def proxy_hosts(self) -> tuple[HostsEntry, ...]:
+        return ()
+
+    def manifest(self) -> dict[str, object]:
+        return {"kind": "aws-secrets-manager", "region": self.region}
+
+
+type PullSource = AttestedPull | Vault | GcpSecretManager | AzureKeyVault | AwsSecretsManager
+"""Any secret source that pulls a value from outside the guest."""
+
+_PULL_SOURCE_TYPES = (
+    AttestedPull,
+    Vault,
+    GcpSecretManager,
+    AzureKeyVault,
+    AwsSecretsManager,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SecretBinding(Located):
+    """A pull source bound to a specific *remote* path or secret name (and optional JSON
+    *field*), created via ``source.secret("remote-name", field=...)`` when the remote
+    identifier differs from the guest :class:`Secret` name."""
+
+    source: PullSource
+    remote: str
+    _: KW_ONLY
+    field: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.source, _PULL_SOURCE_TYPES):
+            raise ValidationError(
+                f"SecretBinding: source {self.source!r} is not a pull secret source.",
+                hint="Use source.secret('remote-name') on AttestedPull, Vault, "
+                "GcpSecretManager, AzureKeyVault or AwsSecretsManager.",
+            )
+        if (
+            not isinstance(self.remote, str)
+            or not self.remote
+            or any(c.isspace() for c in self.remote)
+        ):
+            raise ValidationError(
+                f"SecretBinding: remote={self.remote!r} must be a non-empty single word.",
+                hint="Pass the remote secret name or path, e.g. source.secret('prod/db-url').",
+            )
+        if self.field is not None and (
+            not isinstance(self.field, str) or not self.field or "\n" in self.field
+        ):
+            raise ValidationError(
+                f"SecretBinding: field={self.field!r} must be a non-empty single line.",
+                hint="Pass the JSON key name inside the secret, e.g. field='password'.",
+            )
+
+    @property
+    def platform(self) -> CloudPlatform | None:
+        return self.source.platform
+
+    @property
+    def uses_tdx(self) -> bool:
+        return self.source.uses_tdx
+
+    @property
+    def uses_imds(self) -> bool:
+        return self.source.uses_imds
+
+    @property
+    def proxy_value(self) -> Proxy | None:
+        return self.source.proxy_value
+
+    def egress(self) -> Egress:
+        return self.source.egress()
+
+    def proxy_hosts(self) -> tuple[HostsEntry, ...]:
+        return self.source.proxy_hosts()
+
+    def manifest(self) -> dict[str, object]:
+        data = self.source.manifest()
+        data["remote"] = self.remote
+        if self.field is not None:
+            data["field"] = self.field
+        return data
+
+
+type SecretSource = OperatorPush | PullSource | SecretBinding
+"""Any delivery source a :class:`Secret` accepts in ``source=``."""
+
+_SECRET_SOURCE_TYPES = (OperatorPush, *_PULL_SOURCE_TYPES, SecretBinding)
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,24 +698,29 @@ def _credential_arg(binding: Secret | Credential, prefix: str) -> CredentialArg:
 class Secret(Located):
     """A secret the image needs at run time and never contains: ``Secret("jwt")``.
 
-    The value is delivered after the image has proved what it runs: by an operator
-    (``tundravm secrets deliver INSTANCE jwt=@jwt.txt``) or, with ``source=``, by a key
-    broker. It lands in ``/run/tundravm/credentials/<name>`` (root-owned tmpfs, mode 0600)
-    and a service reads it as a systemd credential: ``Service(credentials=[jwt])`` renders
-    ``LoadCredential=jwt:/run/tundravm/credentials/jwt``, systemd copies the file into the
-    unit's read-only ``$CREDENTIALS_DIRECTORY`` at start, and ``jwt.path`` is where the
-    program finds it (an argv word, rendered as ``${CREDENTIALS_DIRECTORY}/jwt``).
+    By default the value is pushed by an operator after attestation
+    (``tundravm secrets deliver INSTANCE jwt=@jwt.txt``, equivalent to
+    ``source=OperatorPush()``). Pass *source* to pull from one or more sources instead or
+    as well: ``AttestedPull(...)``, ``Vault(...)``, ``GcpSecretManager(...)``,
+    ``AzureKeyVault(...)``, ``AwsSecretsManager(...)``, a ``source.secret("remote")``
+    binding, or a sequence of sources tried in priority order (include ``OperatorPush()``
+    to also accept operator delivery).
+
+    Regardless of source, the value lands in ``/run/tundravm/credentials/<name>``
+    (root-owned tmpfs, mode 0600) and a service reads it as a systemd credential:
+    ``Service(credentials=[jwt])`` renders ``LoadCredential=jwt:/run/tundravm/credentials/jwt``,
+    systemd copies the file into the unit's read-only ``$CREDENTIALS_DIRECTORY`` at start,
+    and ``jwt.path`` is where the program finds it (``${CREDENTIALS_DIRECTORY}/jwt``).
 
     *required* secrets hold every bound service until they arrive (``jwt.ready``); an
     optional one starts the service without it, which then reads a credential holding
     one newline (systemd takes no empty fallback).
-    The endpoint delivers each secret once per boot.
     """
 
     name: str
     _: KW_ONLY
     required: bool = True
-    source: BrokerKey | None = None
+    source: SecretSource | Sequence[SecretSource] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not _NAME.fullmatch(self.name):
@@ -178,12 +733,61 @@ class Secret(Located):
                 "Secret: required= must be True or False.",
                 hint="Pass required=False for a secret the service can start without.",
             )
-        if self.source is not None and not isinstance(self.source, BrokerKey):
-            raise ValidationError(
-                f"Secret: source {self.source!r} is not a BrokerKey.",
-                hint="Leave source=None for operator delivery, or pass BrokerKey(url, "
-                "audience=...).",
-            )
+        if self.source is None or isinstance(self.source, _SECRET_SOURCE_TYPES):
+            return
+        if isinstance(self.source, Sequence) and not isinstance(self.source, (str, bytes)):
+            items = tuple(self.source)
+            if not items:
+                raise ValidationError(
+                    f"Secret {self.name!r}: source= cannot be empty.",
+                    hint="Leave source=None for operator delivery, or pass one or more "
+                    "SecretSource values.",
+                )
+            for item in items:
+                if not isinstance(item, _SECRET_SOURCE_TYPES):
+                    raise ValidationError(
+                        f"Secret {self.name!r}: source {item!r} is not a SecretSource.",
+                        hint="Pass OperatorPush(), AttestedPull(...), Vault(...), "
+                        "GcpSecretManager(...), AzureKeyVault(...), AwsSecretsManager(...) "
+                        "or source.secret(...).",
+                    )
+            if sum(isinstance(item, OperatorPush) for item in items) > 1:
+                raise ValidationError(
+                    f"Secret {self.name!r}: source= lists OperatorPush() more than once.",
+                    hint="Include OperatorPush() at most once.",
+                )
+            if len(set(items)) != len(items):
+                raise ValidationError(
+                    f"Secret {self.name!r}: source= lists the same source twice.",
+                    hint="List each distinct source once in priority order.",
+                )
+            object.__setattr__(self, "source", items[0] if len(items) == 1 else items)
+            return
+        raise ValidationError(
+            f"Secret {self.name!r}: source {self.source!r} is not a SecretSource.",
+            hint="Leave source=None for operator delivery, or pass OperatorPush(), "
+            "AttestedPull(...), Vault(...), GcpSecretManager(...), AzureKeyVault(...), "
+            "AwsSecretsManager(...), or a list of them.",
+        )
+
+    @property
+    def sources(self) -> tuple[SecretSource, ...]:
+        """The ordered sources that may deliver this secret (default ``(OperatorPush(),)``)."""
+        if self.source is None:
+            return (OperatorPush(),)
+        if isinstance(self.source, _SECRET_SOURCE_TYPES):
+            return (self.source,)
+        return tuple(self.source)
+
+    @property
+    def allows_push(self) -> bool:
+        """Whether the attested endpoint accepts operator delivery for this secret."""
+        return any(isinstance(s, OperatorPush) for s in self.sources)
+
+    @property
+    def pull_sources(self) -> tuple[PullSource | SecretBinding, ...]:
+        """The non-push sources this secret pulls from, in priority order."""
+        return tuple(s for s in self.sources if not isinstance(s, OperatorPush))
 
     @property
     def location(self) -> str:

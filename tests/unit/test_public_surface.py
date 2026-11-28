@@ -78,8 +78,20 @@ OBSERVABILITY = [
     "UnitMetrics",
     "VolumeMetrics",
 ]
-STORAGE = ["BrokerKey", "OperatorKey", "TpmSeal", "Volume", "VolumeDirectory"]
-SECRETS = ["Credential", "GeneratedKey", "InstanceKey", "Secret"]
+STORAGE = ["OperatorKey", "TpmSeal", "Volume", "VolumeDirectory"]
+SECRETS = [
+    "AttestedPull",
+    "AwsSecretsManager",
+    "AzureKeyVault",
+    "Credential",
+    "GcpSecretManager",
+    "GeneratedKey",
+    "InstanceKey",
+    "OperatorPush",
+    "Secret",
+    "SecretBinding",
+    "Vault",
+]
 SOURCES = [
     "Build",
     "Cargo",

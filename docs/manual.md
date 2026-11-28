@@ -11,7 +11,7 @@ Reference guide for tundravm's image model, build pipeline, and runtime contract
 | Reproducible mkosi tree, UKI (`payload.efi`), `qemu.raw`, `azure.vhd`, `gcp.tar.gz` | Tested in CI (initramfs and dm-verity roots; byte-reproducible builds) |
 | Local simulation (`run --mode simulated --probe`, `dev`) | Tested in CI (boot probe, HTTP serving, fail-closed production boot) |
 | Custom kernel (`Kernel.build`) | Built and booted in weekly CI |
-| Attested endpoint, secret delivery, volume unlock | Tested in CI under simulated mode; `BrokerKey` pull client not yet built |
+| Attested endpoint, secret delivery, volume unlock | Push tested under simulated mode; `secret-fetch` pull client pending |
 | Live Intel TDX hardware quotes & raw-disk measurement verification | Implemented; not yet exercised against live TDX hardware in CI |
 | Cloud deploys (`deploy gcp`, `deploy azure`) | Tested against fake `gcloud`/`az` CLIs |
 
@@ -161,7 +161,7 @@ Volumes and secrets are discovered automatically from whatever references them�
 
 - `Volume.operator("data")` / `unlock=OperatorKey()` — unlocked per boot via `tundravm secrets unlock`; the first signed write pins the owner's SSH key in the volume header.
 - `Volume.tpm("data", platform=..., pcrs=...)` / `unlock=TpmSeal(...)` — random key sealed to the platform vTPM (`azure`, `gcp`, `swtpm`; PCR policy enforcement is pending).
-- `Volume.broker("data", url, audience=...)` / `unlock=BrokerKey(...)` — records broker metadata in `runtime.json` (pull client not yet built; an operator can unlock in the meantime).
+- `Volume.pull("data", url, audience=...)` / `unlock=AttestedPull(...)` — records hardware-attested pull metadata in `runtime.json` and `secrets-pull.json` (pull client pending; an operator can unlock in the meantime).
 
 Bind directories with `data.directory("app")` (or `group=login` / `group=container` / `group="name"` for setgid sharing; `state.file("output.log")` joins paths inside it).
 
@@ -169,7 +169,7 @@ Bind directories with `data.directory("app")` (or `group=login` / `group=contain
 
 | Type | Source | Guest path |
 |---|---|---|
-| `Secret("name")` | Delivered via `secrets deliver` after attestation (`required=True` blocks boot until delivered) | `/run/tundravm/credentials/<name>` (tmpfs `0600`) |
+| `Secret("name", source=...)` | Defaults to `OperatorPush()` (`secrets deliver`); also supports `AttestedPull`, `Vault`, `GcpSecretManager`, `AzureKeyVault`, `AwsSecretsManager`, or a priority list (`source=[...]`) | `/run/tundravm/credentials/<name>` (tmpfs `0600`) |
 | `GeneratedKey("name")` | Generated fresh each boot inside the guest (`.hex`/`.base64`/`.raw`/`.ed25519`/`.ecdsa`/`.rsa`) | `/run/tundravm/secrets/<name>` (tmpfs `0600`) |
 | `InstanceKey()` | Fresh secp256k1 key pair generated each boot, public key bound in quote | `/run/tundravm/instance-key.pem` (tmpfs `0600`) |
 
@@ -182,7 +182,7 @@ Pass a secret or `secret.arg("--flag=")` directly in `Service` `argv` (or `envir
 
 ### The control plane
 
-Enabled automatically whenever an image has secrets, an `OperatorKey`/`BrokerKey` volume, firewall modes, or `AttestedTLS`: runs `attested-endpoint` on `:8745` (quote-bound TLS) and `sshd` on `:22`. On TDX, SSH keys are accepted only from the confirmed volume owner after unlock.
+Enabled automatically whenever an image has operator-pushed secrets, an `OperatorKey`/`AttestedPull` volume, firewall modes, or `AttestedTLS`: runs `attested-endpoint` on `:8745` (quote-bound TLS) and `sshd` on `:22`. On TDX, SSH keys are accepted only from the confirmed volume owner after unlock.
 
 ## Network and observability
 

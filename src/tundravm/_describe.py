@@ -898,31 +898,93 @@ def _describe_metrics(profile_state: ProfileState) -> dict[str, object] | None:
     return {"url": remote["url"], "series": kept["regex"].split("|")}
 
 
+def _format_source(source: Mapping[str, Any]) -> str:
+    """One secret/volume source manifest dict as a human-readable line."""
+    kind = source.get("kind")
+    suffix = ""
+    if source.get("remote"):
+        suffix = f" ({source['remote']}"
+        if source.get("field"):
+            suffix += f".{source['field']}"
+        suffix += ")"
+    if kind == "operator-push":
+        return "the operator, over the endpoint"
+    if kind in ("attested-pull", "broker-key"):
+        proto = source.get("protocol")
+        extra = f", protocol {proto}" if proto and proto != "tundravm" else ""
+        return f"attested-pull {source['url']}, audience {source['audience']}{extra}{suffix}"
+    if kind == "vault":
+        role = f", role {source['role']}" if source.get("role") else ""
+        return f"vault {source['url']}, auth {source['auth']}{role}{suffix}"
+    if kind == "gcp-secret-manager":
+        proj = f" ({source['project']})" if source.get("project") else ""
+        return f"gcp-secret-manager{proj}{suffix}"
+    if kind == "azure-key-vault":
+        return f"azure-key-vault {source['url']}{suffix}"
+    if kind == "aws-secrets-manager":
+        return f"aws-secrets-manager ({source['region']}){suffix}"
+    return "the operator, over the endpoint"
+
+
 def _describe_control_plane(profile_state: ProfileState) -> dict[str, object] | None:
-    """The attested endpoint and who hands it each value, from the profile's runtime
-    manifest: a volume's key and a secret come from the operator or a broker (its URL and
-    audience); a ``TpmSeal`` volume needs neither. ``None`` when no endpoint runs."""
+    """The attested endpoint and who hands each volume/secret its value, from the profile's
+    runtime manifest. ``None`` when neither endpoint nor secrets exist."""
     found = next((f for f in profile_state.files if f.path == _RUNTIME), None)
     runtime = None if found is None else json.loads(found.data)
-    if not isinstance(runtime, dict) or not runtime.get("control_plane"):
+    if not isinstance(runtime, dict):
+        return None
+    has_cp = bool(runtime.get("control_plane"))
+    if not has_cp and not runtime.get("secrets"):
         return None
 
     def given_by(source: object) -> dict[str, object]:
-        if isinstance(source, dict) and source.get("kind") == "broker-key":
-            return {"by": "broker", "url": source["url"], "audience": source["audience"]}
-        return {"by": "operator"}
+        if isinstance(source, dict) and source.get("kind") in ("attested-pull", "broker-key"):
+            return {
+                "by": "attested-pull",
+                "url": source["url"],
+                "audience": source["audience"],
+                "summary": _format_source(source),
+            }
+        return {"by": "operator", "summary": "the operator, over the endpoint"}
+
+    def secret_row(secret: Mapping[str, Any]) -> dict[str, object]:
+        raw_sources = secret.get("sources")
+        if isinstance(raw_sources, list) and raw_sources:
+            sources = [s for s in raw_sources if isinstance(s, dict)]
+        else:
+            single = secret.get("source")
+            sources = [single] if isinstance(single, dict) else [{"kind": "operator-push"}]
+        summaries = [_format_source(s) for s in sources]
+        if len(sources) == 1:
+            only = sources[0]
+            kind = only.get("kind")
+            if kind == "operator-push":
+                return {
+                    "value": f"secret {secret['name']}",
+                    "by": "operator",
+                    "summary": summaries[0],
+                }
+            return {
+                "value": f"secret {secret['name']}",
+                "by": str(kind),
+                "sources": sources,
+                "summary": summaries[0],
+            }
+        return {
+            "value": f"secret {secret['name']}",
+            "by": "multi",
+            "sources": sources,
+            "summary": "; ".join(summaries),
+        }
 
     return {
-        "port": runtime["management_port"],
+        "port": runtime["management_port"] if has_cp else None,
         "values": [
             {"value": f"volume {volume['name']}", **given_by(volume["unlock"])}
             for volume in runtime["volumes"]
             if volume["unlock"].get("kind") != "tpm-seal"
         ]
-        + [
-            {"value": f"secret {secret['name']}", **given_by(secret["source"])}
-            for secret in runtime["secrets"]
-        ],
+        + [secret_row(secret) for secret in runtime["secrets"]],
     }
 
 
@@ -1337,10 +1399,15 @@ def _grouped(rules: Sequence[Mapping[str, str]]) -> list[Item]:
 
 
 def _control_plane_items(control: Mapping[str, Any]) -> list[Item]:
-    items: list[Item] = [("endpoint", f"{control['port']}/tcp, TLS bound to the quote")]
+    items: list[Item] = []
+    if control.get("port") is not None:
+        items.append(("endpoint", f"{control['port']}/tcp, TLS bound to the quote"))
     for row in control["values"]:
-        if row["by"] == "broker":
-            items.append((row["value"], f"broker {row['url']}, audience {row['audience']}"))
+        summary = row.get("summary")
+        if isinstance(summary, str):
+            items.append((row["value"], summary))
+        elif row["by"] == "attested-pull":
+            items.append((row["value"], f"attested-pull {row['url']}, audience {row['audience']}"))
         else:
             items.append((row["value"], "the operator, over the endpoint"))
     return items

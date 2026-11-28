@@ -21,7 +21,7 @@ from tundravm.errors import ValidationError
 from .._keywords import Keywords
 from ._component import BootReady
 from ._metrics import VolumeMetrics
-from ._secrets import RUNTIME_DIRECTORY, BrokerKey
+from ._secrets import RUNTIME_DIRECTORY, AttestedProtocol, AttestedPull
 
 __all__ = [
     "DEFAULT_MOUNT",
@@ -153,7 +153,7 @@ class TpmSeal(Keywords):
         }
 
 
-type Unlock = OperatorKey | TpmSeal | BrokerKey
+type Unlock = OperatorKey | TpmSeal | AttestedPull
 """How a :class:`Volume`'s LUKS2 key arrives."""
 
 
@@ -175,7 +175,7 @@ class Volume(Located):
 
     *unlock* is the trust decision and has no default: :class:`OperatorKey` (a passphrase
     over the attested channel each boot), :class:`TpmSeal` (a key sealed to a stated vTPM)
-    or :class:`BrokerKey` (released by a key broker after attestation).
+    or :class:`AttestedPull` (released by a key broker after attestation).
 
     ``volume.directory("app")`` is a directory on it, which a service binds as its
     state (``Service(state=data.directory("app"))``) and a component takes as a field;
@@ -210,11 +210,11 @@ class Volume(Located):
                 hint=f"Leave mount= out for /persistent/{self.name}.",
             )
         object.__setattr__(self, "mount", mount)
-        if not isinstance(self.unlock, (OperatorKey, TpmSeal, BrokerKey)):
+        if not isinstance(self.unlock, (OperatorKey, TpmSeal, AttestedPull)):
             raise ValidationError(
                 f"Volume {self.name!r}: unlock {self.unlock!r} is not an unlock policy.",
                 hint="Pass unlock=OperatorKey(), TpmSeal(platform=..., pcrs=..., "
-                "recovery='none') or BrokerKey(url, audience=...).",
+                "recovery='none') or AttestedPull(url, audience=...).",
             )
         if self.filesystem != "ext4":
             raise ValidationError(
@@ -285,19 +285,20 @@ class Volume(Located):
         )
 
     @classmethod
-    def broker(
+    def pull(
         cls,
         name: str,
         url: str,
         *,
         audience: str,
+        protocol: AttestedProtocol = "tundravm",
         mount: str = DEFAULT_MOUNT,
         filesystem: Literal["ext4"] = "ext4",
     ) -> Volume:
-        """A persistent volume unlocked by a key broker at *url*."""
+        """A persistent volume unlocked by hardware-attested pull from *url*."""
         return cls(
             name,
-            unlock=BrokerKey(url, audience=audience),
+            unlock=AttestedPull(url, audience=audience, protocol=protocol),
             mount=mount,
             filesystem=filesystem,
         )
