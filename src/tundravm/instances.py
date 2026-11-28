@@ -743,19 +743,30 @@ def probe(instance: Instance, *, timeout: float | None = None) -> probe_module.R
     """``run --probe`` / ``run probe``: wait up to *timeout* seconds (:data:`PROBE_TIMEOUT`
     when ``None``, read at the call) for ``tundravm-probe: done`` on *instance*'s console,
     then write :data:`PROBE` into its directory and return what the probe printed. Once
-    ``secrets unlock`` opened a volume, a run that skipped it as locked is not the last:
-    it waits for the second run's ``done``."""
+    ``secrets deliver`` delivered a volume's encryption key, a run that skipped it as locked
+    is not the last: it waits for the second run's ``done``."""
     timeout = PROBE_TIMEOUT if timeout is None else timeout
     from .testing._boot import console_lines
 
     build = instance.build
     expected = probe_checks(build.manifest, f"{instance.id} runs build {build.id}, which")
+    vol_keys = {
+        str(v["key"])
+        for v in build.runtime().get("volumes", ())
+        if v.get("encrypted") and v.get("key")
+    }
     console = instance.path / CONSOLE
     deadline = time.monotonic() + timeout
     while True:
         text = console.read_text(encoding="utf-8", errors="replace") if console.is_file() else ""
         report = probe_module.read(console_lines(text), expected)
-        unlocked = any(event.get("event") == "unlocked" for event in instance.events())
+        delivered_keys = {
+            str(name)
+            for event in instance.events()
+            if event.get("event") == "delivered"
+            for name in (event.get("secrets") or ())
+        }
+        unlocked = bool(vol_keys & delivered_keys)
         stale = unlocked and report.locked and not report.again
         finished = report.done is not None and not stale
         if finished or not alive(instance) or time.monotonic() >= deadline:

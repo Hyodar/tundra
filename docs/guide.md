@@ -85,10 +85,10 @@ it comes in four parts.
 +
 +from tundravm import Debian, Image, RootFS
  from tundravm.components.access import DevAccess
-+from tundravm.secrets import GeneratedKey
-+from tundravm.storage import OperatorKey, Volume
++from tundravm.secrets import GeneratedKey, Secret
++from tundravm.storage import Volume
 +
-+data = Volume("data", unlock=OperatorKey())
++data = Volume.encrypted("data", key=Secret("data-key"))
 +jwt = GeneratedKey.hex("jwt", bytes=32)
 +nethermind = Nethermind(jwt=jwt, config="hoodi", state=data.directory("nethermind"))
  
@@ -192,8 +192,8 @@ class Nethermind(Component):
 
 ### Its storage
 
-Nethermind's database must survive a reboot, so `data` is a **volume**. With
-`unlock=OperatorKey()`, an operator sends its passphrase after checking the quote, and
+Nethermind's database must survive a reboot, so `data` is an encrypted **volume** keyed by
+`Secret("data-key")`. An operator delivers `data-key` after checking the quote, and
 Nethermind waits until then. The first key to sign a write becomes the volume's **owner**.
 
 The JWT that Nethermind shares with its consensus client is a **secret** too, but one the
@@ -281,10 +281,10 @@ Go proxy that signs each block response, its request and a nonce with the **inst
 -from tundravm import Debian, Image, RootFS
 +from tundravm import Debian, Image, RootFS, Service
  from tundravm.components.access import DevAccess
--from tundravm.secrets import GeneratedKey
-+from tundravm.secrets import GeneratedKey, InstanceKey
+-from tundravm.secrets import GeneratedKey, Secret
++from tundravm.secrets import GeneratedKey, InstanceKey, Secret
 +from tundravm.sources import GoBinary, Local
- from tundravm.storage import OperatorKey, Volume
+ from tundravm.storage import Volume
 +from tundravm.systemd import Resources, TcpProbe
  
 @@
@@ -337,7 +337,7 @@ the signer:
 @@
  from tundravm.components.access import DevAccess
 +from tundravm.ports import AttestedTLS
- from tundravm.secrets import GeneratedKey, InstanceKey
+ from tundravm.secrets import GeneratedKey, InstanceKey, Secret
 @@
      "signer",
 -    [program, "-listen", "127.0.0.1:8547", "-upstream", nethermind.rpc],
@@ -389,10 +389,8 @@ This stage adds what running the node for real takes. The file `image.py` is thi
  from tundravm.components.access import DevAccess
 +from tundravm.components.observability import JournalExport, Observability, PrometheusRemoteWrite
  from tundravm.ports import AttestedTLS
--from tundravm.secrets import GeneratedKey, InstanceKey
-+from tundravm.secrets import GeneratedKey, InstanceKey, Secret
- from tundravm.sources import GoBinary, Local
- from tundravm.storage import OperatorKey, Volume
+@@
+ from tundravm.storage import Volume
 -from tundravm.systemd import Resources, TcpProbe
 +from tundravm.systemd import Every, Resources, TcpProbe
  

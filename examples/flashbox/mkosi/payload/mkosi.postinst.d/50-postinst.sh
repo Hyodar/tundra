@@ -50,6 +50,7 @@ mkosi-chroot systemctl enable ssh-host-keys.service
 mkosi-chroot systemctl enable tundravm-ops.service
 mkosi-chroot systemctl enable dropbear.service
 mkosi-chroot systemctl enable systemd-user-sessions.service
+mkosi-chroot systemctl enable credential-data-key.service
 mkosi-chroot systemctl enable nftables.service
 mkosi-chroot systemctl enable mode-switch.service
 mkosi-chroot systemctl enable egress-resolve.timer

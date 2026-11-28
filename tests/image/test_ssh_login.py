@@ -44,7 +44,7 @@ from tundravm.declarative.utils import (
 from tundravm.errors import ValidationError
 from tundravm.ports import TCP
 from tundravm.secrets import Secret
-from tundravm.storage import OperatorKey, Volume
+from tundravm.storage import Volume
 from tundravm.testing import plan
 
 pytestmark = pytest.mark.usefixtures("isolated_cwd")
@@ -55,7 +55,7 @@ DROPBEAR = f"/usr/lib/systemd/system/{DROPBEAR_UNIT}"
 OPS_SERVICE = f"/usr/lib/systemd/system/{OPS_UNIT}"
 MANIFEST = "/etc/tundravm/cli/tenant.json"
 NO_FWD = "no-port-forwarding,no-agent-forwarding,no-X11-forwarding"
-DATA = Volume("data", unlock=OperatorKey())
+DATA = Volume.encrypted("data", key=Secret("data-key"))
 MODES = Network(modes={"production": Mode(), "maintenance": Mode(ingress=[TCP(22)])})
 LINES = CommandParam("--lines", type=int, min=1, max=1000, default=100, help="lines")
 FOLLOW = CommandParam("--follow", type=bool)

@@ -78,7 +78,7 @@ OBSERVABILITY = [
     "UnitMetrics",
     "VolumeMetrics",
 ]
-STORAGE = ["OperatorKey", "TpmSeal", "Volume", "VolumeDirectory"]
+STORAGE = ["Volume", "VolumeDirectory"]
 SECRETS = [
     "AttestedPull",
     "AwsSecretsManager",
@@ -90,6 +90,7 @@ SECRETS = [
     "OperatorPush",
     "Secret",
     "SecretBinding",
+    "TpmSeal",
     "Vault",
 ]
 SOURCES = [

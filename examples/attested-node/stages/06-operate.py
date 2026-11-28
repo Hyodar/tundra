@@ -16,10 +16,10 @@ from tundravm.components.observability import JournalExport, Observability, Prom
 from tundravm.ports import AttestedTLS
 from tundravm.secrets import GeneratedKey, InstanceKey, Secret
 from tundravm.sources import GoBinary, Local
-from tundravm.storage import OperatorKey, Volume
+from tundravm.storage import Volume
 from tundravm.systemd import Every, Resources, TcpProbe
 
-data = Volume("data", unlock=OperatorKey())
+data = Volume.encrypted("data", key=Secret("data-key"))
 jwt = GeneratedKey.hex("jwt", bytes=32)
 nethermind = Nethermind(jwt=jwt, config="hoodi", state=data.directory("nethermind"))
 lighthouse = Lighthouse(

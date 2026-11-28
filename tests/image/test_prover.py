@@ -31,9 +31,9 @@ from tundravm.components.network import Egress, Network
 from tundravm.ports import TCP, AttestedTLS
 from tundravm.secrets import Secret
 from tundravm.sources import Git, GoBinary
-from tundravm.storage import OperatorKey, Volume
+from tundravm.storage import Volume
 
-data = Volume("data", mount="/persistent", unlock=OperatorKey())
+data = Volume.encrypted("data", key=Secret("data-key"), mount="/persistent")
 config = Secret("prover-config")
 binary = GoBinary(Git("https://github.com/example/prover.git", "v1.0.0"))
 prover = Service(
@@ -88,7 +88,10 @@ def test_the_prover_compiles_to_a_tree_mkosi_resolves(prover_file: Path, tmp_pat
     )
     assert manifest["rootfs"] == "verity"
     assert [v["name"] for v in manifest["volumes"]] == ["data"]
-    assert manifest["secrets"][0]["units"] == ["prover.service"]
+    assert {s["name"]: s["units"] for s in manifest["secrets"]} == {
+        "prover-config": ["prover.service"],
+        "data-key": ["runtime-init-disks.service"],
+    }
     assert manifest["ingress"][0]["port"] == 443
 
 
@@ -109,7 +112,7 @@ def test_the_prover_locks_without_the_network(prover_file: Path) -> None:
     payload = json.loads(lock(recipe, resolver=resolver).text())
     builds = payload["image"]["profiles"]["production"]["source_builds"]
     tools = {name for name in builds if name != "prover"}
-    assert tools == {"tdxs", "key-generation", "disk-encryption", "attested-endpoint"}
+    assert tools == {"tdxs", "disk-encryption", "attested-endpoint"}
 
 
 # ── Backend selection ───────────────────────────────────────────────────

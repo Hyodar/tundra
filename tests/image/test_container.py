@@ -24,13 +24,13 @@ from tundravm.errors import ValidationError
 from tundravm.models import ContainerSpec
 from tundravm.ports import TCP, UDP
 from tundravm.secrets import GeneratedKey, Secret
-from tundravm.storage import OperatorKey, Volume
+from tundravm.storage import Volume
 from tundravm.systemd import HttpProbe, TcpProbe
 from tundravm.testing import plan
 
 pytestmark = pytest.mark.usefixtures("isolated_cwd")
 
-data = Volume("data", unlock=OperatorKey())
+data = Volume.encrypted("data", key=Secret("data-key"))
 SSH = ContainerSsh(port=10022, keys=Secret("web-keys"))
 HTTPD = ["/usr/bin/busybox", "httpd", "-f", "-p", "8081", "-h", "/srv/www"]
 PAGE = File.text("/srv/www/index.html", "<h1>web</h1>\n")
@@ -534,7 +534,9 @@ def test_a_containers_sshd_takes_the_owners_key(
     assert '  - name: "web"\n' in config and outcome in config
     dropin = planned.file("/usr/lib/systemd/system/web.service.d/20-container.conf").text
     assert "/run/tundravm/containers/web/keys:/etc/ssh/tundravm/keys" in dropin
-    assert "credentials: []\n" in config
+    assert '  - name: "data-key"\n' in config
+    assert "web-keys" not in config
+    assert config.split("containers:\n")[0].count("  - name:") == 1
 
 
 @pytest.mark.parametrize(

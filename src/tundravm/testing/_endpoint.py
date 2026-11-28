@@ -99,9 +99,10 @@ class FakeEndpoint:
     *platform* ``simulator`` signs simulator quotes; ``tdx`` builds TDX quotes with
     *registers* and *debug*. *mode* is the guest gate's recorded mode. *listeners* maps
     each attested TLS port to the DER SubjectPublicKeyInfo of its certificate key, which the
-    evidence binds. :attr:`received`, :attr:`unlocked` and :attr:`ssh_keys` hold what was
+    evidence binds. :attr:`received` and :attr:`ssh_keys` hold what was
     written, one per name per boot. With *pins* the image pins its operator (an
-    ``OperatorKey()`` volume): every write must name a ``signer`` and carry a ``signature``,
+    operator-pushed encrypted volume): every write must name a ``signer`` and carry a
+    ``signature``,
     the first signed one pins :attr:`owner` (a public key line), and a write by another key
     is refused (403); :attr:`signers` holds who signed each write. A signature must verify
     (``ssh-keygen -Y check-novalidate``) over the hex user data of the evidence its nonce
@@ -114,13 +115,11 @@ class FakeEndpoint:
     registers: Mapping[str, bytes] = field(default_factory=dict)
     debug: bool = False
     mode: str = "simulated"
-    credentials: tuple[str, ...] = ("api-token",)
-    volumes: tuple[str, ...] = ("data",)
+    credentials: tuple[str, ...] = ("api-token", "data-key")
     ssh_key: bool = True
     listeners: Mapping[int, bytes] = field(default_factory=dict)
     misbehave: Misbehaviour | None = None
     received: dict[str, bytes] = field(default_factory=dict)
-    unlocked: dict[str, bytes] = field(default_factory=dict)
     ssh_keys: list[str] = field(default_factory=list)
     sessions: list[FakeSession] = field(default_factory=list)
     first_nonce: bytes | None = None
@@ -217,7 +216,6 @@ class FakeEndpoint:
             **({"firewall": self._firewall()} if self.modes else {}),
             "accepts": {
                 "credentials": list(self.credentials),
-                "volumes": list(self.volumes),
                 "ssh_key": self.takes_ssh_key,
                 **(
                     {"owner": {"fingerprint": self._fingerprint(), "mismatch": self.mismatch}}
@@ -239,7 +237,7 @@ class FakeEndpoint:
         return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
 
     def write(self, session: FakeSession, path: str, body: Mapping[str, object]) -> int:
-        """Apply a delivery to *path* (``/credentials``, ``/unlock``, ``/owner``...) and return
+        """Apply a delivery to *path* (``/credentials``, ``/owner``...) and return
         its HTTP status: 403 for a spent nonce or a bad signature."""
         nonce = str(body.get("nonce") or "")
         if nonce not in session.nonces:
@@ -269,14 +267,6 @@ class FakeEndpoint:
                 return 409
             for name, value in values.items():
                 self.received[name] = base64.b64decode(str(value))
-            return 200
-        if path == "/unlock":
-            volume = str(body.get("volume"))
-            if volume not in self.volumes:
-                return 404
-            if volume in self.unlocked:
-                return 409
-            self.unlocked[volume] = base64.b64decode(str(body.get("passphrase")))
             return 200
         if path == "/mode" and self.modes:
             mode = str(body.get("mode"))

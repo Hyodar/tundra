@@ -1,6 +1,6 @@
-// Package secretfetch implements the in-guest pull client for tundravm secrets and
-// attested-pull volume unlock keys. It reads /etc/tundravm/secrets-pull.json, queries
-// configured sources in priority order, and writes credentials atomically to tmpfs.
+// Package secretfetch implements the in-guest pull client for tundravm secrets.
+// It reads /etc/tundravm/secrets-pull.json, queries configured sources in priority
+// order, and writes credentials atomically to tmpfs.
 package secretfetch
 
 import (
@@ -30,7 +30,6 @@ const DefaultQuoteSocket = "/var/tdxs.sock"
 type Config struct {
 	Schema  int          `json:"schema"`
 	Secrets []SecretSpec `json:"secrets"`
-	Volumes []VolumeSpec `json:"volumes,omitempty"`
 }
 
 // SecretSpec describes one guest secret and its ordered pull sources.
@@ -44,13 +43,6 @@ type SecretSpec struct {
 	OnChange       string       `json:"on_change,omitempty"`
 	Units          []string     `json:"units,omitempty"`
 	Sources        []SourceSpec `json:"sources"`
-}
-
-// VolumeSpec describes one volume unlocked via AttestedPull.
-type VolumeSpec struct {
-	Name   string     `json:"name"`
-	Pipe   string     `json:"pipe"`
-	Source SourceSpec `json:"source"`
 }
 
 // ProxySpec describes an optional fixed-address HTTP/HTTPS or TCP passthrough proxy.
@@ -139,17 +131,6 @@ func LoadConfig(path string) (*Config, error) {
 			if err := validateSource(src); err != nil {
 				return nil, fmt.Errorf("%s: secret %q sources[%d]: %w", path, sec.Name, j, err)
 			}
-		}
-	}
-	for i, vol := range cfg.Volumes {
-		if vol.Name == "" || vol.Pipe == "" {
-			return nil, fmt.Errorf("%s: volumes[%d] missing name or pipe", path, i)
-		}
-		if vol.Source.Kind != "attested-pull" {
-			return nil, fmt.Errorf("%s: volume %q requires kind attested-pull, got %q", path, vol.Name, vol.Source.Kind)
-		}
-		if err := validateSource(vol.Source); err != nil {
-			return nil, fmt.Errorf("%s: volume %q: %w", path, vol.Name, err)
 		}
 	}
 	return &cfg, nil

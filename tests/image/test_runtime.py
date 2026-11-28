@@ -33,16 +33,18 @@ from tundravm.secrets import (
     OperatorPush,
     Secret,
     SecretBinding,
+    TpmSeal,
     Vault,
 )
 from tundravm.sources import Git
-from tundravm.storage import OperatorKey, TpmSeal, Volume
+from tundravm.storage import Volume
 from tundravm.systemd import TcpProbe
 from tundravm.testing import PlannedImage, assert_clean, assert_diagnostic, plan
 
 pytestmark = pytest.mark.usefixtures("isolated_cwd")
 
-data = Volume("data", mount="/persistent", unlock=OperatorKey())
+data_key = Secret("data-key")
+data = Volume.encrypted("data", key=data_key, mount="/persistent")
 token = Secret("api-token")
 flags = Secret("flags", required=False)
 URL = "https://metrics.example/api/v1/write"
@@ -89,23 +91,26 @@ def _after(planned: PlannedImage, unit: str) -> list[str]:
 # ── Volumes ─────────────────────────────────────────────────────────────
 
 
-def test_an_operator_key_volume_is_a_pipe_key_and_a_luks_disk(planned: PlannedImage) -> None:
-    (key,) = [item for item in planned.resolved.items if isinstance(item, Key)]
-    assert (key.strategy, key.pipe, key.persist_in_tpm) == ("pipe", data.pipe, False)
+def test_an_operator_key_volume_is_a_luks_disk_keyed_by_a_secret(planned: PlannedImage) -> None:
+    assert not [item for item in planned.resolved.items if isinstance(item, Key)]
     (disk,) = [item for item in planned.resolved.items if isinstance(item, Disk)]
-    assert (disk.device, disk.mount, disk.format) == (
+    assert (disk.device, disk.mount, disk.format, disk.owner, disk.waits) == (
         "/dev/disk/by-id/*-tundravm-data",
         "/persistent",
         "on_initialize",
+        True,
+        True,
     )
-    keys = planned.file("/etc/tdx/key-gen.yaml").text
-    assert 'strategy: "pipe"' in keys and 'pipe_path: "/run/tundravm/unlock/data"' in keys
+    assert "/etc/tdx/key-gen.yaml" not in planned.files
     disks = planned.file("/etc/tdx/disk-setup.yaml").text
     assert 'pattern: "/dev/disk/by-id/*-tundravm-data"' in disks
-    assert 'encryption_key_path: "/run/tundravm/keys/data"' in disks
+    assert 'encryption_key_path: "/run/tundravm/credentials/data-key"' in disks
+    secrets_cfg = planned.file("/etc/tdx/secrets.yaml").text
+    assert 'owners:\n  - "/run/tundravm/owner/data"' in secrets_cfg
     assert planned.packages["cryptsetup"] == "runtime"
     builds = lower(prover()).source_builds()
-    assert {"key-generation", "disk-encryption", "attested-endpoint", "tdxs"} <= set(builds)
+    assert {"disk-encryption", "attested-endpoint", "tdxs"} <= set(builds)
+    assert "key-generation" not in builds
 
 
 def test_the_volume_directory_is_made_for_its_service_once_the_volume_opens(
@@ -174,40 +179,76 @@ def test_a_profile_service_keeps_its_state_on_the_volume_too() -> None:
 
 
 @pytest.mark.parametrize(
-    ("unlock", "held"),
+    ("vault", "held", "held_steps"),
     [
-        (OperatorKey(), True),
-        (AttestedPull("https://broker.example", audience="x"), True),
-        (TpmSeal(platform="azure", pcrs=[7], recovery="none"), False),
+        (
+            Volume.encrypted("vault", key=Secret("vault-key")),
+            True,
+            (
+                "runtime-init-disks.service",
+                "runtime-init-secrets.service",
+                "runtime-init-volume-vault.service",
+            ),
+        ),
+        (
+            Volume.encrypted(
+                "vault",
+                key=Secret(
+                    "vault-key", source=AttestedPull("https://broker.example", audience="x")
+                ),
+            ),
+            True,
+            ("runtime-init-disks.service", "runtime-init-volume-vault.service"),
+        ),
+        (
+            Volume.encrypted(
+                "vault",
+                key=Secret(
+                    "vault-key", source=TpmSeal(platform="azure", pcrs=[7], recovery="none")
+                ),
+            ),
+            False,
+            (
+                "runtime-init-keys.service",
+                "runtime-init-disks.service",
+                "runtime-init-volume-vault.service",
+            ),
+        ),
+        (
+            Volume.unencrypted("vault"),
+            False,
+            ("runtime-init-disks.service", "runtime-init-volume-vault.service"),
+        ),
     ],
-    ids=["operator", "attested-pull", "tpm"],
+    ids=["operator", "attested-pull", "tpm", "unencrypted"],
 )
 def test_a_volume_waiting_for_its_key_never_holds_the_boot_target(
-    unlock: OperatorKey | AttestedPull | TpmSeal, held: bool
+    vault: Volume, held: bool, held_steps: tuple[str, ...]
 ) -> None:
-    vault = Volume("vault", unlock=unlock)
     image = Image(
         "x",
         services=[Service("ledger", ["/usr/bin/ledger"], state=vault.directory("ledger"))],
         targets=("azure",),
     )
     planned = plan(image, "production")
-    steps = ["runtime-init-keys.service", "runtime-init-disks.service"]
-    steps.append("runtime-init-volume-vault.service")
     required = " ".join(planned.unit("runtime-init.service").values("Unit", "Requires")).split()
-    assert all((step not in required) is held for step in steps)
+    assert all((step not in required) is held for step in held_steps)
     ledger = planned.unit("ledger.service")
     assert (ledger.get("Install", "WantedBy") == "tundravm-held.target") is held
+    if vault.key is not None:
+        wait = planned.unit(vault.key.ready.unit)
+        assert (wait.get("Install", "WantedBy") == "tundravm-held.target") is held
     if held:
         target = planned.unit("tundravm-held.target")
         assert target.get("Unit", "DefaultDependencies") == "no"
-        assert target.values("Unit", "Wants") == (" ".join(steps),)
+        assert target.values("Unit", "Wants") == (" ".join(held_steps),)
         assert target.get("Install", "WantedBy") == "minimal.target"
 
 
 def test_a_tpm_sealed_volume_is_a_vtpm_key_and_no_operator_bootstrap() -> None:
     seal = TpmSeal(platform="azure", pcrs=[7], recovery="none")
-    cache = Volume("cache", mount="/var/cache/app", unlock=seal)
+    key_secret = Secret("cache-key", source=seal)
+    cache = Volume.encrypted("cache", key=key_secret, mount="/var/cache/app")
     image = Image(
         "x",
         services=[Service("a", ["/usr/bin/a"], state=cache.directory("a"))],
@@ -215,17 +256,108 @@ def test_a_tpm_sealed_volume_is_a_vtpm_key_and_no_operator_bootstrap() -> None:
     )
     planned = plan(image, "production")
     (key,) = [item for item in planned.resolved.items if isinstance(item, Key)]
-    assert (key.strategy, key.persist_in_tpm) == ("random", True)
+    assert (key.name, key.strategy, key.persist_in_tpm, key.output) == (
+        "cache-key",
+        "random",
+        True,
+        "/run/tundravm/credentials/cache-key",
+    )
     assert planned.packages["tpm2-tools"] == "runtime"
     assert not [item for item in planned.resolved.items if isinstance(item, Secrets)]
     manifest = json.loads(planned.file("/etc/tundravm/runtime.json").text)
-    assert manifest["volumes"][0]["unlock"] == {
-        "kind": "tpm-seal",
-        "platform": "azure",
-        "pcrs": [7],
-        "recovery": "none",
+    assert manifest["volumes"][0] == {
+        "name": "cache",
+        "mount": "/var/cache/app",
+        "filesystem": "ext4",
+        "serial": "tundravm-cache",
+        "device": "/dev/disk/by-id/*-tundravm-cache",
+        "directories": ["/var/cache/app/a"],
+        "encrypted": True,
+        "key": "cache-key",
+        "owner": False,
+        "lun": 0,
     }
+    assert manifest["secrets"][0]["sources"] == [
+        {
+            "kind": "tpm-seal",
+            "platform": "azure",
+            "pcrs": [7],
+            "recovery": "none",
+        }
+    ]
     assert manifest["control_plane"] is None
+
+
+def test_a_tpm_sealed_secret_works_for_any_service() -> None:
+    seal = TpmSeal(platform="azure", pcrs=[7], recovery="none")
+    signing = Secret("signing-key", source=seal)
+    image = Image(
+        "x",
+        services=[Service("signer", ["/usr/bin/signer", "--key", signing])],
+        targets=("azure",),
+    )
+    planned = plan(image, "production")
+    (key,) = [item for item in planned.resolved.items if isinstance(item, Key)]
+    assert (key.name, key.strategy, key.persist_in_tpm, key.output) == (
+        "signing-key",
+        "random",
+        True,
+        "/run/tundravm/credentials/signing-key",
+    )
+    assert planned.packages["tpm2-tools"] == "runtime"
+    assert "key-generation" in lower(image).source_builds()
+    assert not [item for item in planned.resolved.items if isinstance(item, Secrets)]
+    assert "credential-signing-key.service" in _after(planned, "signer.service")
+    assert planned.service("signer").values("Service", "LoadCredential") == (
+        "signing-key:/run/tundravm/credentials/signing-key",
+    )
+
+
+def test_an_unencrypted_volume_mounts_plain_ext4_and_warns_in_production() -> None:
+    scratch = Volume.unencrypted("scratch", mount="/var/cache/scratch")
+    image = Image(
+        "x",
+        services=[Service("a", ["/usr/bin/a"], state=scratch.directory("a"))],
+        dev=DevAccess(password="tdx"),
+    )
+    planned = plan(image, "production")
+    (disk,) = [item for item in planned.resolved.items if isinstance(item, Disk)]
+    assert (disk.key, disk.owner, disk.waits) == (None, False, False)
+    disks_yaml = planned.file("/etc/tdx/disk-setup.yaml").text
+    assert "encryption_key_path" not in disks_yaml
+    assert "cryptsetup" not in planned.packages
+    builds = lower(image).source_builds()
+    assert "key-generation" not in builds
+    assert "attested-endpoint" not in builds
+    manifest = json.loads(planned.file("/etc/tundravm/runtime.json").text)
+    assert manifest["volumes"] == [
+        {
+            "name": "scratch",
+            "mount": "/var/cache/scratch",
+            "filesystem": "ext4",
+            "serial": "tundravm-scratch",
+            "device": "/dev/disk/by-id/*-tundravm-scratch",
+            "directories": ["/var/cache/scratch/a"],
+            "encrypted": False,
+        }
+    ]
+    prod_codes = {(d.code, d.severity) for d in planned.lint()}
+    assert ("volume-unencrypted", "warning") in prod_codes
+    dev_codes = {d.code for d in plan(image, "dev").lint()}
+    assert "volume-unencrypted" not in dev_codes
+
+
+def test_mixed_pull_and_push_volume_key_does_not_pin_owner() -> None:
+    broker = AttestedPull("https://broker.example", audience="x")
+    key = Secret("data-key", source=[broker, OperatorPush()])
+    vol = Volume.encrypted("data", key=key)
+    assert vol.is_encrypted and not vol.pins_owner
+    planned = plan(
+        Image("x", services=[Service("a", ["/usr/bin/a"], state=vol.directory("a"))]), "production"
+    )
+    (disk,) = [item for item in planned.resolved.items if isinstance(item, Disk)]
+    assert disk.owner is False
+    assert "owners: []\n" in planned.file("/etc/tdx/secrets.yaml").text
 
 
 AZURE_VOLUME_RULES = """\
@@ -242,7 +374,7 @@ LABEL="tundravm_azure_volumes_end"
 
 @pytest.mark.parametrize("targets", [("qemu", "azure"), ("qemu", "gcp")])
 def test_on_azure_each_volume_is_the_data_disk_at_its_position(targets: tuple[str, ...]) -> None:
-    logs = Volume("logs", mount="/var/log/b", unlock=OperatorKey())
+    logs = Volume.encrypted("logs", key=Secret("logs-key"), mount="/var/log/b")
     image = Image(
         "x",
         services=[
@@ -275,7 +407,7 @@ def test_tpm_seal_is_refused_where_that_vtpm_does_not_boot(
     platform: str, targets: Sequence[str], message: str
 ) -> None:
     seal = TpmSeal(platform=platform, pcrs=[7], recovery="none")  # type: ignore[arg-type]
-    state = Volume("v", mount="/v", unlock=seal).directory("a")
+    state = Volume.encrypted("v", key=Secret("v-key", source=seal), mount="/v").directory("a")
     with pytest.raises(ValidationError, match=message) as caught:
         Image("x", services=[Service("a", ["/a"], state=state)], targets=tuple(targets))  # type: ignore[arg-type]
     assert "cannot be TPM-sealed" in str(caught.value)
@@ -290,11 +422,17 @@ def test_tpm_seal_states_its_platform_policy_and_recovery() -> None:
         TpmSeal(platform="azure", pcrs=[24], recovery="none")
     with pytest.raises(ValidationError, match="not offered"):
         TpmSeal(platform="azure", pcrs=[7], recovery="operator-key")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError, match="sole source"):
+        Secret("k", source=[TpmSeal(platform="azure", pcrs=[7]), OperatorPush()])
+    with pytest.raises(ValidationError, match="refresh="):
+        Secret("k", source=TpmSeal(platform="azure", pcrs=[7]), refresh="5m")
 
 
 def test_a_volume_mounts_at_its_name_under_persistent_unless_told() -> None:
-    assert Volume("db", unlock=OperatorKey()).directory("app").path == "/persistent/db/app"
-    assert Volume("db", mount="/srv/db/", unlock=OperatorKey()).mount == "/srv/db"
+    assert (
+        Volume.encrypted("db", key=Secret("db-key")).directory("app").path == "/persistent/db/app"
+    )
+    assert Volume.encrypted("db", key=Secret("db-key"), mount="/srv/db/").mount == "/srv/db"
 
 
 @pytest.mark.parametrize(
@@ -307,7 +445,7 @@ def test_a_volume_mounts_at_its_name_under_persistent_unless_told() -> None:
     ],
 )
 def test_a_path_inside_a_volume_directory_is_its_file(name: str, found: str) -> None:
-    app = Volume("db", unlock=OperatorKey()).directory("app")
+    app = Volume.encrypted("db", key=Secret("db-key")).directory("app")
     if found.startswith("/"):
         assert app.file(name) == found
         return
@@ -318,11 +456,19 @@ def test_a_path_inside_a_volume_directory_is_its_file(name: str, found: str) -> 
 @pytest.mark.parametrize(
     ("make", "message"),
     [
-        (lambda: Volume("Data", mount="/d", unlock=OperatorKey()), "not a volume name"),
-        (lambda: Volume("much-too-long", mount="/d", unlock=OperatorKey()), "1 to 11"),
-        (lambda: Volume("d", mount="/usr/d", unlock=OperatorKey()), "measured system"),
-        (lambda: Volume("d", mount="/d", unlock="key"), "not an unlock policy"),  # type: ignore[arg-type]
-        (lambda: Volume("d", mount="/d", unlock=OperatorKey(), filesystem="xfs"), "ext4"),  # type: ignore[arg-type]
+        (lambda: Volume.encrypted("Data", key=Secret("k"), mount="/d"), "not a volume name"),
+        (lambda: Volume.encrypted("much-too-long", key=Secret("k"), mount="/d"), "1 to 11"),
+        (lambda: Volume.encrypted("d", key=Secret("k"), mount="/usr/d"), "measured system"),
+        (lambda: Volume("d", mount="/d", key="key"), "must be a Secret"),  # type: ignore[arg-type]
+        (lambda: Volume.encrypted("d", key=Secret("k", required=False)), "must be required"),
+        (
+            lambda: Volume.encrypted(
+                "d",
+                key=Secret("k", source=GcpSecretManager("proj"), refresh="5m"),
+            ),
+            "cannot use refresh=",
+        ),
+        (lambda: Volume.encrypted("d", key=Secret("k"), mount="/d", filesystem="xfs"), "ext4"),  # type: ignore[arg-type]
         (lambda: data.directory("../etc"), "leaves the volume"),
     ],
 )
@@ -334,7 +480,7 @@ def test_volume_values_are_checked(make: object, message: str) -> None:
 def test_the_image_collects_the_volumes_and_secrets_its_services_bind() -> None:
     cert = Secret("tls")
     image = prover(ingress=[TLS(443, upstream=upstream(), certificate=cert)])
-    assert (image.volumes, image.secrets) == ((data,), (token, cert))
+    assert (image.volumes, image.secrets) == ((data,), (data_key, token, cert))
     with pytest.raises(ValidationError, match="takes no keyword volumes="):
         Image("x", volumes=[data])  # type: ignore[call-arg]
 
@@ -411,7 +557,7 @@ def test_nothing_of_a_secret_is_written_into_the_image(planned: PlannedImage) ->
     assert not [path for path in planned.files if path.startswith("/run/")]
     assert "/usr/lib/tmpfiles.d/50-tundravm-runtime.conf" not in planned.files
     expected = json.loads(planned.file("/etc/tdx/secrets.json").text)
-    assert [s["name"] for s in expected["secrets"]] == ["api-token"]
+    assert [s["name"] for s in expected["secrets"]] == ["api-token", "data-key"]
     (target,) = expected["secrets"][0]["targets"]
     assert target == {
         "kind": "file",
@@ -521,7 +667,8 @@ def test_a_generated_secret_is_written_at_boot_for_the_services_that_share_it() 
 def test_attested_pull_is_recorded_and_waited_for() -> None:
     broker = AttestedPull("https://kbs.example", audience="prover", protocol="kbs")
     released = Secret("api-token", source=broker)
-    fleet = Volume("data", mount="/persistent", unlock=broker)
+    volume_key = Secret("data-key", source=broker)
+    fleet = Volume.encrypted("data", key=volume_key, mount="/persistent")
     service = Service(
         "app",
         ["/usr/bin/app", "--token", released.path],
@@ -537,15 +684,37 @@ def test_attested_pull_is_recorded_and_waited_for() -> None:
         "audience": "prover",
         "protocol": "kbs",
     }
-    assert manifest["secrets"][0]["sources"] == [source]
-    assert manifest["volumes"][0]["unlock"] == source
-    # Pull-only secret is not accepted over operator push (:8745) unless OperatorPush() is listed.
-    assert "api-token" not in planned.file("/etc/tdx/secrets.yaml").text
+    assert {s["name"]: s["sources"] for s in manifest["secrets"]} == {
+        "api-token": [source],
+        "data-key": [source],
+    }
+    assert manifest["volumes"][0] == {
+        "name": "data",
+        "mount": "/persistent",
+        "filesystem": "ext4",
+        "serial": "tundravm-data",
+        "device": "/dev/disk/by-id/*-tundravm-data",
+        "directories": ["/persistent/app"],
+        "encrypted": True,
+        "key": "data-key",
+        "owner": False,
+    }
+    # Pull-only image omits the operator push endpoint (:8745) altogether.
+    assert manifest["control_plane"] is None
+    assert "/etc/tdx/secrets.yaml" not in planned.files
     assert "credential-api-token.service" in _after(planned, "app.service")
     pull_cfg = json.loads(planned.file("/etc/tundravm/secrets-pull.json").text)
     assert pull_cfg == {
         "schema": 1,
         "secrets": [
+            {
+                "name": "data-key",
+                "required": True,
+                "location": "/run/tundravm/credentials/data-key",
+                "allows_push": False,
+                "key_files": [],
+                "sources": [source],
+            },
             {
                 "name": "api-token",
                 "required": True,
@@ -553,14 +722,7 @@ def test_attested_pull_is_recorded_and_waited_for() -> None:
                 "allows_push": False,
                 "key_files": [],
                 "sources": [source],
-            }
-        ],
-        "volumes": [
-            {
-                "name": "data",
-                "pipe": "/run/tundravm/unlock/data",
-                "source": source,
-            }
+            },
         ],
     }
     nft = planned.file("/etc/nftables.conf").text
@@ -575,7 +737,6 @@ def test_attested_pull_is_recorded_and_waited_for() -> None:
     )
     assert "tdxs.socket" in " ".join(fetcher.values("Unit", "After"))
     assert "egress-resolve.service" in " ".join(fetcher.values("Unit", "After"))
-    assert "-/run/tundravm/unlock" in " ".join(fetcher.values("Service", "ReadWritePaths"))
     assert "secret-fetch" in planned.builds
 
 
@@ -984,12 +1145,21 @@ def test_a_built_kernel_refuses_modules_it_would_drop() -> None:
     ("platform", "target", "reported"),
     [("azure", "azure", True), ("gcp", "gcp", True), ("swtpm", "qemu", False)],
 )
-def test_volume_tpm_on_cloud_points_a_cloud_sealed_volume_at_an_attested_release(
+def test_secret_tpm_on_cloud_points_a_cloud_sealed_secret_at_an_attested_release(
     platform: str, target: str, reported: bool
 ) -> None:
     seal = TpmSeal(platform=platform, pcrs=[7], recovery="none")  # type: ignore[arg-type]
-    volume = Volume("cache", mount="/cache", unlock=seal)
+    volume = Volume.encrypted("cache", key=Secret("cache-key", source=seal), mount="/cache")
     service = Service("a", ["/usr/bin/a"], state=volume.directory("a"))
     image = Image("x", services=[service], targets=(target,))  # type: ignore[arg-type]
     found = {d.code for d in plan(image, "production").lint()}
-    assert ("volume-tpm-on-cloud" in found) is reported
+    assert ("secret-tpm-on-cloud" in found) is reported
+    # Also fires for a standalone TpmSeal service secret (no volume).
+    direct = Image(
+        "y",
+        services=[Service("b", ["/usr/bin/b", Secret("b-key", source=seal)])],
+        targets=(target,),  # type: ignore[arg-type]
+    )
+    assert (
+        "secret-tpm-on-cloud" in {d.code for d in plan(direct, "production").lint()}
+    ) is reported

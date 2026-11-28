@@ -26,15 +26,15 @@ Quick lookup for tundravm, mkosi, and Intel TDX terms. You don't need to read th
 
 ## Storage, secrets & network
 
-**Volume.** A persistent LUKS2-encrypted ext4 disk that survives reboots and must be *unlocked* at each boot (`OperatorKey()`, `TpmSeal(...)`, or `AttestedPull(...)`).
+**Volume.** A persistent ext4 disk that survives reboots: either LUKS2-encrypted (`Volume.encrypted("data", key=Secret(...))`, keyed by any `Secret` source — `OperatorPush()`, `TpmSeal(...)`, `AttestedPull(...)`, `Vault`, or cloud secret managers) or explicitly plain (`Volume.unencrypted(...)`).
 
-**Owner.** The single SSH key authorized to sign writes on an image with an `OperatorKey()` volume. Pinned in the volume header on first signed write.
+**Owner.** The single SSH key authorized to sign writes on an image with an operator-pushed encrypted volume (`Volume.encrypted(..., key=Secret(...))`). Pinned in the volume header on first signed write.
 
-**Secret.** A runtime credential never baked into the image. Delivered over attested TLS (`Secret`) or generated fresh on tmpfs at boot (`GeneratedKey`).
+**Secret.** A runtime credential never baked into the image. Delivered over attested TLS, pulled from a secret manager, or sealed in a vTPM (`Secret`), or generated fresh on tmpfs at boot (`GeneratedKey`).
 
 **Instance key.** A fresh secp256k1 key pair generated on tmpfs at every boot and bound into the attestation quote.
 
-**Control plane.** The attested endpoint (`:8745`) plus SSH (`:22`). Automatically enabled whenever an image has secrets, volumes to unlock, firewall modes, or `AttestedTLS`.
+**Control plane.** The attested endpoint (`:8745`) plus SSH (`:22`). Automatically enabled whenever an image has operator-pushed secrets (including operator-pushed volume keys), firewall modes, or `AttestedTLS`.
 
 **Ingress.** A public TLS listener (`AttestedTLS` or `TLS`) that terminates outside connections and proxies to a loopback service.
 

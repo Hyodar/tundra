@@ -13,7 +13,7 @@ Generated from the `tundravm` argument parser by `uv run python -m tundravm._ref
 | [`dev`](#tundravm-dev) | Build the dev profile, boot it, probe it, follow its console; Ctrl-C stops it. |
 | [`deploy`](#tundravm-deploy) | Deploy a build to Azure or GCP; list\|status\|logs\|mode\|switch\|upgrade\|rollback. |
 | [`attest`](#tundravm-attest) | Verify an instance's evidence against a policy; delivers nothing. |
-| [`secrets`](#tundravm-secrets) | Deliver credentials or unlock a volume after a fresh attestation. |
+| [`secrets`](#tundravm-secrets) | Deliver secrets (including volume keys) or rotate volume ownership after attestation. |
 | [`verify`](#tundravm-verify) | Check a build directory against its manifest. |
 | [`convert`](#tundravm-convert) | Turn an mkosi tree or systemd unit files into source. |
 | [`doctor`](#tundravm-doctor) | Report what this host can build, run, deploy and verify. |
@@ -47,7 +47,7 @@ positional arguments:
 
   Trust & Host:
     attest   Verify an instance's evidence against a policy; delivers nothing.
-    secrets  Deliver credentials or unlock a volume after a fresh attestation.
+    secrets  Deliver secrets (including volume keys) or rotate volume ownership after attestation.
     verify   Check a build directory against its manifest.
     doctor   Report what this host can build, run, deploy and verify.
 
@@ -344,7 +344,8 @@ tundravm deploy switch INSTANCE MODE
     put a firewall mode in force, as `run switch` does
 tundravm deploy upgrade INSTANCE --build BUILD --policy FILE [NAME=@FILE...]
     the replacement workflow (GCP): launch the candidate, attest it and deliver its
-    credentials, stop the old one, move the volumes, unlock, wait for readiness
+    credentials, stop the old one, move the volumes, deliver volume keys, wait until
+    ready
 tundravm deploy rollback INSTANCE --policy FILE [NAME=@FILE...]
     the same back to the instance it replaced
 Pass `tundravm deploy ACTION --help` for focused help on one action.
@@ -412,47 +413,45 @@ options:
 
 ## tundravm secrets
 
-Deliver credentials or unlock a volume after a fresh attestation.
+Deliver secrets (including volume keys) or rotate volume ownership after attestation.
 
 ```text
-usage: tundravm secrets [-h] [--traceback] deliver|unlock|rotate ...
+usage: tundravm secrets [-h] [--traceback] deliver|rotate ...
 
-tundravm secrets deliver INSTANCE --policy FILE NAME=@FILE...
-    verify again, then write each value where the image declares it (a Secret:
-    /run/tundravm/credentials/NAME, 0600); a production build needs `trusted`.
-tundravm secrets unlock INSTANCE VOLUME
-    verify again with the policy of the last `attest`, then hand the passphrase
-    (typed, or piped on stdin) to the OperatorKey() volume.
+tundravm secrets deliver INSTANCE [--policy FILE] NAME=@FILE...
+    verify again (with --policy FILE or the policy of the last `attest`), then write
+    each value where the image declares it (a Secret: /run/tundravm/credentials/NAME,
+    0600, including encrypted volume keys); a production build needs `trusted`.
 tundravm secrets rotate INSTANCE --identity KEY
-    hand the OperatorKey() volumes to another SSH key, signed by the owner's.
+    hand operator-owned encrypted volumes to another SSH key, signed by the owner's.
 
 Channel: attested endpoint: a TLS session whose key the quote binds, verified afresh
 by each command. Values travel in that session's request bodies only: never on argv,
-in a log, a tree, a manifest or a receipt. An image with an OperatorKey() volume takes
-writes signed by one SSH key, its owner, pinned in the volume's header by the first
-signed write: each command signs with the key the last `attest` used (--identity).
+in a log, a tree, a manifest or a receipt. An image with an operator-pushed encrypted
+volume takes writes signed by one SSH key, its owner, pinned in the volume's header by
+the first signed write: each command signs with the key the last `attest` used
+(--identity).
 
 positional arguments:
-  deliver|unlock|rotate
-    deliver             Deliver NAME=@FILE credentials.
-    unlock              Unlock an OperatorKey() volume.
-    rotate              Hand the OperatorKey() volumes to another SSH key.
+  deliver|rotate
+    deliver       Deliver NAME=@FILE credentials (including volume keys).
+    rotate        Hand operator-owned encrypted volumes to another SSH key.
 
 options:
-  -h, --help            show this help message and exit
-  --traceback           Raise errors with the Python traceback.
+  -h, --help      show this help message and exit
+  --traceback     Raise errors with the Python traceback.
 ```
 
 ### tundravm secrets deliver
 
-Deliver NAME=@FILE credentials.
+Deliver NAME=@FILE credentials (including volume keys).
 
 ```text
-usage: tundravm secrets deliver [-h] [--traceback] --policy FILE [--validator ENDPOINT]
+usage: tundravm secrets deliver [-h] [--traceback] [--policy FILE] [--validator ENDPOINT]
                                 INSTANCE NAME=@FILE [NAME=@FILE ...]
 
-Deliver NAME=@FILE credentials. Channel: attested endpoint: a TLS session whose key the quote
-binds.
+Deliver NAME=@FILE credentials (including volume keys). Channel: attested endpoint: a TLS session
+whose key the quote binds.
 
 positional arguments:
   INSTANCE
@@ -461,39 +460,19 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --traceback           Raise errors with the Python traceback.
-  --policy FILE         The verifier policy.
-  --validator ENDPOINT  A tdxs validator.
-```
-
-### tundravm secrets unlock
-
-Unlock an OperatorKey() volume.
-
-```text
-usage: tundravm secrets unlock [-h] [--traceback] [--validator ENDPOINT] INSTANCE VOLUME
-
-Unlock an OperatorKey() volume. Channel: attested endpoint: a TLS session whose key the quote
-binds.
-
-positional arguments:
-  INSTANCE
-  VOLUME
-
-options:
-  -h, --help            show this help message and exit
-  --traceback           Raise errors with the Python traceback.
+  --policy FILE         The verifier policy (defaults to the policy of the last `attest`).
   --validator ENDPOINT  A tdxs validator.
 ```
 
 ### tundravm secrets rotate
 
-Hand the OperatorKey() volumes to another SSH key.
+Hand operator-owned encrypted volumes to another SSH key.
 
 ```text
 usage: tundravm secrets rotate [-h] [--traceback] --identity KEY [--validator ENDPOINT] INSTANCE
 
-Hand the OperatorKey() volumes to another SSH key. Channel: attested endpoint: a TLS session whose
-key the quote binds.
+Hand operator-owned encrypted volumes to another SSH key. Channel: attested endpoint: a TLS
+session whose key the quote binds.
 
 positional arguments:
   INSTANCE

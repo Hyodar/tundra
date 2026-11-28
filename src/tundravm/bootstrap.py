@@ -16,19 +16,19 @@ length-prefixed (:func:`binding`).
   the host's and each container's on its own port, become the instance's ``known_hosts``
   and, when the image takes one, the operator's SSH public key goes over the same session
   (``POST /ssh-key``).
-- :func:`deliver` and :func:`unlock` verify again on a session of their own, apply
-  :func:`release_predicate`, then write on that session only: ``POST /credentials``,
-  ``POST /unlock``. Each write carries the nonce of the evidence the session fetched, which
+- :func:`deliver` verifies again on a session of its own, applies
+  :func:`release_predicate`, then writes on that session only: ``POST /credentials``.
+  Each write carries the nonce of the evidence the session fetched, which
   the endpoint takes once, and the client refuses to send it if the session's TLS key is no
-  longer the bound one. Both refuse a production build in a simulated instance before
+  longer the bound one. Refuses a production build in a simulated instance before
   anything is sent (:func:`fail_closed`).
-- An image with an ``OperatorKey()`` volume pins its operator: the volume's LUKS2 header
-  holds the owner's SSH key and every write carries the owner's SSH signature over its
-  evidence's user data, which binds the nonce and this boot's TLS key (:func:`signed`,
+- An image with an operator-pushed encrypted volume pins its operator: the volume's LUKS2
+  header holds the owner's SSH key and every write carries the owner's SSH signature over
+  its evidence's user data, which binds the nonce and this boot's TLS key (:func:`signed`,
   namespace :data:`SIGNATURE_NAMESPACE`), so no other endpoint can replay it; the first
   signed one pins its signer. The key is the one ``attest`` used (``--identity``), recorded
-  in the receipt so ``secrets deliver`` and ``secrets unlock`` sign with it; :func:`rotate`
-  hands the volumes to another key.
+  in the receipt so ``secrets deliver`` signs with it; :func:`rotate` hands the volumes to
+  another key.
 
 Values travel in the TLS session's request bodies only: never on an argv, in a log, a
 tree, a manifest or a receipt (receipts name what was delivered, not what it was).
@@ -37,7 +37,6 @@ tree, a manifest or a receipt (receipts name what was delivered, not what it was
 from __future__ import annotations
 
 import base64
-import getpass
 import hashlib
 import http.client
 import json
@@ -47,7 +46,6 @@ import secrets as random
 import socket
 import ssl
 import struct
-import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -64,7 +62,7 @@ from .instances import MANAGEMENT_PORT, SSH_PORT, Instance, known_hosts
 PURPOSE = "tundravm-endpoint/2"
 """What the endpoint's quotes are for: the first part of every binding."""
 CHANNEL = "attested endpoint: a TLS session whose key the quote binds"
-"""How ``attest``, ``secrets deliver`` and ``secrets unlock`` reach the instance."""
+"""How ``attest`` and ``secrets`` reach the instance."""
 CREDENTIALS = "/run/tundravm/credentials"
 DEFAULT_IDENTITY = Path("~/.ssh/id_ed25519")
 SIGNATURE_NAMESPACE = "tundravm-endpoint"
@@ -343,16 +341,12 @@ class Evidence:
         return tuple(str(n) for n in self.accepts.get("credentials") or ())
 
     @property
-    def volumes(self) -> tuple[str, ...]:
-        return tuple(str(n) for n in self.accepts.get("volumes") or ())
-
-    @property
     def takes_ssh_key(self) -> bool:
         return self.accepts.get("ssh_key") is True
 
     @property
     def pins_owner(self) -> bool:
-        """Whether the image pins its operator (an ``OperatorKey()`` volume)."""
+        """Whether the image pins its operator (an operator-pushed encrypted volume)."""
         return isinstance(self.accepts.get("owner"), Mapping)
 
     @property
@@ -524,8 +518,7 @@ def post(channel: Channel, evidence: Evidence, path: str, payload: Mapping[str, 
     said = _json(status, reply, path)
     raise AttestationError(
         f"The attested endpoint refused {path} ({status}): {said.get('error') or 'no reason'}.",
-        hint="A credential and a volume take one value per boot; restart the instance to "
-        "deliver again.",
+        hint="A credential takes one value per boot; restart the instance to deliver again.",
     )
 
 
@@ -751,9 +744,10 @@ def attest(
     against *policy*; delivers no secret.
 
     A passing attestation records the policy and the bound instance public key in the
-    receipt (``secrets unlock`` reuses the policy), writes the bound SSH host keys as the
-    instance's ``known_hosts`` and, when the image takes one, hands the operator's SSH
-    public key (*identity*, the default key pair when there is one) over the same session.
+    receipt (``secrets deliver`` and ``secrets rotate`` reuse the policy), writes the
+    bound SSH host keys as the instance's ``known_hosts`` and, when the image takes one,
+    hands the operator's SSH public key (*identity*, the default key pair when there is
+    one) over the same session.
     *issuer* checks a quote from a tdxs issuer the operator relays instead: nothing binds it
     to a session, so nothing is written or sent. *tls* also connects to the attested TLS
     listener on that guest port and refuses, before anything is written, unless the
@@ -925,16 +919,28 @@ def _released(
 
 def deliver(
     instance: Instance,
-    policy: Path,
+    policy: Path | None,
     pairs: Sequence[str],
     *,
     validator: str | None = None,
     connect: Connector | None = None,
 ) -> tuple[Attestation, tuple[str, ...]]:
     """Verify, apply :func:`release_predicate`, then write each ``NAME=@FILE`` credential
-    on the bound session (``POST /credentials``)."""
+    on the bound session (``POST /credentials``).
+
+    When *policy* is ``None``, reuses the policy recorded by the last passing ``attest``.
+    """
     values = _values(pairs)
     _refuse_fail_closed(instance, "delivery-refused")
+    if policy is None:
+        approved = instance.data.get("attested")
+        if not isinstance(approved, dict):
+            raise StateError(
+                f"{instance.id} has not passed an attestation yet.",
+                hint=f"Pass --policy FILE, or run `tundravm attest {instance.id} --policy FILE` "
+                "first.",
+            )
+        policy = Path(approved["policy"])
     profile = instance.build.profile
     declared = {str(s["name"]) for s in instance.build.runtime().get("secrets", ())}
     _known(values, declared, profile)
@@ -944,12 +950,16 @@ def deliver(
     signature = signed(instance, evidence, recorded_operator(instance))
     post(channel, evidence, "/credentials", {"credentials": encoded, **signature})
     names = tuple(name for name, _ in values)
+    owner = evidence.owner or _fingerprint_of(signature)
+    if evidence.pins_owner and owner is not None:
+        instance.data["owner"] = owner
+        instance.save()
     instance.event(
         "delivered",
         secrets=list(names),
         verdict=result.verdict,
         channel=CHANNEL,
-        owner=evidence.owner or _fingerprint_of(signature),
+        owner=owner,
     )
     return result, names
 
@@ -979,69 +989,6 @@ def _refuse_fail_closed(instance: Instance, event: str, **fields: object) -> Non
         hint="Run a development build (`tundravm run --dev --mode simulated`) to try values, "
         "or the production build on TDX (`--mode tdx`, `deploy`).",
     )
-
-
-def read_passphrase(volume: str) -> bytes:
-    """The passphrase from the terminal (not echoed), or standard input when piped."""
-    if sys.stdin.isatty():
-        return getpass.getpass(f"passphrase for volume {volume}: ").encode()
-    return sys.stdin.buffer.read().rstrip(b"\n")
-
-
-def unlock(
-    instance: Instance,
-    volume: str,
-    passphrase: bytes | Callable[[], bytes],
-    *,
-    validator: str | None = None,
-    connect: Connector | None = None,
-) -> Attestation:
-    """Verify again with the last approved policy, then hand an ``OperatorKey()`` volume's
-    passphrase to ``key-gen`` on the bound session (``POST /unlock``).
-
-    *passphrase* may be a callable: it is asked for only once the attestation released it
-    (so a refused unlock never prompts)."""
-    _refuse_fail_closed(instance, "unlock-refused", volume=volume)
-    volumes = {str(v["name"]): v for v in instance.build.runtime().get("volumes", ())}
-    found = volumes.get(volume)
-    if volumes and found is None:
-        raise ValidationError(
-            f"The image declares no volume {volume!r}.",
-            hint=f"Volumes: {', '.join(sorted(volumes))}.",
-        )
-    if found is not None and (found.get("unlock") or {}).get("kind") != "operator-key":
-        raise ValidationError(
-            f"Volume {volume} does not unlock with an operator key.",
-            hint="Only an OperatorKey() volume takes a passphrase over the control plane.",
-        )
-    approved = instance.data.get("attested")
-    if not isinstance(approved, dict):
-        raise StateError(
-            f"{instance.id} has not passed an attestation yet.",
-            hint=f"Run `tundravm attest {instance.id} --policy FILE` first.",
-        )
-    result, evidence, channel = _released(
-        instance, Path(approved["policy"]), "unlock-refused", validator, connect, volume=volume
-    )
-    if volume not in evidence.volumes:
-        raise ValidationError(
-            f"The image declares no volume {volume!r}.",
-            hint=f"Volumes: {', '.join(evidence.volumes) or 'none'}.",
-        )
-    signature = signed(instance, evidence, recorded_operator(instance))
-    value = passphrase() if callable(passphrase) else passphrase
-    if not value:
-        raise ValidationError("An empty passphrase.", hint="Type it, or pipe it on stdin.")
-    passphrase_b64 = base64.b64encode(value).decode()
-    post(
-        channel, evidence, "/unlock", {"volume": volume, "passphrase": passphrase_b64, **signature}
-    )
-    owner = evidence.owner or _fingerprint_of(signature)
-    if owner is not None:
-        instance.data["owner"] = owner
-        instance.save()
-    instance.event("unlocked", volume=volume, verdict=result.verdict, channel=CHANNEL, owner=owner)
-    return result
 
 
 def _fingerprint_of(signature: Mapping[str, str]) -> str | None:
@@ -1087,7 +1034,8 @@ def switch(
         raise AttestationError(
             f"Refused: {instance.id} is a production build that pins no operator, so anyone "
             "reaching its endpoint could open a window; nothing was sent.",
-            hint="Give the image a Volume(unlock=OperatorKey()): its owner alone switches.",
+            hint="Give the image a Volume.encrypted(..., key=Secret(...)): its owner alone "
+            "switches.",
         )
     signature = signed(instance, evidence, recorded_operator(instance))
     done = exchange(channel, evidence, "/mode", {"mode": mode, **signature})
@@ -1134,8 +1082,8 @@ def rotate(
     )
     if not evidence.pins_owner:
         raise ValidationError(
-            f"{instance.id} pins no operator: its image has no OperatorKey() volume.",
-            hint="Only an OperatorKey() volume's owner rotates.",
+            f"{instance.id} pins no operator: its image has no operator-pushed encrypted volume.",
+            hint="Only an operator-pushed encrypted volume's owner rotates.",
         )
     if evidence.owner is None:
         raise ValidationError(
@@ -1185,10 +1133,8 @@ __all__ = [
     "signed",
     "switch",
     "post",
-    "read_passphrase",
     "pin_host_keys",
     "read_policy",
     "release_predicate",
-    "unlock",
     "verify",
 ]

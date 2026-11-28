@@ -47,10 +47,11 @@ from ._secrets import (
     OperatorPush,
     Secret,
     SecretBinding,
+    TpmSeal,
     Vault,
 )
 from ._service import Service
-from ._storage import OperatorKey, TpmSeal, Volume, VolumeDirectory
+from ._storage import Volume, VolumeDirectory
 from ._values import (
     TCP,
     UDP,
@@ -113,7 +114,6 @@ __all__ = [
     "Listen",
     "Mkosi",
     "Notify",
-    "OperatorKey",
     "OperatorPush",
     "Package",
     "Profile",

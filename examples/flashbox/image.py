@@ -37,7 +37,7 @@ from tundravm import (
 )
 
 # ── Storage & L1 node ───────────────────────────────────────────────────────
-data = Volume.operator("data")
+data = Volume.encrypted("data", key=Secret("data-key"))
 jwt = GeneratedKey.hex("jwt", bytes=32)
 
 nethermind = Nethermind(

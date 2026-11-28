@@ -17,7 +17,6 @@ TOOLS_LOCAL = "tundravm:tools"
 TOOL_PROGRAMS: Mapping[str, Mapping[str, str]] = {
     "attested-endpoint": {},
     "disk-setup": {
-        "cryptsetup": "cryptsetup",
         "mkfs.ext4": "e2fsprogs",
         "mount": "mount",
         "umount": "mount",
@@ -34,6 +33,11 @@ TOOL_PROGRAMS: Mapping[str, Mapping[str, str]] = {
 package that ships each. A module that installs a command lists those packages, so the
 image has what the command runs (``tests/compiler/test_unit_programs.py`` reads the Go
 code for the programs)."""
+
+LUKS_PROGRAMS: Mapping[str, str] = {
+    "cryptsetup": "cryptsetup",
+}
+"""What ``disk-setup`` executes for an encrypted disk alone."""
 
 TPM_PROGRAMS: Mapping[str, str] = {
     "tpm2_nvdefine": "tpm2-tools",

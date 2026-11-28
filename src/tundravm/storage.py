@@ -1,14 +1,15 @@
-"""Persistent storage: encrypted volumes, the directories services keep on them, and how
-each volume unlocks.
+"""Persistent storage: encrypted or unencrypted volumes and the directories services keep on them.
 
-``Volume("data", unlock=OperatorKey())`` is a LUKS2 volume at ``/persistent/data`` an operator
-unlocks after attesting the instance (``tundravm secrets unlock INSTANCE data``);
-:class:`TpmSeal` and :class:`~tundravm.secrets.AttestedPull` are the unattended alternatives.
-``volume.directory("app")`` is a :class:`VolumeDirectory` a service binds as its state.
+``Volume.encrypted("data", key=Secret("data-key"))`` is a LUKS2 volume at
+``/persistent/data`` whose encryption key follows the normal :class:`~tundravm.secrets.Secret`
+lifecycle (operator push via ``tundravm secrets deliver``, :class:`~tundravm.secrets.AttestedPull`,
+:class:`~tundravm.secrets.Vault`, cloud secret managers, or :class:`~tundravm.secrets.TpmSeal`);
+``Volume.unencrypted("cache")`` is a plain ext4 volume. ``volume.directory("app")`` is a
+:class:`VolumeDirectory` a service binds as its state.
 """
 
 from __future__ import annotations
 
-from tundravm._image._storage import OperatorKey, TpmSeal, Volume, VolumeDirectory
+from tundravm._image._storage import Volume, VolumeDirectory
 
-__all__ = ["OperatorKey", "TpmSeal", "Volume", "VolumeDirectory"]
+__all__ = ["Volume", "VolumeDirectory"]

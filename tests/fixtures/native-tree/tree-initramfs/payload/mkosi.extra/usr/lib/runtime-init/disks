@@ -1,4 +1,5 @@
 #!/bin/bash
 set -euo pipefail
 
+until [ -e /run/tundravm/credentials/vault-key ]; do sleep 1; done
 /usr/bin/disk-setup setup /etc/tdx/disk-setup.yaml

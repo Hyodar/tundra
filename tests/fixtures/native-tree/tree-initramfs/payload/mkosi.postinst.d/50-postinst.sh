@@ -33,6 +33,7 @@ mkosi-chroot systemctl enable ssh-host-keys.service
 mkosi-chroot systemctl enable tundravm-ops.service
 mkosi-chroot systemctl enable dropbear.service
 mkosi-chroot systemctl enable systemd-user-sessions.service
+mkosi-chroot systemctl enable credential-vault-key.service
 mkosi-chroot systemctl enable attested-tls-8443-key.service
 mkosi-chroot systemctl enable attested-tls-8443.service
 mkosi-chroot systemctl enable nftables.service

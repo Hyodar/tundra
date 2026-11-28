@@ -386,12 +386,12 @@ GCP_WALK = [
     ),
     (("deploy", "mode", "prover-1"), [], "tdx on gcp, production build, issuer tdx: a TDX guest"),
     (
-        ("deploy", "upgrade", "prover-1", "--build", "latest", *ATTESTED),
+        ("deploy", "upgrade", "prover-1", "--build", "latest", *ATTESTED, "data-key=@{data_key}"),
         [f"{GCE} describe tdx-prover-000003 {G} --format=json", *_launch(5, 6), *_move(3, 6)],
         "upgraded prover-1 -> prover-2",
     ),
     (
-        ("deploy", "rollback", "prover-2", *ATTESTED),
+        ("deploy", "rollback", "prover-2", *ATTESTED, "data-key=@{data_key}"),
         [
             f"{GCE} describe tdx-prover-000006 {G} --format=json",
             f"{GCE} start tdx-prover-000003 {G}",
@@ -412,18 +412,20 @@ def test_gcp_lifecycle_makes_the_recorded_calls(
 ) -> None:
     """deploy, status, logs, mode, upgrade and rollback, in order: each one's calls (each
     step's VM a fresh boot of the attested endpoint)."""
-    monkeypatch.setattr(bootstrap, "read_passphrase", lambda volume: b"passphrase")
     monkeypatch.setattr(deployments, "_wait_ready", lambda instance, timeout: True)
     key = tmp_path / "op"
     key.write_text("k")
     key.with_name("op.pub").write_text("ssh-ed25519 " + base64.b64encode(bytes(51)).decode())
     policy = tmp_path / "peer.json"
     policy.write_text(json.dumps(PEER))
+    data_key = tmp_path / "data-key"
+    data_key.write_bytes(b"passphrase")
     with _tcp(FakeValidator()) as validator:
         values = {
             "artifact": prover_build.artifact("gcp"),
             "policy": policy,
             "key": key,
+            "data_key": data_key,
             "validator": validator,
         }
         for argv, calls, shown in GCP_WALK:

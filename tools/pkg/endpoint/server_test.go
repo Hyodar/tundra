@@ -20,7 +20,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -70,7 +69,6 @@ func start(t *testing.T) *fixture {
 	must(t, os.WriteFile(filepath.Join(dir, "ssh_host_ed25519_key.pub"), []byte("ssh-ed25519 AAAAhost root@guest\n"), 0o644))
 	must(t, os.WriteFile(filepath.Join(dir, "instance-key.pub"), []byte("02"+strings.Repeat("ab", 32)+"\n"), 0o644))
 	must(t, os.WriteFile(filepath.Join(dir, "mode"), []byte("simulated\n"), 0o644))
-	must(t, syscall.Mkfifo(filepath.Join(dir, "data.fifo"), 0o600))
 	must(t, os.MkdirAll(filepath.Join(dir, "box", "host"), 0o755))
 	must(t, os.WriteFile(filepath.Join(dir, "box", "host", "ssh_host_ed25519_key.pub"), []byte("ssh-ed25519 AAAAbox box\n"), 0o644))
 	spki := certificate(t, filepath.Join(dir, "cert.pem"))
@@ -80,8 +78,10 @@ func start(t *testing.T) *fixture {
 		SSHHostKeys: filepath.Join(dir, "ssh_host_*_key.pub"),
 		InstanceKey: filepath.Join(dir, "instance-key.pub"),
 		ModeFile:    filepath.Join(dir, "mode"),
-		Credentials: []Credential{{Name: "jwt", Path: filepath.Join(dir, "jwt")}},
-		Volumes:     []Volume{{Name: "data", Pipe: filepath.Join(dir, "data.fifo")}},
+		Credentials: []Credential{
+			{Name: "jwt", Path: filepath.Join(dir, "jwt")},
+			{Name: "data-key", Path: filepath.Join(dir, "data-key")},
+		},
 		AttestedTLS: []Listener{{Port: 8546, Certificate: filepath.Join(dir, "cert.pem")}},
 		SSH:         &SSHConfig{Dir: filepath.Join(dir, "ssh")},
 		Containers: []Container{{
@@ -188,7 +188,7 @@ func TestEvidenceBindsTheSessionKey(t *testing.T) {
 			found.Containers[0].Port == 10022 && len(found.Containers[0].SSHHostKeys) == 1},
 		{"the mode is the gate's", found.Mode == "simulated"},
 		{"simulator metadata is attached", string(found.Metadata) != ""},
-		{"accepts names the credentials", len(found.Accepts.Credentials) == 1 && found.Accepts.SSHKey},
+		{"accepts names the credentials", len(found.Accepts.Credentials) == 2 && found.Accepts.SSHKey},
 	}
 	for _, c := range checks {
 		if !c.ok {
@@ -230,11 +230,6 @@ func TestWritesAreBoundToTheSession(t *testing.T) {
 			f.evidence(c, nonce(7))
 			return f.post(c, "/credentials", credentials(nonce(7), map[string]string{"jwt": "w"}))
 		}, http.StatusConflict},
-		{"unlock with nothing reading the FIFO", func(f *fixture) (int, string) {
-			c := f.session()
-			f.evidence(c, nonce(8))
-			return f.post(c, "/unlock", map[string]string{"nonce": nonce(8), "volume": "data", "passphrase": "cA=="})
-		}, http.StatusConflict},
 		{"a second operator SSH key", func(f *fixture) (int, string) {
 			c := f.session()
 			f.evidence(c, nonce(9))
@@ -266,26 +261,12 @@ func TestDeliveredValuesLandWhereTheConfigSays(t *testing.T) {
 	if string(data) != "token" || info.Mode().Perm() != 0o600 {
 		t.Fatalf("jwt is %q mode %v", data, info.Mode())
 	}
-	read := make(chan []byte, 1)
-	go func() {
-		got, _ := os.ReadFile(filepath.Join(f.dir, "data.fifo"))
-		read <- got
-	}()
 	f.evidence(c, nonce(12))
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		status, body := f.post(c, "/unlock", map[string]string{"nonce": nonce(12), "volume": "data", "passphrase": base64.StdEncoding.EncodeToString([]byte("pass"))})
-		if status == http.StatusOK {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("unlock: %d %s", status, body)
-		}
-		f.evidence(c, nonce(12))
-		time.Sleep(20 * time.Millisecond)
+	if status, body := f.post(c, "/credentials", credentials(nonce(12), map[string]string{"data-key": "pass"})); status != http.StatusOK {
+		t.Fatalf("volume key delivery: %d %s", status, body)
 	}
-	if got := <-read; string(got) != "pass" {
-		t.Fatalf("the FIFO read %q", got)
+	if got, err := os.ReadFile(filepath.Join(f.dir, "data-key")); err != nil || string(got) != "pass" {
+		t.Fatalf("data-key is %q (%v)", got, err)
 	}
 	f.evidence(c, nonce(13))
 	f.post(c, "/ssh-key", map[string]string{"nonce": nonce(13), "key": "ssh-ed25519 AAAAop op@host"})

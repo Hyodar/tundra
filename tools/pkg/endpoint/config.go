@@ -26,8 +26,10 @@ type Config struct {
 	// Credentials are the names POST /credentials takes and where each lands; a name
 	// listed twice lands in both places.
 	Credentials []Credential `yaml:"credentials"`
-	// Volumes are the volumes POST /unlock takes a passphrase for.
-	Volumes []Volume `yaml:"volumes"`
+	// Owners are the boot's owner files (/run/tundravm/owner/<volume>) for encrypted
+	// volumes whose LUKS2 header pins the operator's SSH key: with one, every write must
+	// be signed by the owner, and the first signed one pins its signer.
+	Owners []string `yaml:"owners"`
 	// AttestedTLS are the attested TLS ports whose certificate key the quote binds, kept
 	// in ascending port order.
 	AttestedTLS []Listener `yaml:"attested_tls"`
@@ -75,16 +77,6 @@ type Credential struct {
 	Mode       string `yaml:"mode"`
 	Owner      string `yaml:"owner"`
 	KeyOptions string `yaml:"key_options,omitempty"`
-}
-
-// Volume is one volume whose passphrase goes into key-gen's FIFO at Pipe. Owner, set for
-// an OperatorKey() volume, is the boot's owner file (/run/tundravm/owner/<name>) that
-// disk-setup fills from the volume's header: with it, every write must be signed by the
-// owner, and the first signed one pins its signer.
-type Volume struct {
-	Name  string `yaml:"name"`
-	Pipe  string `yaml:"pipe"`
-	Owner string `yaml:"owner"`
 }
 
 // SSHConfig is where the operator's SSH key goes: root's Dir, or the file of the Login
@@ -159,15 +151,12 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("credential %s: %w", cred.Name, err)
 		}
 	}
-	volumes := map[string]bool{}
-	for _, v := range c.Volumes {
-		if !namePattern.MatchString(v.Name) || volumes[v.Name] || !filepath.IsAbs(v.Pipe) {
-			return fmt.Errorf("volume %q is invalid, repeated or has no absolute pipe", v.Name)
+	owners := map[string]bool{}
+	for _, path := range c.Owners {
+		if path == "" || !filepath.IsAbs(path) || owners[path] {
+			return fmt.Errorf("owner %q is invalid, repeated or not absolute", path)
 		}
-		volumes[v.Name] = true
-		if v.Owner != "" && !filepath.IsAbs(v.Owner) {
-			return fmt.Errorf("volume %s: owner %q is not absolute", v.Name, v.Owner)
-		}
+		owners[path] = true
 	}
 	if c.LoginKeys == "" {
 		c.LoginKeys = "/etc/tundravm/ssh"

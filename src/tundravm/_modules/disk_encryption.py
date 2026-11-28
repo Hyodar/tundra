@@ -7,7 +7,7 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Literal
 
-from tundravm._modules.base import Module, tool_packages, tools_source
+from tundravm._modules.base import LUKS_PROGRAMS, Module, tool_packages, tools_source
 from tundravm._modules.key_generation import KeySpec, validate_entry_name
 from tundravm._source import GitSource, GoBuild, Install, LocalSource, SourceBuild
 from tundravm.errors import ValidationError
@@ -71,6 +71,7 @@ class DiskSpec:
     )
     dirs: tuple[str, ...] = field(default=DEFAULT_DISK_DIRS, kw_only=True)
     owner: bool = field(default=False, kw_only=True)
+    waits: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         validate_entry_name(self.name, kind="disk")
@@ -79,7 +80,7 @@ class DiskSpec:
             if key.output is None:
                 raise ValidationError(
                     f"disk {self.name!r}: key {key.name!r} has no output path to read.",
-                    hint="Unlock the volume with OperatorKey(), AttestedPull(...) or TpmSeal(...).",
+                    hint="Give the key an output path, or pass key_path= directly.",
                 )
             if self.key_path is not None and self.key_path != key.output:
                 raise ValidationError(
@@ -98,7 +99,7 @@ class DiskSpec:
             if self.mapper_name is not None:
                 raise ValidationError(
                     "a plain volume cannot name its device mapper.",
-                    hint="Give the Volume an unlock= so it is encrypted.",
+                    hint="Use Volume.encrypted(name, key=Secret(...)) for an encrypted volume.",
                     context={"disk": self.name, "mapper_name": self.mapper_name},
                 )
 
@@ -135,7 +136,7 @@ class DiskEncryption(Module):
         if not self.disks:
             raise ValidationError(
                 "volume encryption has no volume to encrypt.",
-                hint='Keep state on a Volume("data", unlock=OperatorKey()).',
+                hint='Keep state on a Volume.encrypted("data", key=Secret("data-key")).',
             )
 
         names: set[str] = set()
@@ -193,8 +194,9 @@ class DiskEncryption(Module):
     def packages(self) -> tuple[str, ...]:
         """What the image installs for ``disk-setup`` and the step's mapper renames: the
         packages of the programs it runs (:data:`~tundravm._modules.base.TOOL_PROGRAMS`),
-        ``e2fsprogs`` for the ``mkfs.ext4`` it formats with among them."""
-        return tool_packages("disk-setup")
+        adding ``cryptsetup`` only when at least one disk is encrypted."""
+        luks = LUKS_PROGRAMS.values() if any(spec.encrypted for spec in self.disks) else ()
+        return tuple(sorted({*tool_packages("disk-setup"), *luks}))
 
     def render_config(self) -> str:
         """The aggregate ``disk-setup`` config: one entry per disk."""
@@ -243,8 +245,16 @@ class DiskEncryption(Module):
         return ('    strategy: "largest"',)
 
     def render_init_script(self) -> str:
-        """The ``disks`` runtime-init step: ``disk-setup``, then any mapper renames."""
-        lines = [f"/usr/bin/disk-setup setup {shlex.quote(self.config_path)}"]
+        """The ``disks`` runtime-init step: wait for async key files, run ``disk-setup``,
+        then any mapper renames."""
+        lines: list[str] = []
+        waited = sorted(
+            {spec.key_path for spec in self.disks if spec.waits and spec.key_path is not None}
+        )
+        if waited:
+            test = " && ".join(f"[ -e {shlex.quote(path)} ]" for path in waited)
+            lines.append(f"until {test}; do sleep 1; done")
+        lines.append(f"/usr/bin/disk-setup setup {shlex.quote(self.config_path)}")
         for spec in self.disks:
             if spec.encrypted and spec.mapper_name:
                 generated_mapper = spec.generated_mapper_name

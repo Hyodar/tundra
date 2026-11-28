@@ -1,7 +1,6 @@
 [Unit]
 Description=Runtime Init
-After=runtime-init-secrets.service
-Requires=runtime-init-secrets.service
+
 
 [Service]
 Type=oneshot

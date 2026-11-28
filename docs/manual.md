@@ -157,11 +157,12 @@ Volumes and secrets are discovered automatically from whatever references them�
 
 ### Volumes
 
-`Volume.operator("data")` (or `Volume("data", unlock=...)`) creates a LUKS2 + ext4 volume mounted at `/persistent/<name>`, matched strictly by `/dev/disk/by-id/*-tundravm-<name>`. It formats only uninitialized disks so a bad passphrase never wipes data.
+`Volume.encrypted("data", key=Secret("data-key"))` creates a LUKS2 + ext4 volume mounted at `/persistent/<name>`, matched strictly by `/dev/disk/by-id/*-tundravm-<name>`. It formats only uninitialized disks so a bad key never wipes data. Its `key=` is a normal `Secret` (required, no `refresh=`), so volume keys share the entire secret lifecycle:
 
-- `Volume.operator("data")` / `unlock=OperatorKey()` — unlocked per boot via `tundravm secrets unlock`; the first signed write pins the owner's SSH key in the volume header.
-- `Volume.tpm("data", platform=..., pcrs=...)` / `unlock=TpmSeal(...)` — random key sealed to the platform vTPM (`azure`, `gcp`, `swtpm`; PCR policy enforcement is pending).
-- `Volume.pull("data", url, audience=...)` / `unlock=AttestedPull(...)` — pulls the LUKS2 passphrase via hardware-attested `secret-fetch` into the volume's unlock FIFO (an operator can also unlock over `:8745`).
+- `Volume.encrypted("data", key=Secret("data-key"))` (default `OperatorPush()`) — delivered per boot via `tundravm secrets deliver`; the first signed write pins the owner's SSH key in the volume header.
+- `Volume.encrypted("data", key=Secret("data-key", source=TpmSeal(platform=..., pcrs=...)))` — random key generated and sealed to the platform vTPM (`azure`, `gcp`, `swtpm`; PCR policy enforcement is pending).
+- `Volume.encrypted("data", key=Secret("data-key", source=AttestedPull(...)))` (or `Vault`, `GcpSecretManager`, `AzureKeyVault`, `AwsSecretsManager`, or a priority list) — pulls the LUKS2 key via `secret-fetch`.
+- `Volume.unencrypted("scratch")` — explicit plain ext4 disk without LUKS2 encryption (emits a `volume-unencrypted` warning in production profiles; clean in `dev`).
 
 Bind directories with `data.directory("app")` (or `group=login` / `group=container` / `group="name"` for setgid sharing; `state.file("output.log")` joins paths inside it).
 
@@ -169,7 +170,7 @@ Bind directories with `data.directory("app")` (or `group=login` / `group=contain
 
 | Type | Source | Guest path |
 |---|---|---|
-| `Secret("name", source=...)` | Defaults to `OperatorPush()` (`secrets deliver`); also supports `AttestedPull`, `Vault`, `GcpSecretManager`, `AzureKeyVault`, `AwsSecretsManager`, priority lists (`source=[...]`), and optional `refresh="1h", on_change="reload"\|"restart"` | `/run/tundravm/credentials/<name>` (tmpfs `0600`) |
+| `Secret("name", source=...)` | Defaults to `OperatorPush()` (`secrets deliver`); also supports `AttestedPull`, `Vault`, `GcpSecretManager`, `AzureKeyVault`, `AwsSecretsManager`, `TpmSeal(platform=..., pcrs=...)` (generated and sealed in vTPM NV, usable by services or encrypted volumes), priority lists (`source=[...]`), and optional `refresh="1h", on_change="reload"\|"restart"` | `/run/tundravm/credentials/<name>` (tmpfs `0600`) |
 | `GeneratedKey.<method>("name", ...)` | Generated fresh each boot inside the guest (`.hex`/`.base64`/`.raw` with `bytes=`, `.ed25519`, `.ecdsa(curve=)`, `.rsa(bits=)`) | `/run/tundravm/secrets/<name>` (tmpfs `0600`) |
 | `InstanceKey()` | Fresh secp256k1 key pair generated each boot, public key bound in quote | `/run/tundravm/instance-key.pem` (tmpfs `0600`) |
 
@@ -182,7 +183,7 @@ Pass a secret or `secret.arg("--flag=")` directly in `Service` `argv` (or `envir
 
 ### The control plane
 
-Enabled automatically whenever an image has operator-pushed secrets, an `OperatorKey`/`AttestedPull` volume, firewall modes, or `AttestedTLS`: runs `attested-endpoint` on `:8745` (quote-bound TLS) and `sshd` on `:22`. On TDX, SSH keys are accepted only from the confirmed volume owner after unlock.
+Enabled automatically whenever an image has operator-pushed secrets (including operator-pushed volume keys), firewall modes, or `AttestedTLS`: runs `attested-endpoint` on `:8745` (quote-bound TLS) and `sshd` on `:22`. On TDX, SSH keys are accepted only from the confirmed volume owner after the encrypted volume opens.
 
 ## Network and observability
 
@@ -260,7 +261,7 @@ See [What `build` prints](trust.md#what-build-prints) for reading build reports 
 
 ### The boot probe
 
-Development builds run `tundravm-probe.service` at boot (`tundravm dev` / `run --probe`) checking `mode`, `cmdline`, `root`/`rootfs:`, `time:nts`, `dns`, `service:`/`socket:`/`timer:`, `port:`, `volume:`, `egress:`, `observability:`, `hardening:`, `kernel:`, `host-keys`, `login:`/`menu:`/`ssh:root`, `container:`/`container-ssh:`, `mode:firewall`, `key:instance`, `owner:`, `endpoint:`, and `attested-tls:`. Rows blocked on locked volumes re-run automatically after `secrets unlock`.
+Development builds run `tundravm-probe.service` at boot (`tundravm dev` / `run --probe`) checking `mode`, `cmdline`, `root`/`rootfs:`, `time:nts`, `dns`, `service:`/`socket:`/`timer:`, `port:`, `volume:`, `egress:`, `observability:`, `hardening:`, `kernel:`, `host-keys`, `login:`/`menu:`/`ssh:root`, `container:`/`container-ssh:`, `mode:firewall`, `key:instance`, `owner:`, `endpoint:`, and `attested-tls:`. Rows blocked on locked volumes re-run automatically after `secrets deliver` delivers the volume key.
 
 ## Deploy and attest
 
@@ -279,7 +280,7 @@ Development builds run `tundravm-probe.service` at boot (`tundravm dev` / `run -
 
 ### Delivering secrets
 
-`secrets deliver` and `secrets unlock` re-attest on a fresh TLS session before writing values once per boot:
+`secrets deliver` re-attests on a fresh TLS session before writing values (both service credentials and LUKS2 volume keys) once per boot:
 
 | Instance | Releases on |
 |---|---|

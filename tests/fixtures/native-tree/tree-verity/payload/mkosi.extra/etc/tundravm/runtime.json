@@ -12,22 +12,35 @@
   "management_port": 8745,
   "rootfs": "verity",
   "schema": 1,
-  "secrets": [],
+  "secrets": [
+    {
+      "location": "/run/tundravm/credentials/vault-key",
+      "name": "vault-key",
+      "required": true,
+      "sources": [
+        {
+          "kind": "operator-push"
+        }
+      ],
+      "units": [
+        "runtime-init-disks.service"
+      ]
+    }
+  ],
   "volumes": [
     {
       "device": "/dev/disk/by-id/*-tundravm-vault",
       "directories": [
         "/persistent/vault/ledger"
       ],
+      "encrypted": true,
       "filesystem": "ext4",
+      "key": "vault-key",
       "lun": 0,
       "mount": "/persistent/vault",
       "name": "vault",
-      "pipe": "/run/tundravm/unlock/vault",
-      "serial": "tundravm-vault",
-      "unlock": {
-        "kind": "operator-key"
-      }
+      "owner": true,
+      "serial": "tundravm-vault"
     }
   ]
 }

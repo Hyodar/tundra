@@ -44,8 +44,8 @@ class SshAccess(Component):
     *keys* are public keys baked into the image; *from_delivery* accepts the key the
     attested endpoint takes once ``tundravm attest`` verified the quote binding the host
     keys. On a TDX boot the endpoint takes that key only from an owner the encrypted copy
-    of an ``OperatorKey()`` volume confirmed, so a TDX image without one gets no delivered
-    key at all: bake it with *keys*. *login* is an account other than root, or a list of
+    of an operator-pushed encrypted volume confirmed, so a TDX image without one gets no
+    delivered key at all: bake it with *keys*. *login* is an account other than root, or a list of
     them: a :class:`Login` gets in with its own keys, or the owner's (``owner=True``), into
     the static ``logincli`` dispatcher over its measured manifest, with privileged commands
     running through the ``ops-exec`` Unix socket (no ``sudo``). An

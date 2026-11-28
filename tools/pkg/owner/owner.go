@@ -1,5 +1,5 @@
 // Package owner is who may operate an instance whose volume an operator unlocks: one
-// OpenSSH public key, pinned in a LUKS2 token of each OperatorKey() volume (disk-setup
+// OpenSSH public key, pinned in a LUKS2 token of each operator-owned encrypted volume (disk-setup
 // reads and writes it), mirrored for the boot in /run/tundravm/owner/<volume> (the attested
 // endpoint reads and pins it), and proved on each delivery by an SSH signature over the
 // session nonce.

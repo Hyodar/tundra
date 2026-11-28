@@ -19,13 +19,13 @@ from tundravm.errors import TdxError
 from tundravm.ports import TCP
 from tundravm.secrets import Credential, Secret
 from tundravm.sources import Git, GoBinary, Local
-from tundravm.storage import OperatorKey, Volume
+from tundravm.storage import Volume
 from tundravm.systemd import Every
 
 from .conftest import STARTER_SOURCE
 
 APP = ["/usr/bin/app"]
-DATA = Volume("data", unlock=OperatorKey())
+DATA = Volume.encrypted("data", key=Secret("data-key"))
 
 
 EDITS_A_MISSING_SERVICE = """\
@@ -148,7 +148,9 @@ ROWS: list[tuple[str, Callable[[Path], object], str, str]] = [
                 Service(
                     "b",
                     APP,
-                    state=Volume("data", unlock=OperatorKey(), mount="/srv").directory("b"),
+                    state=Volume.encrypted("data", key=Secret("data-key"), mount="/srv").directory(
+                        "b"
+                    ),
                 ),
             ],
         ),
@@ -156,10 +158,10 @@ ROWS: list[tuple[str, Callable[[Path], object], str, str]] = [
         "Declare it once",
     ),
     (
-        "volume-without-unlock",
+        "volume-without-key",
         lambda _: Volume("data"),
-        'Volume("data") needs unlock=',
-        "OperatorKey()",
+        'Volume("data") needs key=',
+        'Volume("data", key=Secret("data-key"))',
     ),
     (
         "profile-edits-a-missing-service",

@@ -20,7 +20,7 @@ from tundravm.errors import ValidationError
 from tundravm.ports import TCP, UDP
 from tundravm.secrets import Secret
 from tundravm.sources import Git, GoBinary, Local
-from tundravm.storage import OperatorKey, Volume
+from tundravm.storage import Volume
 from tundravm.systemd import Resources, TcpProbe
 from tundravm.testing import plan
 
@@ -253,7 +253,7 @@ def test_an_owned_file_beside_a_built_binary_lowers() -> None:
 
 
 def test_a_file_under_a_volume_is_refused() -> None:
-    data = Volume("data", unlock=OperatorKey())
+    data = Volume.encrypted("data", key=Secret("data-key"))
     image = Image(
         "x",
         services=[Service("app", ["/usr/bin/app"], state=data.directory("app"))],
@@ -390,7 +390,9 @@ def test_what_a_service_edit_still_refuses(
     db = Service("db", ["/usr/bin/db"], readiness=TcpProbe(5432))
     api = Service("api", ["/usr/bin/api"], requires=[db.ready])
     vol = Service(
-        "vol", ["/usr/bin/vol"], state=Volume("data", unlock=OperatorKey()).directory("vol")
+        "vol",
+        ["/usr/bin/vol"],
+        state=Volume.encrypted("data", key=Secret("data-key")).directory("vol"),
     )
     app = Service("app", ["/usr/bin/app"])
     built = Service("bin", [GoBinary(Local("."), name="bin")])

@@ -135,7 +135,7 @@ def _spec(cls: type) -> _Spec | None:
 _EXAMPLES = {
     ("Service", "argv"): '["/usr/bin/app", "--flag"]',
     ("Git", "ref"): '"v1.2.3"',
-    ("Volume", "unlock"): "OperatorKey()",
+    ("Volume", "key"): 'Secret("data-key")',
     ("GoBinary", "source"): 'Local("app")',
     ("CargoBinary", "source"): 'Local("app")',
     ("Build", "source"): 'Local("app")',

@@ -42,7 +42,7 @@ isolated searcher environment (**`bob`**) inside an Intel TDX VM:
 | **Base OS & measured root** | Debian trixie (`20261018T143805Z`), UKI + `dm-verity` + volatile overlay | `Debian(snapshot="20261018T143805Z")`, `RootFS.verity()` | `payload/mkosi.conf`, `mkosi.repart/10-root.conf`, `11-root-verity.conf` |
 | **Custom hardened kernel** | `gregkh/linux` 6.18.57 on `6.18.15-1~bpo13+1` cloud config, module-less, FQ+BBR, AF_ALG, conntrack mark, GCP ACPI patch | `Kernel.build("6.18.57", ...)` + `Network(modes=...)` + `Volume` + `Container` + `RootFS.verity()` kernel fragments | `payload/kernel/fragment.config`, `payload/mkosi.build.d/10-kernel.sh` |
 | **Sysctls & kernel cmdline** | `vm.max_map_count=2097152`, KSPP sysctls, `transparent_hugepage=madvise`, `mitigations=auto,nosmt` | `Image(sysctl={"vm.max_map_count": 2097152})`, `Kernel.build(cmdline=["transparent_hugepage=madvise"])`, `TeeBase` | `etc/sysctl.d/50-tundravm-tee.conf`, `60-flashbox.conf`, `payload/mkosi.conf` |
-| **Encrypted volume & unlock** | `persistent-mount.service` + LUKS2 on `/persistent`, operator unlock via attested endpoint | `Volume.operator("data")` → LUKS2 on `/persistent/data`, operator-signed unlock over attested `:8745` | `etc/tdx/disk-setup.yaml`, `etc/tdx/key-gen.yaml`, `usr/lib/runtime-init/volume-data` |
+| **Encrypted volume & key delivery** | `persistent-mount.service` + LUKS2 on `/persistent`, operator unlock via attested endpoint | `Volume.encrypted("data", key=Secret("data-key"))` → LUKS2 on `/persistent/data`, operator-signed key delivery over attested `:8745` | `etc/tdx/disk-setup.yaml`, `etc/tdx/secrets.yaml`, `usr/lib/runtime-init/volume-data` |
 | **Engine API JWT** | Shared file `/tmp/jwt.hex` bind-mounted into container | `GeneratedKey.hex("jwt", bytes=32)` (32 random bytes hex on tmpfs `0600`), bound via `LoadCredential=` | `usr/lib/systemd/system/tundravm-generated-jwt.service` |
 | **L1 consensus & execution** | Lighthouse on host (JSON logs capped `5 × 100 MiB`, `--disable-quic`, `--state-cache-size=32`, `NOFILE=65536`); EL inside container | `Lighthouse(...)` & `Nethermind(...)` on host (`NOFILE=65536` / `100000`), loopback Engine API (`8551`) and RPC (`8545`) | `lighthouse.service`, `nethermind.service`, `*-ready.service` |
 | **Searcher sandbox** | Rootless Podman (`ubuntu:24.04`) + `runc` + `passt` + `fuse-overlayfs` + `init-container.sh` | `Container("bob", ...)` — systemd `RootImage=` erofs subimage, `PrivateUsers=`, `PrivatePIDs=`, `ProtectProc=invisible`, `hardening="jit"`, `/run/netns/bob` veth | `mkosi.images/bob/`, `bob.service`, `bob.service.d/20-container.conf`, `bob-net.service` |
@@ -63,9 +63,9 @@ isolated searcher environment (**`bob`**) inside an Intel TDX VM:
 `image.py` wires together the whole machine without shell glue:
 
 - **Storage & JWT** (`lines 38–39`):
-  - `data = Volume.operator("data")` declares a single LUKS2-encrypted data disk mounted at
-    `/persistent/data`, unlocked only after the instance owner verifies attestation and submits
-    the unlock key to the attested endpoint on `:8745`.
+  - `data = Volume.encrypted("data", key=Secret("data-key"))` declares a single LUKS2-encrypted data disk mounted at
+    `/persistent/data`, opened only after the instance owner verifies attestation and delivers
+    the `data-key` secret to the attested endpoint on `:8745`.
   - `jwt = GeneratedKey.hex("jwt", bytes=32)` creates a boot oneshot (`tundravm-generated-jwt.service`) that
     writes 32 random bytes of lowercase hex to `/run/tundravm/secrets/jwt` (tmpfs, `0600`) once
     per boot. Both Nethermind and Lighthouse read it through systemd `LoadCredential=`, so the

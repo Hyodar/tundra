@@ -50,6 +50,7 @@ mkosi-chroot systemctl enable tundravm-endpoint.service
 mkosi-chroot systemctl enable tundravm-generated-jwt.service
 mkosi-chroot systemctl enable ssh-host-keys.service
 mkosi-chroot systemctl enable dropbear.service
+mkosi-chroot systemctl enable credential-data-key.service
 mkosi-chroot systemctl enable attested-tls-8546-key.service
 mkosi-chroot systemctl enable attested-tls-8546.service
 mkosi-chroot systemctl enable nftables.service

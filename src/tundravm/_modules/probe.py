@@ -27,16 +27,17 @@ The checks, each only when its declaration exists (:func:`derive`):
 - ``port:N/PROTO``: each port a service exposes has a listener in ``/proc/net`` (what
   ``ss -lnt``/``-lnu`` reads; ``iproute2`` is not in a minimal image);
 - ``volume:PATH``: each ``Disk`` (a ``Volume``) is mounted there, ext4, and on a dm-crypt
-  device when it has a key; an owned one (``OperatorKey()``) also says ``owner SHA256:...``
-  (or ``owner none``), is a ``skip`` while it waits for ``tundravm secrets unlock`` (the
-  probe does not wait for an operator), and fails when its header's owner is not the one
-  the volume keeps inside; an ``AttestedPull`` one is a ``skip`` while it waits for its broker.
+  device when it has a key; an owned one (operator-pushed encrypted volume) also says
+  ``owner SHA256:...`` (or ``owner none``), is a ``skip`` while it waits for
+  ``tundravm secrets deliver`` (the probe does not wait for an operator), and fails when
+  its header's owner is not the one the volume keeps inside; a pull-backed one is a
+  ``skip`` while it waits for its secret source.
   The probe is ordered after nothing of a service whose state is on such a volume, and its
   ``service:`` and ``port:`` rows are a ``skip locked`` while the volume is not mounted, so
   a boot waiting for its operator still finishes its probe. Once the volume's step and the
   units waiting on it ran, :data:`AGAIN_UNIT` runs the whole probe again, its first line
   ``tundravm-probe: again: ...``, so the last run's lines and ``done`` are the verdicts
-  after the unlock;
+  after the volume opens;
 - ``dns``: with ``TeeBase``'s resolver, the first resolver's TLS name resolves through the
   stub, ``systemd-resolved`` holds a connection to port 853 (DNS over TLS) and, where
   ``resolvectl`` reaches it over D-Bus, reports ``+DNSOverTLS``;
@@ -293,7 +294,7 @@ class Probe:
     def again(self) -> ServiceSpec | None:
         """:data:`AGAIN_UNIT`, with a held volume: the whole probe again once the volume's
         step and the units waiting on it ran, so the last run's lines (and its ``done``) are
-        the verdicts after ``tundravm secrets unlock``. ``None`` without one."""
+        the verdicts after the volume key arrives. ``None`` without one."""
         if not self.held:
             return None
         return ServiceSpec(
@@ -939,21 +940,34 @@ def _owned(items: Iterable[Declaration]) -> Iterator[tuple[str, str, str]]:
 
 
 def _held(items: Sequence[Declaration]) -> dict[str, tuple[str, str]]:
-    """``{volume: (mount, operator|broker)}``: each volume whose key arrives over a FIFO
-    (``OperatorKey()``, ``AttestedPull``), which stays closed until someone hands it over."""
-    from tundravm.declarative.model import Disk, Key, Ref
+    """``{volume: (mount, operator|broker)}``: each volume whose key arrives asynchronously
+    (operator push or pull source), or that shares ``runtime-init-disks.service`` with one,
+    which stays closed until the key arrives."""
+    from tundravm.declarative.model import Disk, Key, Ref, SecretFile, Secrets
 
     pipes = {i.name for i in items if isinstance(i, Key) and i.strategy == "pipe"}
+    pushed_paths = {
+        target.path
+        for item in items
+        if isinstance(item, Secrets)
+        for entry in item.entries
+        for target in entry.targets
+        if isinstance(target, SecretFile)
+    }
+    disks = [item for item in items if isinstance(item, Disk)]
     found: dict[str, tuple[str, str]] = {}
-    for item in items:
-        if not isinstance(item, Disk):
-            continue
+    for item in disks:
         key = item.key
         name = key.identity[0] if isinstance(key, Ref) and key.identity else None
         if isinstance(key, Key):
             name = key.name if key.strategy == "pipe" else None
-        if item.owner or name in pipes:
-            found[item.name] = (item.mount, "operator" if item.owner else "broker")
+        if item.waits or item.owner or name in pipes:
+            by_operator = item.owner or (isinstance(key, Path) and str(key) in pushed_paths)
+            found[item.name] = (item.mount, "operator" if by_operator else "broker")
+    if found:
+        fallback = "operator" if any(how == "operator" for _, how in found.values()) else "broker"
+        for item in disks:
+            found.setdefault(item.name, (item.mount, fallback))
     return found
 
 
@@ -1525,11 +1539,11 @@ probe_volume() {
     fi
     set -- $(findmnt -n -o FSTYPE,SOURCE --mountpoint "$mount" 2>/dev/null)
     if [ $# -lt 2 ] && [ "$held" = operator ]; then
-        skip "locked until \\`tundravm secrets unlock INSTANCE ${owned##*/}\\`$owner"
+        skip "locked until \\`tundravm secrets deliver\\` delivers the volume key$owner"
     elif [ $# -lt 2 ] && [ "$held" = broker ]; then
         skip "locked until its broker releases the key"
     elif [ $# -lt 2 ]; then
-        fail "nothing is mounted at $mount: unlock it (tundravm secrets unlock INSTANCE VOLUME) or read journalctl -u runtime-init.service"
+        fail "nothing is mounted at $mount: deliver its key secret or read journalctl -u runtime-init-disks.service"
     elif [ "$1" != ext4 ]; then
         fail "$mount is $1 on $2, not ext4: disk-setup formats ext4, so this is not the volume"
     elif [ "$encrypted" = no ]; then
@@ -1549,7 +1563,7 @@ probe_locked() {
     command -v findmnt >/dev/null 2>&1 || return 1
     findmnt -n --mountpoint "$1" >/dev/null 2>&1 && return 1
     case $3 in
-        operator) skip "locked: it starts once \\`tundravm secrets unlock INSTANCE $2\\` opens $1" ;;
+        operator) skip "locked: it starts once \\`tundravm secrets deliver\\` opens $1" ;;
         *) skip "locked: it starts once the broker releases the key of $2" ;;
     esac
 }

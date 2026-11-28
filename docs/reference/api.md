@@ -1370,36 +1370,7 @@ What the node exporter reports for one mount, as selectors: a `Volume`'s `.metri
 
 ## tundravm.storage
 
-Persistent storage: encrypted volumes, the directories services keep on them, and how each volume unlocks.
-
-### `OperatorKey`
-
-*dataclass*
-
-```python
-OperatorKey()
-```
-
-Unlock with a passphrase an operator supplies on every boot (flashbots' model).
-
-### `TpmSeal`
-
-*dataclass*
-
-```python
-TpmSeal(
-    *,
-    platform: Literal['azure', 'gcp', 'swtpm'],
-    pcrs: Sequence[int],
-    recovery: Literal['none'] = 'none',
-)
-```
-
-Unlock with a random key sealed to a vTPM the operator trusts, so the platform, not an attested release, decides who opens the volume. `key-gen` keeps the key in that vTPM's NV storage rather than on the disk, so a disk moved to another instance finds no key there, an image whose `targets=` boot another vTPM is refused, and a lost vTPM state loses the data. No PCR binds the seal today, so a firmware or kernel update that changes the PCRs still opens the volume, as does a changed image, and the runtime manifest records *pcrs* for gate 3 to enforce.
-
-| Member | Does |
-|---|---|
-| `TpmSeal.refusal(targets: Sequence[str]) -> str \| None` | Why *targets* cannot boot a volume sealed this way, or `None` when they can. |
+Persistent storage: encrypted or unencrypted volumes and the directories services keep on them.
 
 ### `Volume`
 
@@ -1409,22 +1380,23 @@ Unlock with a random key sealed to a vTPM the operator trusts, so the platform, 
 Volume(
     name: str,
     *,
-    unlock: Unlock,
+    key: Secret | None,
     mount: str = '/persistent/<name>',
     filesystem: Literal['ext4'] = 'ext4',
 )
 ```
 
-A persistent, encrypted volume: `Volume("data", unlock=...)`.
+A persistent volume: `Volume.encrypted("data", key=Secret("data-key"))` or `Volume.unencrypted("cache")`.
 
 | Member | Does |
 |---|---|
 | `Volume.directory(name: str, *, mode: int = 0o750, group: str \| object \| None = None) -> VolumeDirectory` | The directory *name* on this volume, for a service's (or component's) state. |
+| `Volume.encrypted(name: str, *, key: Secret, mount: str = '/persistent/<name>', filesystem: Literal['ext4'] = 'ext4') -> Volume` | A LUKS2-encrypted persistent volume unlocked by *key* (a `Secret` following the normal secret lifecycle). |
+| `Volume.is_encrypted` | Whether the volume is LUKS2-encrypted (has a `key` secret). |
 | `Volume.metrics` | Its filesystem's series as PromQL selectors, for a `RecordingRule`: `data.metrics.available.over("128Gi")`. |
-| `Volume.operator(name: str, *, mount: str = '/persistent/<name>', filesystem: Literal['ext4'] = 'ext4') -> Volume` | A persistent volume unlocked by the operator after attestation (`Volume(name, unlock=OperatorKey())`). |
-| `Volume.pull(name: str, url: str, *, audience: str, protocol: AttestedProtocol = 'tundravm', mount: str = '/persistent/<name>', filesystem: Literal['ext4'] = 'ext4') -> Volume` | A persistent volume unlocked by hardware-attested pull from *url*. |
+| `Volume.pins_owner` | Whether the volume's LUKS2 header pins the operator's SSH key: automatic when its encryption key is delivered solely by `OperatorPush`. |
 | `Volume.ready` | "It is open, mounted, and its directories exist". |
-| `Volume.tpm(name: str, *, platform: Literal['azure', 'gcp', 'swtpm'], pcrs: Sequence[int] = (), recovery: Literal['none'] = 'none', mount: str = '/persistent/<name>', filesystem: Literal['ext4'] = 'ext4') -> Volume` | A persistent volume unlocked by a vTPM seal on *platform*. |
+| `Volume.unencrypted(name: str, *, mount: str = '/persistent/<name>', filesystem: Literal['ext4'] = 'ext4') -> Volume` | An explicitly unencrypted persistent volume (plain ext4 on the attached disk). |
 
 ### `VolumeDirectory`
 
@@ -1619,10 +1591,11 @@ A secret the image needs at run time and never contains: `Secret("jwt")`.
 | `Secret.allows_push` | Whether the attested endpoint accepts operator delivery for this secret. |
 | `Secret.arg(prefix: str) -> CredentialArg` | `<prefix>${CREDENTIALS_DIRECTORY}/<name>` as an argv word that binds this secret. |
 | `Secret.path` | Where a bound service reads it: `${CREDENTIALS_DIRECTORY}/<name>`, an argv word. |
-| `Secret.pull_sources` | The non-push sources this secret pulls from, in priority order. |
+| `Secret.pull_sources` | The remote pull sources this secret fetches from, in priority order. |
 | `Secret.ready` | "It has been delivered": what `requires=` takes for a required secret. An optional one has no wait, so nothing can wait for it. |
 | `Secret.refresh_seconds` | *refresh* in whole seconds, or `None` when periodic refresh is disabled. |
 | `Secret.sources` | The ordered sources that may deliver this secret (default `(OperatorPush(),)`). |
+| `Secret.tpm_seal` | The `TpmSeal` source when this secret is generated and vTPM-sealed, else `None`. |
 
 ### `SecretBinding`
 
@@ -1642,6 +1615,26 @@ A pull source bound to a specific *remote* path or secret name (and optional JSO
 | `SecretBinding.proxy_value` |  |
 | `SecretBinding.uses_imds` |  |
 | `SecretBinding.uses_tdx` |  |
+
+### `TpmSeal`
+
+*dataclass*
+
+```python
+TpmSeal(
+    *,
+    platform: TpmPlatform,
+    pcrs: Sequence[int] = (),
+    recovery: Literal['none'] = 'none',
+)
+```
+
+Generate a random key on first boot and seal it to a vTPM the operator trusts, unsealing it into `/run/tundravm/credentials/<name>` on subsequent boots.
+
+| Member | Does |
+|---|---|
+| `TpmSeal.egress() -> Egress \| None` |  |
+| `TpmSeal.refusal(targets: Sequence[str]) -> str \| None` | Why *targets* cannot boot a secret sealed this way, or `None` when they can. |
 
 ### `Vault`
 
@@ -2209,13 +2202,11 @@ FakeEndpoint(
     registers: Mapping[str, bytes] = {},
     debug: bool = False,
     mode: str = 'simulated',
-    credentials: tuple[str, ...] = ('api-token',),
-    volumes: tuple[str, ...] = ('data',),
+    credentials: tuple[str, ...] = ('api-token', 'data-key'),
     ssh_key: bool = True,
     listeners: Mapping[int, bytes] = {},
     misbehave: Misbehaviour | None = None,
     received: dict[str, bytes] = {},
-    unlocked: dict[str, bytes] = {},
     ssh_keys: list[str] = [],
     sessions: list[FakeSession] = [],
     first_nonce: bytes | None = None,
@@ -2239,7 +2230,7 @@ The endpoint of one boot: what it accepts, what it received.
 | `FakeEndpoint.evidence(session: FakeSession, nonce: bytes) -> dict[str, object]` | The evidence the endpoint answers *nonce* with, bound to *session*'s TLS key unless *misbehave* breaks it. |
 | `FakeEndpoint.presented(host: str, port: int) -> bytes` | The DER certificate the attested TLS listener on *port* presents (the `presented=` that `attest` takes): around its bound key, or around a key the evidence does not bind when misbehaving or when *port* is no listener. |
 | `FakeEndpoint.takes_ssh_key` | Whether `POST /ssh-key` installs a key: the first in a `simulated` mode, else only a confirmed owner's. |
-| `FakeEndpoint.write(session: FakeSession, path: str, body: Mapping[str, object]) -> int` | Apply a delivery to *path* (`/credentials`, `/unlock`, `/owner`...) and return its HTTP status: 403 for a spent nonce or a bad signature. |
+| `FakeEndpoint.write(session: FakeSession, path: str, body: Mapping[str, object]) -> int` | Apply a delivery to *path* (`/credentials`, `/owner`...) and return its HTTP status: 403 for a spent nonce or a bad signature. |
 
 ### `FakeFetch`
 
@@ -2853,7 +2844,7 @@ Action taken when a refreshed `Secret` changes its value.
 *alias*
 
 ```python
-SecretSource = OperatorPush | PullSource | SecretBinding
+SecretSource = OperatorPush | PullSource | SecretBinding | TpmSeal
 ```
 
 Any delivery source a `Secret` accepts in `source=`.
@@ -2908,6 +2899,16 @@ TdxsType = Literal['tdx', 'azure', 'gcp', 'simulator']
 
 The quote kind `tdxs` issues or validates: `"tdx"` a raw TDX quote, `"azure"` and `"gcp"` that cloud's attestation of one, `"simulator"` the development stand-in.
 
+### `TpmPlatform`
+
+*alias*
+
+```python
+TpmPlatform = Literal['azure', 'gcp', 'swtpm']
+```
+
+vTPM platforms accepted by `TpmSeal`.
+
 ### `UnitTarget`
 
 *alias*
@@ -2917,16 +2918,6 @@ UnitTarget = str | Ref
 ```
 
 A relation target: a unit name (`"tdxs.socket"`) or a ref to a unit declaration.
-
-### `Unlock`
-
-*alias*
-
-```python
-Unlock = OperatorKey | TpmSeal | AttestedPull
-```
-
-How a `Volume`'s LUKS2 key arrives.
 
 ### `VaultAuth`
 

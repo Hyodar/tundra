@@ -111,7 +111,7 @@ STEP_DIRECTORY = "/usr/lib/runtime-init"
 """Where the per-step scripts live (one executable per step)."""
 INIT_SERVICE = "runtime-init.service"
 HELD_TARGET = "tundravm-held.target"
-"""What waits for a volume key someone hands over (``OperatorKey()``, ``AttestedPull``): the
+"""What waits for an operator-delivered or pulled secret or volume key: the
 held steps (:func:`held_steps`) and the units that need them. ``minimal.target`` wants it,
 and with ``DefaultDependencies=no`` neither orders after it, so the boot target is reached
 while they wait and they start once the key arrives."""
@@ -158,7 +158,7 @@ def _held_target(units: Sequence[str]) -> str:
     """:data:`HELD_TARGET`, wanting the held step *units* so their key waits start at boot."""
     return (
         "[Unit]\n"
-        "Description=What waits for a volume key someone hands over\n"
+        "Description=What waits for a secret or volume key someone hands over\n"
         "DefaultDependencies=no\n"
         f"Wants={' '.join(units)}\n"
         "\n"

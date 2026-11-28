@@ -93,10 +93,10 @@ func TestSwitchRefusals(t *testing.T) {
 		want   string
 	}{
 		{"no modes", func(t *testing.T) *fixture { return start(t) }, nil, http.StatusNotFound, "no firewall modes\nfix: "},
-		{"production without an owner", func(t *testing.T) *fixture { f := start(t); switchable(t, f, true); return f }, nil, http.StatusForbidden, "OperatorKey()"},
+		{"production without an owner", func(t *testing.T) *fixture { f := start(t); switchable(t, f, true); return f }, nil, http.StatusForbidden, "Volume.encrypted"},
 		{"unsigned for an owner", func(t *testing.T) *fixture { f := confirmed(t, a); switchable(t, f, true); return f }, nil, http.StatusForbidden, "unsigned"},
 		{"unknown mode", func(t *testing.T) *fixture { f := start(t); switchable(t, f, false); return f }, func(b map[string]any) map[string]any { b["mode"] = "debug"; return b }, http.StatusConflict, "no firewall mode"},
-		{"signed by an unconfirmed owner", func(t *testing.T) *fixture { f, _ := owned(t, a.key()); switchable(t, f, true); return f }, a.signed, http.StatusForbidden, "encrypted copy confirmed"},
+		{"signed by an unconfirmed owner", func(t *testing.T) *fixture { f, _ := owned(t, a.key()); switchable(t, f, true); return f }, a.signed, http.StatusForbidden, "copy confirmed"},
 		{"signed by the confirmed owner", func(t *testing.T) *fixture { f := confirmed(t, a); switchable(t, f, true); return f }, a.signed, http.StatusOK, `"mode":"maintenance"`},
 		{"signed by another key", func(t *testing.T) *fixture { f := confirmed(t, a); switchable(t, f, true); return f }, b.signed, http.StatusForbidden, "owned by"},
 	} {

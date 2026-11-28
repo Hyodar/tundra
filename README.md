@@ -18,7 +18,7 @@
 ```python
 from tundravm import AttestedTLS, DevAccess, File, Image, Secret, Service, TcpProbe, Volume
 
-data = Volume.operator("data")
+data = Volume.encrypted("data", key=Secret("data-key"))
 token = Secret("api-token")
 
 app = Service(

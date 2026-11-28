@@ -4,7 +4,21 @@
   "management_port": 8745,
   "rootfs": "verity",
   "schema": 1,
-  "secrets": [],
+  "secrets": [
+    {
+      "location": "/run/tundravm/credentials/data-key",
+      "name": "data-key",
+      "required": true,
+      "sources": [
+        {
+          "kind": "operator-push"
+        }
+      ],
+      "units": [
+        "runtime-init-disks.service"
+      ]
+    }
+  ],
   "volumes": [
     {
       "device": "/dev/disk/by-id/*-tundravm-data",
@@ -16,15 +30,14 @@
         "/persistent/data/nethermind",
         "/persistent/data/searcher"
       ],
+      "encrypted": true,
       "filesystem": "ext4",
+      "key": "data-key",
       "lun": 0,
       "mount": "/persistent/data",
       "name": "data",
-      "pipe": "/run/tundravm/unlock/data",
-      "serial": "tundravm-data",
-      "unlock": {
-        "kind": "operator-key"
-      }
+      "owner": true,
+      "serial": "tundravm-data"
     }
   ]
 }

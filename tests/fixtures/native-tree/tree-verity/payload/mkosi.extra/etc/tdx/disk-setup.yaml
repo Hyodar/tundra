@@ -6,5 +6,5 @@ disks:
     format: "on_initialize"
     mount_at: "/persistent/vault"
     dirs: []
-    encryption_key_path: "/run/tundravm/keys/vault"
+    encryption_key_path: "/run/tundravm/credentials/vault-key"
     owner: "/run/tundravm/owner/vault"

@@ -1,5 +1,5 @@
-// Command secret-fetch pulls guest secrets and attested volume keys from
-// configured remote sources and optionally refreshes them on a schedule.
+// Command secret-fetch pulls guest secrets from configured remote sources and
+// optionally refreshes them on a schedule.
 package main
 
 import (
@@ -24,7 +24,7 @@ func main() {
 	)
 	root := &cobra.Command{
 		Use:   "secret-fetch",
-		Short: "Pull guest secrets and attested volume keys from configured sources",
+		Short: "Pull guest secrets from configured sources",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := secretfetch.LoadConfig(configPath)
@@ -43,7 +43,7 @@ func main() {
 			if once {
 				pending, err := runner.RunOnce(ctx)
 				if pending > 0 {
-					return fmt.Errorf("%d required secret(s)/volume(s) still pending: %w", pending, err)
+					return fmt.Errorf("%d required secret(s) still pending: %w", pending, err)
 				}
 				return nil
 			}
@@ -51,12 +51,11 @@ func main() {
 			if _, err := daemon.SdNotify(false, daemon.SdNotifyReady); err != nil {
 				logger.Warn("no readiness notification", "error", err)
 			}
-			logger.Info("secret-fetch started",
-				"secrets", len(cfg.Secrets), "volumes", len(cfg.Volumes))
+			logger.Info("secret-fetch started", "secrets", len(cfg.Secrets))
 			if err := runner.Run(ctx); err != nil && ctx.Err() == nil {
 				return err
 			}
-			logger.Info("all configured pull secrets and volumes delivered")
+			logger.Info("all configured pull secrets delivered")
 			return nil
 		},
 	}

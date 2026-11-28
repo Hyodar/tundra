@@ -64,7 +64,7 @@ jobs:
           grep -F 'tdx-evidence: no TDX quote path; development profile, running simulated' \
             ".tundravm/instances/$INSTANCE/console.log"
 
-      - name: Attest as the owner, deliver the metrics credential and unlock the volume
+      - name: Attest as the owner and deliver the volume key
         if: ${{ !cancelled() }}
         run: |
           ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/operator"
@@ -72,11 +72,9 @@ jobs:
           receipt=.tundravm/instances/$INSTANCE/instance.json
           uv run tundravm attest "$INSTANCE" --policy "$policy" --identity "$RUNNER_TEMP/operator"
           jq -e '.attested.verdict == "simulated"' "$receipt"
-          printf '[default]\naws_access_key_id = AKIDEXAMPLE\naws_secret_access_key = secret\n' \
-            > "$RUNNER_TEMP/metrics-aws"
+          printf 'flashbox-test-passphrase' > "$RUNNER_TEMP/data-key"
           uv run tundravm secrets deliver "$INSTANCE" --policy "$policy" \
-            "metrics-aws=@$RUNNER_TEMP/metrics-aws"
-          printf 'flashbox-test-passphrase\n' | uv run tundravm secrets unlock "$INSTANCE" data
+            "data-key=@$RUNNER_TEMP/data-key"
           uv run tundravm attest "$INSTANCE" --policy "$policy" --identity "$RUNNER_TEMP/operator"
 
       - name: Wait for the node, the beacon node and the container to start

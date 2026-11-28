@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -607,62 +606,6 @@ func TestAlreadyPushedSecretIsNotOverwritten(t *testing.T) {
 	got, _ := os.ReadFile(loc)
 	if string(got) != "operator-value" {
 		t.Fatalf("overwrote existing secret: %q", string(got))
-	}
-}
-
-func TestVolumeUnlockOverFIFO(t *testing.T) {
-	nonceHex := hex.EncodeToString([]byte("fedcba9876543210fedcba9876543210"))
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/challenge":
-			_ = json.NewEncoder(w).Encode(map[string]string{"nonce": nonceHex, "session_id": "v1"})
-		case "/v1/secret":
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"value": base64.StdEncoding.EncodeToString([]byte("luks-passphrase-123")),
-			})
-		}
-	}))
-	defer srv.Close()
-
-	pipePath := filepath.Join(t.TempDir(), "data")
-	if err := syscall.Mkfifo(pipePath, 0o600); err != nil {
-		t.Fatalf("mkfifo: %v", err)
-	}
-	received := make(chan string, 1)
-	go func() {
-		data, _ := os.ReadFile(pipePath)
-		received <- string(data)
-	}()
-	// Give the reader goroutine a moment to open the read end of the FIFO.
-	time.Sleep(20 * time.Millisecond)
-
-	runner := &Runner{
-		Config: &Config{
-			Schema: 1,
-			Volumes: []VolumeSpec{{
-				Name: "data",
-				Pipe: pipePath,
-				Source: SourceSpec{
-					Kind:     "attested-pull",
-					URL:      srv.URL,
-					Audience: "vol",
-				},
-			}},
-		},
-		Quoter:        &fakeQuoter{},
-		BaseTransport: srv.Client().Transport.(*http.Transport),
-	}
-	pending, err := runner.RunOnce(context.Background())
-	if err != nil || pending != 0 {
-		t.Fatalf("volume unlock RunOnce: pending=%d err=%v", pending, err)
-	}
-	select {
-	case got := <-received:
-		if got != "luks-passphrase-123" {
-			t.Fatalf("FIFO got %q, want luks-passphrase-123", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for FIFO passphrase")
 	}
 }
 

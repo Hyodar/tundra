@@ -1,17 +1,17 @@
-"""Persistent volumes: :class:`Volume`, how it is unlocked, and the directories on it.
+"""Persistent volumes: :class:`Volume` (encrypted or unencrypted) and directories on it.
 
 A volume is a logical disk with a stable identity (plan section 6.2): the image says
-what it is called, where it mounts and how its LUKS2 key arrives; capacity and the
-attachment itself are deployment configuration. Today's ``key-gen`` and ``disk-setup``
-(tools/) are the in-image half: the volume lowers onto them in
-:mod:`tundravm._image._runtime`.
+what it is called, where it mounts, and whether it is LUKS2-encrypted (with a
+:class:`~tundravm.secrets.Secret` supplying its key) or explicitly unencrypted; capacity
+and the attachment itself are deployment configuration. Today's ``disk-setup`` (and
+``key-gen`` for :class:`~tundravm.secrets.TpmSeal` keys) in ``tools/`` are the in-image
+half: the volume lowers onto them in :mod:`tundravm._image._runtime`.
 """
 
 from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Sequence
 from dataclasses import KW_ONLY, dataclass, field
 from typing import Literal
 
@@ -21,15 +21,11 @@ from tundravm.errors import ValidationError
 from .._keywords import Keywords
 from ._component import BootReady
 from ._metrics import VolumeMetrics
-from ._secrets import RUNTIME_DIRECTORY, AttestedProtocol, AttestedPull
+from ._secrets import Secret
 
 __all__ = [
     "DEFAULT_MOUNT",
     "SERIAL_PREFIX",
-    "TPM_PLATFORMS",
-    "OperatorKey",
-    "TpmSeal",
-    "Unlock",
     "Volume",
     "VolumeDirectory",
 ]
@@ -37,17 +33,6 @@ __all__ = [
 SERIAL_PREFIX = "tundravm-"
 """Every volume's attachment name starts with it: a QEMU ``serial=``, a GCP device name, the
 name an Azure image gives the data disk at the volume's LUN."""
-
-TPM_PLATFORMS: dict[str, str] = {
-    "azure": "Azure's paravisor vTPM, inside the TD's trust boundary on Azure TDX VMs",
-    "gcp": "GCP's vTPM, which Google's hypervisor provides: trusted only as far as the "
-    "operator trusts Google",
-    "swtpm": "a local swtpm with persisted state, which the host controls: development only",
-}
-"""The vTPMs a :class:`TpmSeal` can name, with the trust boundary each one is."""
-
-_TARGET_TPM: dict[str, str] = {"azure": "azure", "gcp": "gcp", "qemu": "swtpm"}
-"""The vTPM each target boots with."""
 
 _VOLUME_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,10}")
 _DIRECTORY = re.compile(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")
@@ -59,123 +44,25 @@ _RESERVED_MOUNTS = ("/", "/usr", "/etc", "/boot", "/efi", "/run", "/proc", "/sys
 
 
 @dataclass(frozen=True, slots=True)
-class OperatorKey(Keywords):
-    """Unlock with a passphrase an operator supplies on every boot (flashbots' model).
-
-    ``tundravm secrets unlock INSTANCE VOLUME`` sends it over the attested channel once
-    the instance has proved what it runs; nothing about it is in the image. The volume
-    stays closed, and every service bound to it waits, until it arrives. Today the image
-    waits on a FIFO (``/run/tundravm/unlock/<volume>``, ``key-gen``'s pipe strategy) that
-    the attested endpoint writes (``POST /unlock``) on a session a fresh quote bound. The
-    volume's LUKS2 header pins who operates the instance: the SSH key of the first signed
-    write, whose signature over the session's quote binding every later write needs, after every
-    reboot (``tundravm secrets rotate`` hands it to another key; a lost key means a new
-    volume). The control plane still answers before the volume opens.
-    """
-
-    def manifest(self) -> dict[str, object]:
-        """The unlock as the runtime manifest records it."""
-        return {"kind": "operator-key"}
-
-
-@dataclass(frozen=True, slots=True)
-class TpmSeal(Keywords):
-    """Unlock with a random key sealed to a vTPM the operator trusts, so the platform, not an
-    attested release, decides who opens the volume. ``key-gen`` keeps the key in that vTPM's
-    NV storage rather than on the disk, so a disk moved to another instance finds no key
-    there, an image whose ``targets=`` boot another vTPM is refused, and a lost vTPM state
-    loses the data. No PCR binds the seal today, so a firmware or kernel update that changes
-    the PCRs still opens the volume, as does a changed image, and the runtime manifest
-    records *pcrs* for gate 3 to enforce.
-
-    Nothing about the trust boundary is implied, so every field is stated:
-
-    - *platform*: the vTPM it seals to (:data:`TPM_PLATFORMS`): ``"azure"`` (the
-      paravisor's), ``"gcp"`` (the hypervisor's) or ``"swtpm"`` (a local swtpm with
-      persisted state, development only). They are not interchangeable, since one payload
-      boots on every target and a key sealed on one platform does not open on another.
-    - *pcrs*: the PCRs the seal is to be bound to, ``[]`` for the vTPM alone.
-    - *recovery*: what happens when the vTPM state is lost. ``"none"`` is the only method
-      today: the data is gone, and the volume is never reformatted for it (plan 6.2: an
-      unlock failure is never permission to format).
-    """
-
-    _: KW_ONLY
-    platform: Literal["azure", "gcp", "swtpm"]
-    pcrs: Sequence[int]
-    recovery: Literal["none"] = "none"
-
-    def __post_init__(self) -> None:
-        if self.platform not in TPM_PLATFORMS:
-            raise ValidationError(
-                f"TpmSeal: platform {self.platform!r} is not a vTPM tundravm knows.",
-                hint=f"Name one of: {', '.join(TPM_PLATFORMS)}.",
-            )
-        if isinstance(self.pcrs, (str, bytes)) or not isinstance(self.pcrs, Sequence):
-            raise ValidationError(
-                "TpmSeal: pcrs= takes a list of PCR indexes, e.g. [7].",
-                hint="Pass pcrs=[7], or pcrs=[] to bind to the vTPM alone.",
-            )
-        object.__setattr__(self, "pcrs", tuple(self.pcrs))
-        for pcr in self.pcrs:
-            if isinstance(pcr, bool) or not isinstance(pcr, int) or not 0 <= pcr <= 23:
-                raise ValidationError(
-                    f"TpmSeal: PCR {pcr!r} is not an index in 0..23.",
-                    hint="A TPM 2.0 has PCRs 0 to 23.",
-                )
-        if len(set(self.pcrs)) != len(self.pcrs):
-            raise ValidationError(
-                "TpmSeal: pcrs= names a PCR twice.",
-                hint="List each PCR once.",
-            )
-        if self.recovery != "none":
-            raise ValidationError(
-                f"TpmSeal: recovery {self.recovery!r} is not offered.",
-                hint="recovery='none' is the only method today: losing the vTPM state loses "
-                "the volume. Use unlock=OperatorKey() for a key an operator can supply again.",
-            )
-
-    def refusal(self, targets: Sequence[str]) -> str | None:
-        """Why *targets* cannot boot a volume sealed this way, or ``None`` when they can."""
-        foreign = [target for target in targets if _TARGET_TPM.get(target) != self.platform]
-        if not foreign:
-            return None
-        boots = ", ".join(f"{t} boots with {_TARGET_TPM.get(t, 'no vTPM')}" for t in foreign)
-        return f"it seals to {self.platform} ({TPM_PLATFORMS[self.platform]}), but {boots}"
-
-    def manifest(self) -> dict[str, object]:
-        """The unlock as the runtime manifest records it."""
-        return {
-            "kind": "tpm-seal",
-            "platform": self.platform,
-            "pcrs": list(self.pcrs),
-            "recovery": self.recovery,
-        }
-
-
-type Unlock = OperatorKey | TpmSeal | AttestedPull
-"""How a :class:`Volume`'s LUKS2 key arrives."""
-
-
-@dataclass(frozen=True, slots=True)
 class Volume(Located):
-    """A persistent, encrypted volume: ``Volume("data", unlock=...)``.
+    """A persistent volume: ``Volume.encrypted("data", key=Secret("data-key"))`` or
+    ``Volume.unencrypted("cache")``.
 
-    The image says what the volume is called, how it unlocks and, when ``/persistent/<name>``
-    will not do, where it mounts (*mount*); its
-    size and the disk itself are deployment configuration (``deploy --volume
-    data=create:100GiB``). The attachment is found by name: QEMU's ``serial=`` or GCP's
-    device name ``tundravm-<name>`` (:attr:`serial`), through ``/dev/disk/by-id/``, never
-    by probe order. On Azure the disk at the volume's LUN, its position among the image's
-    volumes, gets that name; a disk whose header names another volume is not opened. It
-    is LUKS2 with an *filesystem* inside (ext4, the one ``disk-setup``
-    formats), formatted only while it carries no initialisation token: an unlock failure
-    is never permission to format. Backup, resize and rollback protection are not
-    provided.
+    The image says what the volume is called, whether it is encrypted (and which
+    :class:`~tundravm.secrets.Secret` holds its LUKS2 key), and where it mounts (*mount*,
+    defaulting to ``/persistent/<name>``); its size and the disk itself are deployment
+    configuration (``deploy --volume data=create:100GiB``). The attachment is found by
+    name: QEMU's ``serial=`` or GCP's device name ``tundravm-<name>`` (:attr:`serial`),
+    through ``/dev/disk/by-id/``, never by probe order. On Azure the disk at the volume's
+    LUN, its position among the image's volumes, gets that name.
 
-    *unlock* is the trust decision and has no default: :class:`OperatorKey` (a passphrase
-    over the attested channel each boot), :class:`TpmSeal` (a key sealed to a stated vTPM)
-    or :class:`AttestedPull` (released by a key broker after attestation).
+    Encrypted volumes format as LUKS2 with *filesystem* inside (ext4, the one
+    ``disk-setup`` formats), formatted only while carrying no initialisation token: an open
+    failure is never permission to format. When *key* uses operator push alone
+    (:class:`~tundravm.secrets.OperatorPush`), the LUKS2 header automatically pins the
+    operator's SSH key on the first signed delivery (``tundravm secrets rotate`` hands it
+    to another key; a lost key means a new volume). Unencrypted volumes mount plain ext4
+    and trigger the ``volume-unencrypted`` warning in production profiles.
 
     ``volume.directory("app")`` is a directory on it, which a service binds as its
     state (``Service(state=data.directory("app"))``) and a component takes as a field;
@@ -184,7 +71,7 @@ class Volume(Located):
 
     name: str
     _: KW_ONLY
-    unlock: Unlock
+    key: Secret | None
     mount: str = DEFAULT_MOUNT
     """Where it mounts: ``/persistent/<name>`` unless given."""
     filesystem: Literal["ext4"] = "ext4"
@@ -210,17 +97,43 @@ class Volume(Located):
                 hint=f"Leave mount= out for /persistent/{self.name}.",
             )
         object.__setattr__(self, "mount", mount)
-        if not isinstance(self.unlock, (OperatorKey, TpmSeal, AttestedPull)):
-            raise ValidationError(
-                f"Volume {self.name!r}: unlock {self.unlock!r} is not an unlock policy.",
-                hint="Pass unlock=OperatorKey(), TpmSeal(platform=..., pcrs=..., "
-                "recovery='none') or AttestedPull(url, audience=...).",
-            )
+        if self.key is not None:
+            if not isinstance(self.key, Secret):
+                raise ValidationError(
+                    f"Volume {self.name!r}: key {self.key!r} must be a Secret or None.",
+                    hint=f"Use Volume.encrypted({self.name!r}, key=Secret('{self.name}-key')) "
+                    f"or Volume.unencrypted({self.name!r}).",
+                )
+            if not self.key.required:
+                raise ValidationError(
+                    f"Volume {self.name!r}: encryption key secret {self.key.name!r} must be "
+                    "required.",
+                    hint="Drop required=False from the key Secret: an encrypted volume cannot "
+                    "open without its key.",
+                )
+            if self.key.refresh is not None:
+                raise ValidationError(
+                    f"Volume {self.name!r}: encryption key secret {self.key.name!r} cannot use "
+                    "refresh=.",
+                    hint="LUKS2 volume keys are read once at boot to open the volume; drop "
+                    "refresh= from the key Secret.",
+                )
         if self.filesystem != "ext4":
             raise ValidationError(
                 f"Volume {self.name!r}: filesystem {self.filesystem!r} is not offered.",
                 hint="disk-setup formats ext4 only: filesystem='ext4'.",
             )
+
+    @property
+    def is_encrypted(self) -> bool:
+        """Whether the volume is LUKS2-encrypted (has a :attr:`key` secret)."""
+        return self.key is not None
+
+    @property
+    def pins_owner(self) -> bool:
+        """Whether the volume's LUKS2 header pins the operator's SSH key: automatic when
+        its encryption key is delivered solely by :class:`~tundravm.secrets.OperatorPush`."""
+        return self.key is not None and self.key.allows_push and not self.key.pull_sources
 
     @property
     def serial(self) -> str:
@@ -231,11 +144,6 @@ class Volume(Located):
     def device(self) -> str:
         """The ``/dev/disk/by-id/`` glob that finds the attachment on every target."""
         return f"/dev/disk/by-id/*-{self.serial}"
-
-    @property
-    def pipe(self) -> str:
-        """The FIFO an operator (or a broker client) writes the passphrase into."""
-        return f"{RUNTIME_DIRECTORY}/unlock/{self.name}"
 
     @property
     def step(self) -> str:
@@ -254,54 +162,36 @@ class Volume(Located):
         return VolumeMetrics(self.mount)
 
     @classmethod
-    def operator(
+    def encrypted(
         cls,
         name: str,
         *,
+        key: Secret,
         mount: str = DEFAULT_MOUNT,
         filesystem: Literal["ext4"] = "ext4",
     ) -> Volume:
-        """A persistent volume unlocked by the operator after attestation
-        (``Volume(name, unlock=OperatorKey())``)."""
-        return cls(name, unlock=OperatorKey(), mount=mount, filesystem=filesystem)
+        """A LUKS2-encrypted persistent volume unlocked by *key* (a
+        :class:`~tundravm.secrets.Secret` following the normal secret lifecycle)."""
+        if not isinstance(key, Secret):
+            raise ValidationError(
+                f"Volume.encrypted({name!r}): key must be a Secret, got {key!r}.",
+                hint=f"Pass key=Secret('{name}-key'), or use Volume.unencrypted({name!r}).",
+            )
+        return cls(name, key=key, mount=mount, filesystem=filesystem)
 
     @classmethod
-    def tpm(
+    def unencrypted(
         cls,
         name: str,
         *,
-        platform: Literal["azure", "gcp", "swtpm"],
-        pcrs: Sequence[int] = (),
-        recovery: Literal["none"] = "none",
         mount: str = DEFAULT_MOUNT,
         filesystem: Literal["ext4"] = "ext4",
     ) -> Volume:
-        """A persistent volume unlocked by a vTPM seal on *platform*."""
-        return cls(
-            name,
-            unlock=TpmSeal(platform=platform, pcrs=pcrs, recovery=recovery),
-            mount=mount,
-            filesystem=filesystem,
-        )
+        """An explicitly unencrypted persistent volume (plain ext4 on the attached disk).
 
-    @classmethod
-    def pull(
-        cls,
-        name: str,
-        url: str,
-        *,
-        audience: str,
-        protocol: AttestedProtocol = "tundravm",
-        mount: str = DEFAULT_MOUNT,
-        filesystem: Literal["ext4"] = "ext4",
-    ) -> Volume:
-        """A persistent volume unlocked by hardware-attested pull from *url*."""
-        return cls(
-            name,
-            unlock=AttestedPull(url, audience=audience, protocol=protocol),
-            mount=mount,
-            filesystem=filesystem,
-        )
+        Emits the ``volume-unencrypted`` warning in production profiles.
+        """
+        return cls(name, key=None, mount=mount, filesystem=filesystem)
 
     def directory(
         self, name: str, *, mode: int = 0o750, group: str | object | None = None
@@ -318,13 +208,17 @@ class Volume(Located):
 
     def manifest(self) -> dict[str, object]:
         """The volume as the runtime manifest records it."""
-        return {
+        data: dict[str, object] = {
             "name": self.name,
             "mount": self.mount,
             "serial": self.serial,
             "filesystem": self.filesystem,
-            "unlock": self.unlock.manifest(),
+            "encrypted": self.is_encrypted,
         }
+        if self.key is not None:
+            data["key"] = self.key.name
+            data["owner"] = self.pins_owner
+        return data
 
 
 def _group_name(group: object) -> str | None:

@@ -1928,17 +1928,13 @@ class Key(Declared):
             raise _fail(
                 self,
                 f"key {self.name!r}: the pipe strategy requires pipe=.",
-                hint=(
-                    "Pass the volume's unlock= as OperatorKey(), AttestedPull(...) or TpmSeal(...)."
-                ),
+                hint="Pass pipe= with strategy='pipe', or use strategy='random'.",
             )
         if self.strategy != "pipe" and self.pipe is not None:
             raise _fail(
                 self,
                 f"key {self.name!r}: pipe= is only valid with strategy='pipe'.",
-                hint=(
-                    "Pass the volume's unlock= as OperatorKey(), AttestedPull(...) or TpmSeal(...)."
-                ),
+                hint="Drop pipe=, or pass strategy='pipe'.",
             )
         if self.pipe is not None:
             _require_absolute(self, self.pipe, "pipe")
@@ -1975,8 +1971,11 @@ class Disk(Declared):
     format: Literal["always", "on_initialize", "on_fail", "never"] = "never"
     directories: tuple[str, ...] = ("ssh", "data", "logs")
     owner: bool = False
-    """Whether its LUKS2 header pins the operator's SSH key (an ``OperatorKey()`` volume):
-    the attested endpoint then takes deliveries signed by that key only."""
+    """Whether its LUKS2 header pins the operator's SSH key (an operator-pushed encrypted
+    volume): the attested endpoint then takes deliveries signed by that key only."""
+    waits: bool = False
+    """Whether the disk's key file arrives asynchronously (operator push or remote pull),
+    holding the ``disks`` runtime-init step off the boot target until the key lands."""
 
     def __post_init__(self) -> None:
         _freeze(self, "directories")
@@ -1984,7 +1983,13 @@ class Disk(Declared):
             raise _fail(
                 self,
                 f"disk {self.name!r}: a plain disk has no header to pin an owner in.",
-                hint="Give the volume unlock=OperatorKey().",
+                hint="Use Volume.encrypted(name, key=Secret(...)) for an encrypted volume.",
+            )
+        if self.waits and self.key is None:
+            raise _fail(
+                self,
+                f"disk {self.name!r}: a plain disk has no key to wait for.",
+                hint="Drop waits=True or give the disk a key.",
             )
         if not isinstance(self.name, str) or not _ENTRY_NAME.fullmatch(self.name):
             raise _fail(
@@ -2012,7 +2017,7 @@ class Disk(Declared):
                 raise _fail(
                     self,
                     f"disk {self.name!r}: a plain disk cannot set mapper=.",
-                    hint="Give the volume unlock=OperatorKey(), AttestedPull(...) or TpmSeal(...).",
+                    hint="Use Volume.encrypted(name, key=Secret(...)) for an encrypted volume.",
                 )
         _require_choice(
             self, self.format, ("always", "on_initialize", "on_fail", "never"), "format"

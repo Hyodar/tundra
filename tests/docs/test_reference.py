@@ -60,7 +60,8 @@ def test_every_command_and_action_has_a_section() -> None:
     for command in COMMANDS:
         assert f"\n## tundravm {command}\n" in text
     assert "\n### tundravm secrets deliver\n" in text
-    assert "\n### tundravm secrets unlock\n" in text
+    assert "\n### tundravm secrets rotate\n" in text
+    assert "\n### tundravm secrets unlock\n" not in text
 
 
 def test_every_exported_name_has_an_entry() -> None:

@@ -1158,10 +1158,10 @@ class Login(Keywords):
     endpoint writes there once ``tundravm secrets deliver`` verified a quote binding the host
     keys.
     On a TDX boot the endpoint writes it only from an owner the encrypted copy of an
-    ``OperatorKey()`` volume confirmed, so a TDX image without one gets no delivered key
-    at all: bake them as a list in *keys*.
+    operator-pushed encrypted volume confirmed, so a TDX image without one gets no
+    delivered key at all: bake them as a list in *keys*.
     *owner* makes the owner's key its only key instead: the key ``attest`` hands over, from
-    the owner an ``OperatorKey()`` volume pins (in a simulated boot, the first). Root then
+    the owner an operator-pushed encrypted volume pins (in a simulated boot, the first). Root then
     takes no delivered key. *commands* maps each name the client may type to the
     :class:`Command` it runs, as the login or with ``sudo=True`` as root through the
     privileged ``ops-exec`` Unix socket (no ``sudo``); ``modes=`` and ``dev=`` say in which

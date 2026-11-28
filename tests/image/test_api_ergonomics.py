@@ -43,7 +43,6 @@ from tundravm import (
     Mode,
     Network,
     Observability,
-    OperatorKey,
     OperatorPush,
     Package,
     Profile,
@@ -167,7 +166,7 @@ def test_credential_arg_auto_binds_secret_generated_and_instance_key() -> None:
 
 
 def test_volume_directory_accepts_login_or_container_as_group() -> None:
-    data = Volume("data", unlock=OperatorKey())
+    data = Volume.encrypted("data", key=Secret("data-key"))
     login = Login("searcher", owner=True, commands={"ok": Command(["/usr/bin/true"])})
     box = Container("bob", ["/usr/bin/sleep", "1"], packages=["busybox"])
 
@@ -177,7 +176,7 @@ def test_volume_directory_accepts_login_or_container_as_group() -> None:
 
 
 def test_selector_under_and_host_metrics() -> None:
-    data = Volume("data", unlock=OperatorKey())
+    data = Volume.encrypted("data", key=Secret("data-key"))
     assert data.metrics.available.under("10Gi") == (
         'node_filesystem_avail_bytes{mountpoint="/persistent/data"} < bool 10737418240'
     )
@@ -225,7 +224,7 @@ def test_component_supports_cached_property_on_frozen_slotted_subclasses() -> No
 
 
 def test_image_ssh_slot_accepts_login_sequence_or_ssh_access() -> None:
-    data = Volume("data", unlock=OperatorKey())
+    data = Volume.encrypted("data", key=Secret("data-key"))
     app = Service("app", ["/usr/bin/app"], state=data.directory("app"))
     login = Login(
         "op",
@@ -356,17 +355,17 @@ def test_network_static_implies_dhcp_false_while_still_refusing_conflicts() -> N
 
 
 def test_volume_directory_file_and_arg_helpers() -> None:
-    data = Volume.operator("data")
-    assert data == Volume("data", unlock=OperatorKey())
-    assert Volume.tpm("sealed", platform="azure", pcrs=[7]) == Volume(
-        "sealed", unlock=TpmSeal(platform="azure", pcrs=[7])
-    )
-    assert Volume.pull("kms", "https://kms.example/k", audience="tdx") == Volume(
-        "kms", unlock=AttestedPull("https://kms.example/k", audience="tdx")
-    )
-    assert Volume.pull("kbs", "https://kbs.example", audience="tdx", protocol="kbs") == Volume(
-        "kbs", unlock=AttestedPull("https://kbs.example", audience="tdx", protocol="kbs")
-    )
+    data_key = Secret("data-key")
+    data = Volume.encrypted("data", key=data_key)
+    assert data == Volume("data", key=data_key)
+    assert data.is_encrypted and data.pins_owner
+    scratch = Volume.unencrypted("scratch")
+    assert scratch == Volume("scratch", key=None)
+    assert not scratch.is_encrypted and not scratch.pins_owner
+    sealed_key = Secret("sealed-key", source=TpmSeal(platform="azure", pcrs=[7]))
+    assert Volume.encrypted("sealed", key=sealed_key) == Volume("sealed", key=sealed_key)
+    kms_key = Secret("kms-key", source=AttestedPull("https://kms.example/k", audience="tdx"))
+    assert Volume.encrypted("kms", key=kms_key) == Volume("kms", key=kms_key)
     for symbol in (
         AttestedPull,
         AwsSecretsManager,
@@ -374,6 +373,7 @@ def test_volume_directory_file_and_arg_helpers() -> None:
         GcpSecretManager,
         OperatorPush,
         SecretBinding,
+        TpmSeal,
         Vault,
     ):
         assert symbol is not None
@@ -420,7 +420,7 @@ def test_egress_union_combines_and_validates() -> None:
 
 
 def test_container_binds_accepts_volume_directory_directly() -> None:
-    data = Volume("data", unlock=OperatorKey())
+    data = Volume.encrypted("data", key=Secret("data-key"))
     logs = data.directory("logs")
     box_direct = Container("web", ["/usr/bin/sleep", "1"], packages=["busybox"], binds=[logs])
     box_explicit = Container(
@@ -653,7 +653,7 @@ def test_generated_key_methods_and_validation() -> None:
 def test_container_resolv_conf_protected_proxy_volume_kernel_and_node_exporter(
     tmp_path: Path,
 ) -> None:
-    data = Volume.operator("data")
+    data = Volume.encrypted("data", key=Secret("data-key"))
     box = Container(
         "bob",
         packages=["busybox"],

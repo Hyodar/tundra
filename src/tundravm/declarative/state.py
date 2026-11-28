@@ -519,7 +519,13 @@ class StateBuilder:
             self._build_from(profile, setup.source_spec())
             profile.packages.update(setup.packages())
             _add_file(profile, setup.config_path, setup.render_config())
-            _runtime_init(profile, setup.render_init_script(), "disks", after)
+            _runtime_init(
+                profile,
+                setup.render_init_script(),
+                "disks",
+                after,
+                waits=any(disk.waits for disk in disks),
+            )
             owners = setup.owner_service()
             if owners is not None:
                 profile.services.append(owners)
@@ -543,7 +549,6 @@ class StateBuilder:
                 env_suffix=None if len(secrets) == 1 else entry.name,
                 provider=BUILTIN_SECRET_PROVIDER if entry.delivery is None else entry.delivery.name,
                 provider_supports=() if entry.delivery is None else entry.delivery.supports,
-                volumes=_unlocked_volumes(disks, keys),
                 attested_tls=entry.attested_tls,
                 owners=tuple(disk.name for disk in disks if disk.owner),
                 containers=entry.containers,
@@ -558,7 +563,7 @@ class StateBuilder:
             _add_file(profile, delivery.manifest_path, delivery.render_manifest())
             for path, dropin in delivery.service_dropins().items():
                 _add_file(profile, path, dropin)
-            _runtime_init(profile, delivery.init_script(), "secrets", after)
+            _runtime_init(profile, delivery.init_script(), "secrets", after, waits=delivery.waits)
             profile.services.append(delivery.service())
             applied.append(delivery)
             external = entry.delivery
@@ -1397,16 +1402,6 @@ def _key_spec(key: Key) -> KeySpec:
     )
 
 
-def _unlocked_volumes(disks: Sequence[Disk], keys: Sequence[Key]) -> tuple[tuple[str, str], ...]:
-    """``(disk, pipe)`` of each disk whose key an operator sends through key-gen's FIFO."""
-    found: list[tuple[str, str]] = []
-    for disk in disks:
-        key = next((k for k in keys if isinstance(disk.key, Ref) and k.ref == disk.key), None)
-        if key is not None and key.strategy == "pipe" and key.pipe:
-            found.append((disk.name, key.pipe))
-    return tuple(found)
-
-
 def _store_name(secrets: Secrets) -> str | None:
     """The name of the disk *secrets* are stored on (``store`` holds its ref)."""
     store = secrets.store
@@ -1427,6 +1422,7 @@ def _disk_spec(disk: Disk, keys: Sequence[Key]) -> DiskSpec:
         "format_policy": disk.format,
         "dirs": disk.directories,
         "owner": disk.owner,
+        "waits": disk.waits,
     }
     if isinstance(key, Key) and key.output is None:
         return DiskSpec(disk.name, key_name=key.name, **common)  # type: ignore[arg-type]

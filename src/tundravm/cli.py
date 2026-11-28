@@ -5,7 +5,8 @@ pins its inputs; ``build`` makes an immutable build directory (``tundravm.builds
 reads an image or a build back, and diffs two builds; ``run`` starts a local instance and
 ``deploy`` a cloud one, each with a receipt (``tundravm.instances``); ``dev`` is the inner
 loop as one verb, a dev build run with its probe (``tundravm.dev``); ``attest`` checks an
-instance's evidence and ``secrets`` delivers credentials and unlocks volumes after a fresh
+instance's evidence and ``secrets`` delivers credentials (including volume encryption keys)
+after a fresh
 check (``tundravm.bootstrap``); ``verify`` checks a build directory against its manifest;
 ``convert`` turns an mkosi tree or unit files into source; ``doctor`` says what this host
 can do; ``ssh`` logs in to an instance with the host key ``attest`` pinned (``tundravm._ssh``).
@@ -198,7 +199,7 @@ _DEPLOY_ACTION_HELP: dict[str, str] = {
     "upgrade": (
         "usage: tundravm deploy upgrade INSTANCE --build BUILD --policy FILE [NAME=@FILE...]\n"
         "       [--identity KEY] [--validator ENDPOINT]\n\n"
-        "Launch a replacement VM, attest it, deliver credentials, move volumes, unlock and verify."
+        "Launch a replacement VM, attest it, deliver credentials, move volumes and verify."
     ),
     "rollback": (
         "usage: tundravm deploy rollback INSTANCE --policy FILE [NAME=@FILE...]\n"
@@ -800,7 +801,8 @@ def build_parser() -> argparse.ArgumentParser:
         "    put a firewall mode in force, as `run switch` does\n"
         "tundravm deploy upgrade INSTANCE --build BUILD --policy FILE [NAME=@FILE...]\n"
         "    the replacement workflow (GCP): launch the candidate, attest it and deliver its\n"
-        "    credentials, stop the old one, move the volumes, unlock, wait for readiness\n"
+        "    credentials, stop the old one, move the volumes, deliver volume keys, wait until\n"
+        "    ready\n"
         "tundravm deploy rollback INSTANCE --policy FILE [NAME=@FILE...]\n"
         "    the same back to the instance it replaced\n"
         "Pass `tundravm deploy ACTION --help` for focused help on one action.",
@@ -911,30 +913,25 @@ def build_parser() -> argparse.ArgumentParser:
     secrets = command(
         "secrets",
         _cmd_secrets_help,
-        "Deliver credentials or unlock a volume after a fresh attestation.",
-        "tundravm secrets deliver INSTANCE --policy FILE NAME=@FILE...\n"
-        "    verify again, then write each value where the image declares it (a Secret:\n"
-        "    /run/tundravm/credentials/NAME, 0600); a production build needs `trusted`.\n"
-        "tundravm secrets unlock INSTANCE VOLUME\n"
-        "    verify again with the policy of the last `attest`, then hand the passphrase\n"
-        "    (typed, or piped on stdin) to the OperatorKey() volume.\n"
+        "Deliver secrets (including volume keys) or rotate volume ownership after attestation.",
+        "tundravm secrets deliver INSTANCE [--policy FILE] NAME=@FILE...\n"
+        "    verify again (with --policy FILE or the policy of the last `attest`), then write\n"
+        "    each value where the image declares it (a Secret: /run/tundravm/credentials/NAME,\n"
+        "    0600, including encrypted volume keys); a production build needs `trusted`.\n"
         "tundravm secrets rotate INSTANCE --identity KEY\n"
-        "    hand the OperatorKey() volumes to another SSH key, signed by the owner's.\n\n"
+        "    hand operator-owned encrypted volumes to another SSH key, signed by the owner's.\n\n"
         + _wrapped(
             f"Channel: {bootstrap.CHANNEL}, verified afresh by each command. Values travel in "
             "that session's request bodies only: never on argv, in a log, a tree, a manifest "
-            "or a receipt. An image with an OperatorKey() volume takes writes signed by one "
-            "SSH key, its owner, pinned in the volume's header by the first signed write: "
+            "or a receipt. An image with an operator-pushed encrypted volume takes writes signed "
+            "by one SSH key, its owner, pinned in the volume's header by the first signed write: "
             "each command signs with the key the last `attest` used (--identity)."
         ),
     )
-    verbs = secrets.add_subparsers(
-        dest="secrets_command", required=True, metavar="deliver|unlock|rotate"
-    )
+    verbs = secrets.add_subparsers(dest="secrets_command", required=True, metavar="deliver|rotate")
     for name, help_text in (
-        ("deliver", "Deliver NAME=@FILE credentials."),
-        ("unlock", "Unlock an OperatorKey() volume."),
-        ("rotate", "Hand the OperatorKey() volumes to another SSH key."),
+        ("deliver", "Deliver NAME=@FILE credentials (including volume keys)."),
+        ("rotate", "Hand operator-owned encrypted volumes to another SSH key."),
     ):
         action = verbs.add_parser(
             name,
@@ -946,14 +943,15 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "deliver":
             action.set_defaults(handler=_cmd_deliver)
             action.add_argument(
-                "--policy", type=Path, required=True, metavar="FILE", help="The verifier policy."
+                "--policy",
+                type=Path,
+                default=None,
+                metavar="FILE",
+                help="The verifier policy (defaults to the policy of the last `attest`).",
             )
             action.add_argument(
                 "values", nargs="+", metavar="NAME=@FILE", help="A secret and the file holding it."
             )
-        elif name == "unlock":
-            action.set_defaults(handler=_cmd_unlock)
-            action.add_argument("volume", metavar="VOLUME")
         else:
             action.set_defaults(handler=_cmd_rotate)
             action.add_argument(
@@ -1810,7 +1808,7 @@ def _probe(instance: instances.Instance, out: TextIO, *, timeout: float, as_json
             print(
                 f"the probe did not finish within {timeout:g}s: `tundravm run logs "
                 f"{instance.id}` shows where the boot stands (a volume waiting for "
-                "`tundravm secrets unlock` holds the services)",
+                "`tundravm secrets deliver` holds the services)",
                 file=out,
             )
         print(f"recorded in {instance.path / instances.PROBE}", file=out)
@@ -1988,13 +1986,6 @@ def _credentials(values: Sequence[str]) -> list[str]:
     return list(values)
 
 
-def _passphrases(build: builds.Build) -> Callable[[str], bytes]:
-    """Each operator-key volume's passphrase, asked for when the workflow reaches its
-    unlock (a refused upgrade never prompts)."""
-    del build
-    return bootstrap.read_passphrase
-
-
 def _cmd_deploy(args: argparse.Namespace, out: TextIO) -> int:
     found = settings(None)
     action = args.action
@@ -2096,7 +2087,6 @@ def _cmd_deploy(args: argparse.Namespace, out: TextIO) -> int:
             build,
             policy=args.policy,
             credentials=credentials,
-            passphrases=_passphrases(build),
             identity=args.identity,
             validator=args.validator,
             out=out,
@@ -2108,7 +2098,6 @@ def _cmd_deploy(args: argparse.Namespace, out: TextIO) -> int:
         instance,
         policy=args.policy,
         credentials=credentials,
-        passphrases=_passphrases(instance.build),
         identity=args.identity,
         validator=args.validator,
         out=out,
@@ -2176,7 +2165,7 @@ def _owner_line(instance: instances.Instance) -> str | None:
     """``owner: SHA256:...`` once the instance's volumes are owned, else the key that signs."""
     owner = instance.data.get("owner")
     if isinstance(owner, str):
-        return f"owner: {owner} (pinned in the OperatorKey() volume's header)"
+        return f"owner: {owner} (pinned in the encrypted volume's header)"
     recorded = instance.data.get("operator")
     if isinstance(recorded, dict):
         return f"operator: {recorded['fingerprint']} ({recorded['identity']}) signs the writes"
@@ -2185,7 +2174,7 @@ def _owner_line(instance: instances.Instance) -> str | None:
 
 def _cmd_secrets_help(args: argparse.Namespace, out: TextIO) -> int:
     del args
-    print("tundravm secrets deliver|unlock|rotate: see `tundravm secrets --help`", file=out)
+    print("tundravm secrets deliver|rotate: see `tundravm secrets --help`", file=out)
     return EXIT_ERROR
 
 
@@ -2194,20 +2183,6 @@ def _cmd_deliver(args: argparse.Namespace, out: TextIO) -> int:
     instance = instances.open_instance(found.instances, args.instance)
     result, names = bootstrap.deliver(instance, args.policy, args.values, validator=args.validator)
     print(f"delivered {', '.join(names)} to {instance.id} (verdict {result.verdict})", file=out)
-    print(f"channel: {bootstrap.CHANNEL}", file=out)
-    return EXIT_OK
-
-
-def _cmd_unlock(args: argparse.Namespace, out: TextIO) -> int:
-    found = settings(None)
-    instance = instances.open_instance(found.instances, args.instance)
-    result = bootstrap.unlock(
-        instance,
-        args.volume,
-        lambda: bootstrap.read_passphrase(args.volume),
-        validator=args.validator,
-    )
-    print(f"unlocked {args.volume} on {instance.id} (verdict {result.verdict})", file=out)
     print(f"channel: {bootstrap.CHANNEL}", file=out)
     owner = _owner_line(instance)
     if owner is not None:

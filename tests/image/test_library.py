@@ -29,7 +29,7 @@ from tundravm.errors import ValidationError
 from tundravm.ports import TCP
 from tundravm.secrets import Secret
 from tundravm.sources import Git
-from tundravm.storage import OperatorKey, Volume
+from tundravm.storage import Volume
 from tundravm.systemd import TcpProbe
 from tundravm.testing import PlannedImage, plan
 
@@ -37,7 +37,7 @@ pytestmark = pytest.mark.usefixtures("isolated_cwd")
 
 MIRROR = Git("https://mirror.example/tools.git", "v1.2.0")
 
-data = Volume("data", mount="/persistent", unlock=OperatorKey())
+data = Volume.encrypted("data", key=Secret("data-key"), mount="/persistent")
 token = Secret("db-token")
 
 
@@ -212,7 +212,13 @@ def test_component_configuration_is_checked(make: object, message: str) -> None:
 
 
 def test_an_explicit_tdxs_builds_the_evidence_and_the_volume_tools_from_its_source() -> None:
-    image = stack(components=[db, client, Tdxs(source=MIRROR)])
+    from tundravm.secrets import TpmSeal
+
+    sealed = Service(
+        "sealed",
+        ["/usr/bin/sealed", Secret("sealed-key", source=TpmSeal(platform="swtpm", pcrs=[7]))],
+    )
+    image = stack(components=[db, client, Tdxs(source=MIRROR)], services=[sealed])
     builds = lower(image).source_builds()
     for name in ("tdxs", "key-generation", "disk-encryption", "attested-endpoint"):
         assert builds[name].source.url == MIRROR.url, name

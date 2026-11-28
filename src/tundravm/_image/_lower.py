@@ -678,7 +678,7 @@ class _Lowering:
                     )
         if image.rootfs.layout == "verity":
             yield VERITY_KERNEL
-        if image.volumes:
+        if any(volume.is_encrypted for volume in image.volumes):
             yield VOLUME_KERNEL
         contents = (*image.components, *(i for p in image.profiles.values() for i in p.add))
         if any(_declares_container(item) for item in contents):

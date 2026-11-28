@@ -106,11 +106,11 @@ func (s *Server) switchMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cfg.ProductionBuild && len(s.ownerFiles()) == 0 {
-		fail(w, http.StatusForbidden, "a production build switches modes only for the operator an OperatorKey() volume pins, and this image has none\nfix: give the image a Volume(unlock=OperatorKey())")
+		fail(w, http.StatusForbidden, "a production build switches modes only for the operator an operator-pushed encrypted volume pins, and this image has none\nfix: give the image a Volume.encrypted(..., key=Secret(...))")
 		return
 	}
 	if cfg.ProductionBuild && s.confirmedOwner() == "" {
-		fail(w, http.StatusForbidden, "a production build switches modes only for the owner an OperatorKey() volume's encrypted copy confirmed this boot\nfix: unlock that volume, then attest again")
+		fail(w, http.StatusForbidden, "a production build switches modes only for the owner an encrypted volume's copy confirmed this boot\nfix: deliver the volume's key secret, then attest again")
 		return
 	}
 	if _, ok := s.authorize(w, userData, req.Signed); !ok {

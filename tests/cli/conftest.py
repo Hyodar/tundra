@@ -47,10 +47,10 @@ from tundravm.components.access import DevAccess
 from tundravm.components.network import Egress, Network
 from tundravm.ports import AttestedTLS
 from tundravm.secrets import Secret
-from tundravm.storage import OperatorKey, Volume
+from tundravm.storage import Volume
 from tundravm.systemd import TcpProbe
 
-data = Volume("data", unlock=OperatorKey())
+data = Volume.encrypted("data", key=Secret("data-key"))
 app = Service(
     "app",
     ["/usr/bin/busybox", "httpd", "-f", "-p", "127.0.0.1:8080", "-h", "/srv/www"],

@@ -17,7 +17,7 @@ from tundravm.errors import ValidationError
 from tundravm.ports import TCP, UDP
 from tundravm.secrets import Credential, Secret
 from tundravm.sources import GoBinary, Local
-from tundravm.storage import OperatorKey, Volume
+from tundravm.storage import Volume
 from tundravm.systemd import (
     DropIn,
     Every,
@@ -392,7 +392,7 @@ def test_state_logs_and_runtime_stay_typed() -> None:
 # ── the argv contract ───────────────────────────────────────────────────
 
 
-DATA = Volume("data", mount="/data", unlock=OperatorKey()).directory("app")
+DATA = Volume.encrypted("data", key=Secret("data-key"), mount="/data").directory("app")
 
 
 @pytest.mark.parametrize(
@@ -487,7 +487,10 @@ def test_a_timer_refuses_what_only_a_long_lived_service_has(field: str, value: o
 
 
 def test_a_timer_waits_for_its_secret_and_its_volume_as_a_service_does() -> None:
-    data, token = Volume("data", mount="/data", unlock=OperatorKey()), Secret("token")
+    data, token = (
+        Volume.encrypted("data", key=Secret("data-key"), mount="/data"),
+        Secret("token"),
+    )
     backup = Service(
         "backup", ["/usr/bin/backup", token], state=data.directory("backup"), timer=Every("1h")
     )

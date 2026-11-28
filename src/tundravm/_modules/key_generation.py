@@ -56,7 +56,7 @@ class KeySpec:
         if self.strategy == "pipe" and not self.pipe_path:
             raise ValidationError(
                 "pipe strategy requires pipe_path.",
-                hint="Unlock the volume with OperatorKey(), AttestedPull(...) or TpmSeal(...).",
+                hint="Pass pipe_path= with strategy='pipe', or use strategy='random'.",
                 context={"key": self.name},
             )
         if self.strategy != "pipe" and self.pipe_path is not None:
@@ -95,7 +95,7 @@ class KeyGeneration(Module):
         if not self.keys:
             raise ValidationError(
                 "volume key generation has no volume to make a key for.",
-                hint='Keep state on a Volume("data", unlock=OperatorKey()).',
+                hint="Declare a Secret(..., source=TpmSeal(...)) for a vTPM-sealed key.",
             )
         names: set[str] = set()
         output_paths: set[str] = set()

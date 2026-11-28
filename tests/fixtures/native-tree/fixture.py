@@ -45,7 +45,7 @@ from tundravm.components.observability import (
 from tundravm.ports import TCP, UDP, AttestedTLS
 from tundravm.secrets import Secret
 from tundravm.sources import CargoBinary, Git, GoBinary, Local
-from tundravm.storage import OperatorKey, Volume
+from tundravm.storage import Volume
 from tundravm.systemd import DropIn, Every, TcpProbe
 
 SNAPSHOT = "20261018T082309Z"
@@ -234,13 +234,13 @@ class Web(Component):
         yield LOOPBACK_WEB
 
 
-VAULT = Volume("vault", unlock=OperatorKey())
+VAULT = Volume.encrypted("vault", key=Secret("vault-key"))
 """The ``dev`` profile's volume, owned by the operator: CI's first signed write (``attest
---identity`` handing root's key) pins that key, and ``secrets unlock`` formats the volume
-with the key's token in its header and its copy inside. The probe, which never waits for
-an operator, says ``skip locked ... owner none`` for it and ``ledger``; ``secrets unlock``
-and ``run status`` then name the owner. Its units are the whole image's, as every volume's
-are: the runtime contracts lower once for all profiles."""
+--identity`` handing root's key) pins that key, and ``secrets deliver`` with ``vault-key``
+formats the volume with the key's token in its header and its copy inside. The probe, which
+never waits for an operator, says ``skip locked ... owner none`` for it and ``ledger``;
+``secrets deliver`` and ``run status`` then name the owner. Its units are the whole image's,
+as every volume's are: the runtime contracts lower once for all profiles."""
 
 VAULT_STATE = VAULT.directory("ledger")
 """What :data:`VAULT` holds: the ``ledger`` service's state directory."""

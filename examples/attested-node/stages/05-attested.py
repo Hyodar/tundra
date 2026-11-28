@@ -12,12 +12,12 @@ from components.nethermind import Nethermind
 from tundravm import Debian, Image, RootFS, Service
 from tundravm.components.access import DevAccess
 from tundravm.ports import AttestedTLS
-from tundravm.secrets import GeneratedKey, InstanceKey
+from tundravm.secrets import GeneratedKey, InstanceKey, Secret
 from tundravm.sources import GoBinary, Local
-from tundravm.storage import OperatorKey, Volume
+from tundravm.storage import Volume
 from tundravm.systemd import Resources, TcpProbe
 
-data = Volume("data", unlock=OperatorKey())
+data = Volume.encrypted("data", key=Secret("data-key"))
 jwt = GeneratedKey.hex("jwt", bytes=32)
 nethermind = Nethermind(jwt=jwt, config="hoodi", state=data.directory("nethermind"))
 lighthouse = Lighthouse(

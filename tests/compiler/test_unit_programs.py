@@ -18,7 +18,13 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import ATTESTED_NODE, REPO_ROOT, conf_list
-from tundravm._modules.base import HOST_TOOLS, TOOL_PROGRAMS, TOOLS_LOCAL, TPM_PROGRAMS
+from tundravm._modules.base import (
+    HOST_TOOLS,
+    LUKS_PROGRAMS,
+    TOOL_PROGRAMS,
+    TOOLS_LOCAL,
+    TPM_PROGRAMS,
+)
 from tundravm.check import _packaged
 
 TOOLS = REPO_ROOT / "tools"
@@ -63,6 +69,7 @@ def test_the_table_names_what_each_tool_executes() -> None:
     commands = {p.name for p in (TOOLS / "cmd").iterdir() if p.is_dir()}
     assert commands == {*TOOL_PROGRAMS, *HOST_TOOLS}
     declared = {tool: set(programs) for tool, programs in TOOL_PROGRAMS.items()}
+    declared["disk-setup"] |= set(LUKS_PROGRAMS)
     declared["key-gen"] |= set(TPM_PROGRAMS)
     assert {tool: _executes(tool) for tool in TOOL_PROGRAMS} == declared
 

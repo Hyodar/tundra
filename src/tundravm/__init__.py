@@ -194,6 +194,9 @@ from .secrets import (
     SecretBinding as SecretBinding,
 )
 from .secrets import (
+    TpmSeal as TpmSeal,
+)
+from .secrets import (
     Vault as Vault,
 )
 from .sources import (
@@ -225,12 +228,6 @@ from .sources import (
 )
 from .sources import (
     Local as Local,
-)
-from .storage import (
-    OperatorKey as OperatorKey,
-)
-from .storage import (
-    TpmSeal as TpmSeal,
 )
 from .storage import (
     Volume as Volume,

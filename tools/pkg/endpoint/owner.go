@@ -40,13 +40,7 @@ type ownerRequest struct {
 
 // ownerFiles are the boot's owner files, one per volume that pins its operator.
 func (s *Server) ownerFiles() []string {
-	var paths []string
-	for _, v := range s.cfg.Volumes {
-		if v.Owner != "" {
-			paths = append(paths, v.Owner)
-		}
-	}
-	return paths
+	return s.cfg.Owners
 }
 
 // currentOwner is the key the owner files name, "" for none; volumes owned by two keys are
@@ -160,7 +154,7 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(s.ownerFiles()) == 0 {
-		fail(w, http.StatusNotFound, "the image pins no operator: it has no OperatorKey() volume")
+		fail(w, http.StatusNotFound, "the image pins no operator: it has no operator-pushed encrypted volume")
 		return
 	}
 	if current, err := s.currentOwner(); err == nil && current == "" {

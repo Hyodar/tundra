@@ -1,11 +1,10 @@
-"""``attest`` and ``secrets deliver|unlock`` against a fake attested endpoint
+"""``attest`` and ``secrets deliver|rotate`` against a fake attested endpoint
 (``tundravm.testing.FakeEndpoint``): the channel binding of plan 6.3 and its refusals."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
-import io
 import json
 import shutil
 import subprocess
@@ -90,13 +89,12 @@ def _events(found: instances.Instance) -> list[dict[str, object]]:
     return [json.loads(line) for line in (found.path / "events.jsonl").read_text().splitlines()]
 
 
-def test_attest_deliver_and_unlock_over_the_bound_session(
+def test_attest_and_deliver_over_the_bound_session(
     instance: instances.Instance,
     cli: Cli,
     key: Path,
     endpoint: FakeEndpoint,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     simulated = _file(tmp_path, "policy.json", json.dumps(SIMULATED))
     attested = cli("attest", instance.id, "--policy", simulated, "--identity", key)
@@ -112,16 +110,16 @@ def test_attest_deliver_and_unlock_over_the_bound_session(
     delivered = cli("secrets", "deliver", instance.id, "--policy", simulated, f"api-token=@{token}")
     assert delivered.code == EXIT_OK, delivered.err
     assert endpoint.received == {"api-token": TOKEN}
-    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(PASSPHRASE + b"\n")))
-    unlocked = cli("secrets", "unlock", instance.id, "data")
-    assert unlocked.code == EXIT_OK, unlocked.err
-    assert endpoint.unlocked == {"data": PASSPHRASE}
+    vol_key = _file(tmp_path, "data-key.txt", PASSPHRASE)
+    delivered_key = cli("secrets", "deliver", instance.id, f"data-key=@{vol_key}")
+    assert delivered_key.code == EXIT_OK, delivered_key.err
+    assert endpoint.received == {"api-token": TOKEN, "data-key": PASSPHRASE}
     assert len(endpoint.sessions) == 3  # each command verifies on a session of its own
     for path in instance.path.iterdir():
         if path.is_file():
             assert TOKEN not in path.read_bytes() and PASSPHRASE not in path.read_bytes()
     kinds = [event["event"] for event in _events(instance)]
-    assert kinds == ["attested", "delivered", "unlocked"]
+    assert kinds == ["attested", "delivered", "delivered"]
     again = cli("secrets", "deliver", instance.id, "--policy", simulated, f"api-token=@{token}")
     assert again.code == EXIT_ERROR and "refused /credentials (409)" in again.err
 
@@ -350,13 +348,16 @@ def test_deliver_refuses_what_the_image_does_not_declare(
     assert endpoint.sessions == []
 
 
-def test_unlock_needs_an_attestation_first(
-    instance: instances.Instance, cli: Cli, endpoint: FakeEndpoint
+def test_deliver_without_policy_needs_an_attestation_first(
+    instance: instances.Instance, cli: Cli, endpoint: FakeEndpoint, tmp_path: Path
 ) -> None:
-    refused = cli("secrets", "unlock", instance.id, "data")
+    vol_key = _file(tmp_path, "data-key.txt", PASSPHRASE)
+    refused = cli("secrets", "deliver", instance.id, f"data-key=@{vol_key}")
     assert refused.code == EXIT_ERROR
     assert "has not passed an attestation yet" in refused.err
     assert endpoint.sessions == []
+    with pytest.raises(SystemExit):
+        cli("secrets", "unlock", instance.id, "data")
 
 
 def test_help_names_the_bound_channel(cli: Cli, capsys: pytest.CaptureFixture[str]) -> None:
@@ -390,7 +391,6 @@ def test_an_operator_key_volume_takes_its_owners_writes_only(
     cli: Cli,
     endpoint: FakeEndpoint,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     case: str,
     owner: str | None,
     recorded: str | None,
@@ -411,12 +411,12 @@ def test_an_operator_key_volume_takes_its_owners_writes_only(
         assert "fix: " in attested.err and endpoint.signers == []
         return
     assert attested.code == EXIT_OK, attested.err
-    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(PASSPHRASE + b"\n")))
-    unlocked = cli("secrets", "unlock", instance.id, "data")
-    assert unlocked.code == EXIT_OK, unlocked.err
+    vol_key = _file(tmp_path, "data-key.txt", PASSPHRASE)
+    delivered = cli("secrets", "deliver", instance.id, f"data-key=@{vol_key}")
+    assert delivered.code == EXIT_OK, delivered.err
     assert endpoint.signers == [keys["a"][1]] * 2 and endpoint.owner == keys["a"][1]
     fingerprint = fingerprint_of(keys["a"][1])
-    assert f"owner: {fingerprint}" in unlocked.out
+    assert f"owner: {fingerprint}" in delivered.out
     status = json.loads(cli("run", "status", instance.id, "--json").out)
     assert status["owner"] == fingerprint
 

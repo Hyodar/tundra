@@ -11,12 +11,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 )
 
-// Runner coordinates fetching all configured secrets and volume unlock keys, retrying
-// transient failures with bounded exponential backoff.
+// Runner coordinates fetching all configured secrets, retrying transient failures
+// with bounded exponential backoff.
 type Runner struct {
 	Config        *Config
 	Quoter        Quoter
@@ -52,14 +51,14 @@ func (r *Runner) imds() *IMDSClient {
 	return &IMDSClient{}
 }
 
-// RunOnce attempts one pass over all pending secrets and volumes. It returns the count of
+// RunOnce attempts one pass over all pending secrets. It returns the count of
 // remaining required items that were not delivered in this pass.
 func (r *Runner) RunOnce(ctx context.Context) (pendingRequired int, err error) {
 	platform := r.detectPlatformIfNeeded(ctx)
-	return r.runPass(ctx, platform, map[string]bool{})
+	return r.runPass(ctx, platform)
 }
 
-// Run loops with bounded exponential backoff until all required secrets and volumes have
+// Run loops with bounded exponential backoff until all required secrets have
 // been delivered (and then enters the refresh loop if any secret sets RefreshSeconds > 0)
 // or ctx is cancelled.
 func (r *Runner) Run(ctx context.Context) error {
@@ -72,11 +71,10 @@ func (r *Runner) Run(ctx context.Context) error {
 		maxDelay = 30 * time.Second
 	}
 
-	unlocked := map[string]bool{}
 	platform := r.detectPlatformIfNeeded(ctx)
 
 	for {
-		pending, _ := r.runPass(ctx, platform, unlocked)
+		pending, _ := r.runPass(ctx, platform)
 		if pending == 0 {
 			break
 		}
@@ -95,7 +93,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	return r.runRefreshLoop(ctx, platform)
 }
 
-func (r *Runner) runPass(ctx context.Context, platform string, unlocked map[string]bool) (int, error) {
+func (r *Runner) runPass(ctx context.Context, platform string) (int, error) {
 	var (
 		pending int
 		lastErr error
@@ -122,20 +120,6 @@ func (r *Runner) runPass(ctx context.Context, platform string, unlocked map[stri
 			continue
 		}
 		r.log().Info("secret delivered", "secret", sec.Name)
-	}
-
-	for _, vol := range r.Config.Volumes {
-		if unlocked[vol.Name] {
-			continue
-		}
-		if err := r.unlockVolume(ctx, vol); err != nil {
-			lastErr = err
-			r.log().Warn("volume unlock pull failed", "volume", vol.Name, "error", err)
-			pending++
-			continue
-		}
-		unlocked[vol.Name] = true
-		r.log().Info("volume passphrase delivered", "volume", vol.Name)
 	}
 
 	return pending, lastErr
@@ -311,26 +295,6 @@ func (r *Runner) fetchFromSource(ctx context.Context, src SourceSpec, guestName 
 	}
 }
 
-func (r *Runner) unlockVolume(ctx context.Context, vol VolumeSpec) error {
-	// Ensure key-gen is already waiting on the FIFO before requesting the key so we never
-	// hold an unconsumed passphrase in memory.
-	info, err := os.Lstat(vol.Pipe)
-	if err != nil {
-		return fmt.Errorf("volume FIFO %s not ready: %w", vol.Pipe, err)
-	}
-	if info.Mode()&os.ModeNamedPipe == 0 {
-		return fmt.Errorf("%s is not a FIFO", vol.Pipe)
-	}
-	val, err := r.fetchFromSource(ctx, vol.Source, vol.Name)
-	if err != nil {
-		return err
-	}
-	if len(val) == 0 {
-		return fmt.Errorf("empty passphrase returned for volume %q", vol.Name)
-	}
-	return writePipe(vol.Pipe, val)
-}
-
 func writeSecret(sec SecretSpec, data []byte) error {
 	// Write key_files first (0644) and the primary credential location last (0600) so the
 	// credential-<name>.service wait unit only releases once every target is in place.
@@ -377,21 +341,6 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	return nil
-}
-
-func writePipe(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-	if errors.Is(err, syscall.ENXIO) {
-		return fmt.Errorf("nothing reads %s yet", path)
-	}
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
 }
 
 func fileExists(path string) bool {

@@ -1387,14 +1387,22 @@ _REGISTRY: tuple[Rule, ...] = (
         "this. An upstream without a readiness adds no wait.",
     ),
     Rule(
-        "volume-tpm-on-cloud",
+        "volume-unencrypted",
+        "warning",
+        "A production profile mounts an unencrypted persistent volume (Volume.unencrypted), "
+        "so data written to that disk is stored in plaintext on the host.",
+        "Use Volume.encrypted(name, key=Secret(...)) for data that must stay confidential "
+        "from the host; keep Volume.unencrypted(...) only for public or regenerable state.",
+    ),
+    Rule(
+        "secret-tpm-on-cloud",
         "info",
-        "A Volume(unlock=TpmSeal(...)) seals its key to a cloud's vTPM (Azure's paravisor, "
-        "Google's hypervisor), so the platform, not an attested release, decides who opens "
-        "it; today's key-gen binds no PCR.",
-        "Unlock it with OperatorKey() (an operator sends the key after attesting the "
-        "instance) or AttestedPull(url, audience=...) (a key broker does); keep TpmSeal(...) "
-        "when that platform's vTPM is a boundary you accept.",
+        "A Secret(source=TpmSeal(...)) seals a generated key to a cloud's vTPM (Azure's "
+        "paravisor, Google's hypervisor), so the platform, not an attested release, decides "
+        "who unseals it; today's key-gen binds no PCR.",
+        "Use OperatorPush() (an operator sends the secret after attesting the instance) or "
+        "AttestedPull(url, audience=...) (a key broker does); keep TpmSeal(...) when that "
+        "platform's vTPM is a boundary you accept.",
     ),
     Rule(
         "secret-source-target-gap",

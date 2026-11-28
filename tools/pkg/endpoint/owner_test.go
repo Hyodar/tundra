@@ -59,7 +59,7 @@ func owned(t *testing.T, pinned string) (*fixture, string) {
 	t.Helper()
 	f := start(t)
 	path := filepath.Join(f.dir, "owner", "data")
-	f.server.cfg.Volumes[0].Owner = path
+	f.server.cfg.Owners = []string{path}
 	if pinned != "" {
 		must(t, owner.WriteFile(path, pinned))
 	}
@@ -102,7 +102,7 @@ func TestOwnerPinsAndRefuses(t *testing.T) {
 		}, http.StatusForbidden, "owned by " + owner.Fingerprint(a.key()), a.key()},
 		{"another key than the first signer's is refused", "", func(f *fixture) (int, string) {
 			f.write("/credentials", a.signed(deliver(nonce(23))))
-			return f.write("/unlock", b.signed(map[string]any{"nonce": nonce(24), "volume": "data", "passphrase": "cA=="}))
+			return f.write("/credentials", b.signed(credentials(nonce(24), map[string]string{"data-key": "pass"})))
 		}, http.StatusForbidden, "owned by " + owner.Fingerprint(a.key()), a.key()},
 		{"a signature over the nonce alone is refused", a.key(), func(f *fixture) (int, string) {
 			body := a.signed(deliver(nonce(25)))
@@ -232,7 +232,7 @@ func TestTheFirstSignerPinsEveryVolumeNotPinnedYet(t *testing.T) {
 	a := newOperator(t)
 	f, path := owned(t, a.key())
 	second := filepath.Join(f.dir, "owner", "logs")
-	f.server.cfg.Volumes = append(f.server.cfg.Volumes, Volume{Name: "logs", Pipe: filepath.Join(f.dir, "logs.fifo"), Owner: second})
+	f.server.cfg.Owners = append(f.server.cfg.Owners, second)
 	if status, said := f.write("/credentials", a.signed(credentials(nonce(43), map[string]string{"jwt": "v"}))); status != http.StatusOK {
 		t.Fatalf("delivery: %d %s", status, said)
 	}
@@ -254,7 +254,7 @@ func TestATDXBootTakesALoginKeyOnlyFromAConfirmedOwner(t *testing.T) {
 	cases := []struct {
 		name   string
 		mode   string
-		owner  string // "": no OperatorKey volume; "header": pinned from the header; "confirmed": by the volume's copy too
+		owner  string // "": no owned volume; "header": pinned from the header; "confirmed": by the volume's copy too
 		status int
 	}{
 		{"a simulated boot takes the first key", "simulated", "", http.StatusOK},

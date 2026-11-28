@@ -26,8 +26,8 @@ from tundravm.components.network import Egress, Network
 from tundravm.components.observability import JournalExport, Observability, PrometheusRemoteWrite
 from tundravm.declarative import Git
 from tundravm.ports import TCP, UDP
-from tundravm.secrets import AttestedPull
-from tundravm.storage import OperatorKey, Volume
+from tundravm.secrets import AttestedPull, Secret
+from tundravm.storage import Volume
 from tundravm.systemd import Every, Hardening
 from tundravm.testing._model import CompiledTree
 
@@ -38,7 +38,7 @@ KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIProbeProbeProbeProbeProbeProbeProbeP
 def test_a_dev_profile_compiles_the_checks_its_declarations_imply(tmp_path: Path) -> None:
     config = tmp_path / "config"
     config.write_text("# CONFIG_MAGIC_SYSRQ is not set\nCONFIG_IO_URING=y\n")
-    data = Volume("data", mount="/persistent", unlock=OperatorKey())
+    data = Volume.encrypted("data", key=Secret("data-key"), mount="/persistent")
     image = Image(
         "probe",
         services=[
@@ -129,14 +129,20 @@ def test_the_root_check_is_what_rootfs_declared(
 
 
 @pytest.mark.parametrize(
-    ("unlock", "how"),
-    [(OperatorKey(), "operator"), (AttestedPull("https://broker.example", audience="p"), "broker")],
+    ("key", "how"),
+    [
+        (Secret("vault-key"), "operator"),
+        (
+            Secret("vault-key", source=AttestedPull("https://broker.example", audience="p")),
+            "broker",
+        ),
+    ],
     ids=["operator", "broker"],
 )
 def test_a_service_on_a_locked_volume_never_holds_the_probe(
-    tmp_path: Path, unlock: OperatorKey | AttestedPull, how: str
+    tmp_path: Path, key: Secret, how: str
 ) -> None:
-    vault = Volume("vault", unlock=unlock)
+    vault = Volume.encrypted("vault", key=key)
     image = Image(
         "probe",
         services=[Service("ledger", ["/usr/bin/ledger"], state=vault.directory("ledger"))],
@@ -158,10 +164,25 @@ def test_a_service_on_a_locked_volume_never_holds_the_probe(
     assert "WantedBy=tundravm-held.target\n" in again
 
 
+def test_an_unencrypted_volume_probes_plain_without_locked_wrapper(tmp_path: Path) -> None:
+    scratch = Volume.unencrypted("scratch")
+    image = Image(
+        "probe",
+        services=[Service("ledger", ["/usr/bin/ledger"], state=scratch.directory("ledger"))],
+        dev=DevAccess(ssh_keys=[KEY]),
+    )
+    compiled = tundravm.compile(image)
+    compiled.write(tmp_path / "tree")
+    tree = CompiledTree(tmp_path / "tree", compiled.profiles, "production")
+    script = tree.read(f"mkosi.extra{probe.SCRIPT_PATH}", "dev")
+    assert "probe_volume /persistent/scratch no" in script
+    assert "probe_locked" not in script
+
+
 @pytest.mark.parametrize(
     ("mounted", "how", "line"),
     [
-        (False, "operator", "skip locked: it starts once `tundravm secrets unlock INSTANCE vault`"),
+        (False, "operator", "skip locked: it starts once `tundravm secrets deliver`"),
         (False, "broker", "skip locked: it starts once the broker releases the key of vault"),
         (True, "operator", "ok checked"),
     ],
@@ -190,7 +211,7 @@ def test_a_locked_volume_skips_its_service_checks(
 
 
 LOCKED = [
-    "tundravm-probe: volume:/persistent/vault skip locked until `tundravm secrets unlock`",
+    "tundravm-probe: volume:/persistent/vault skip locked until `tundravm secrets deliver`",
     "tundravm-probe: service:ledger.service skip locked: it starts once the volume opens",
     "tundravm-probe: done 0 ok 0 fail",
 ]

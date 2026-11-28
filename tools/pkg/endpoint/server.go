@@ -11,7 +11,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -25,7 +24,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -44,12 +42,11 @@ var sshKeyPattern = regexp.MustCompile(`^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rs
 // Accepts is what the endpoint takes, as the evidence states it.
 type Accepts struct {
 	Credentials []string `json:"credentials"`
-	Volumes     []string `json:"volumes"`
 	SSHKey      bool     `json:"ssh_key"`
 	// SSHLogin is the account the SSH key logs in as when it is not root.
 	SSHLogin string `json:"ssh_login,omitempty"`
-	// Owner is there in an image that pins its operator (an OperatorKey() volume): who
-	// owns it, whose signature every write needs.
+	// Owner is there in an image that pins its operator (an operator-pushed encrypted
+	// volume): who owns it, whose signature every write needs.
 	Owner *OwnerState `json:"owner,omitempty"`
 }
 
@@ -91,7 +88,6 @@ type Server struct {
 	mu        sync.Mutex
 	ownerMu   sync.Mutex
 	delivered map[string]bool
-	unlocked  map[string]bool
 	sshKey    string
 	// headerWait bounds how long a rotation waits for disk-setup to write the new owner
 	// into the headers: past its owner watcher's wait for a disk and one interval.
@@ -174,7 +170,6 @@ func New(cfg *Config, quoter Quoter, log *slog.Logger) (*Server, error) {
 		cert:       tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key},
 		spki:       spki,
 		delivered:  map[string]bool{},
-		unlocked:   map[string]bool{},
 		headerWait: 60 * time.Second,
 		quoting:    make(chan struct{}, maxQuoting),
 	}, nil
@@ -188,7 +183,6 @@ func (s *Server) HTTPServer() *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /evidence", s.evidence)
 	mux.HandleFunc("POST /credentials", s.credentials)
-	mux.HandleFunc("POST /unlock", s.unlock)
 	mux.HandleFunc("POST /ssh-key", s.sshKeyHandler)
 	mux.HandleFunc("POST /owner", s.rotate)
 	mux.HandleFunc("POST /mode", s.switchMode)
@@ -232,7 +226,7 @@ func sessionOf(r *http.Request) *session {
 
 func (s *Server) accepts() Accepts {
 	found := Accepts{
-		Credentials: []string{}, Volumes: []string{}, SSHKey: s.takesSSHKey(), SSHLogin: s.sshLogin(), Owner: s.ownerState(),
+		Credentials: []string{}, SSHKey: s.takesSSHKey(), SSHLogin: s.sshLogin(), Owner: s.ownerState(),
 	}
 	seen := map[string]bool{}
 	for _, c := range s.cfg.Credentials {
@@ -240,9 +234,6 @@ func (s *Server) accepts() Accepts {
 			seen[c.Name] = true
 			found.Credentials = append(found.Credentials, c.Name)
 		}
-	}
-	for _, v := range s.cfg.Volumes {
-		found.Volumes = append(found.Volumes, v.Name)
 	}
 	return found
 }
@@ -453,7 +444,7 @@ func (s *Server) credentials(w http.ResponseWriter, r *http.Request) {
 		for _, target := range known[name] {
 			if s.logsIn(target.Path) && !s.takesLoginKey() {
 				fail(w, http.StatusForbidden, "%s lands in %s, a login's keys: a TDX boot takes those only "+
-					"from the owner an OperatorKey() volume's encrypted copy confirmed; unlock that volume, "+
+					"from the owner an encrypted volume's copy confirmed; deliver its key secret, "+
 					"then deliver again", name, target.Path)
 				return
 			}
@@ -529,52 +520,6 @@ func discard(pending []staged) {
 	}
 }
 
-type unlockRequest struct {
-	Nonce string `json:"nonce"`
-	Signed
-	Volume     string `json:"volume"`
-	Passphrase string `json:"passphrase"`
-}
-
-func (s *Server) unlock(w http.ResponseWriter, r *http.Request) {
-	var req unlockRequest
-	userData, ok := s.bound(w, r, &req, &req.Nonce)
-	if !ok {
-		return
-	}
-	if _, ok := s.authorize(w, userData, req.Signed); !ok {
-		return
-	}
-	var pipe string
-	for _, v := range s.cfg.Volumes {
-		if v.Name == req.Volume {
-			pipe = v.Pipe
-		}
-	}
-	if pipe == "" {
-		fail(w, http.StatusNotFound, "the image declares no operator-unlocked volume %s", req.Volume)
-		return
-	}
-	passphrase, err := base64.StdEncoding.DecodeString(req.Passphrase)
-	if err != nil || len(passphrase) == 0 {
-		fail(w, http.StatusBadRequest, "the passphrase is empty or not base64")
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.unlocked[req.Volume] {
-		fail(w, http.StatusConflict, "%s took its passphrase this boot already", req.Volume)
-		return
-	}
-	if err := writePipe(pipe, passphrase); err != nil {
-		fail(w, http.StatusConflict, "%s is not waiting for a passphrase: %v", req.Volume, err)
-		return
-	}
-	s.unlocked[req.Volume] = true
-	s.log.Info("passphrase handed to key-gen", "volume", req.Volume)
-	answer(w, map[string]string{"unlocked": req.Volume})
-}
-
 type sshKeyRequest struct {
 	Nonce string `json:"nonce"`
 	Signed
@@ -593,7 +538,7 @@ func (s *Server) sshKeyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.takesSSHKey() {
 		fail(w, http.StatusForbidden, "a TDX boot takes a delivered SSH key only from the owner an "+
-			"OperatorKey() volume's encrypted copy confirmed: unlock that volume, then attest again "+
+			"encrypted volume's copy confirmed: deliver its key secret, then attest again "+
 			"(an image without one bakes its keys: SshAccess(keys=))")
 		return
 	}
@@ -705,28 +650,4 @@ func lookupOwner(owner string) (int, int, error) {
 	}
 	g, err := strconv.Atoi(gid)
 	return uid, g, err
-}
-
-// writePipe hands data to the reader waiting on the FIFO at path; no reader is an error,
-// never a wait.
-func writePipe(path string, data []byte) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeNamedPipe == 0 {
-		return fmt.Errorf("%s is not a FIFO", path)
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-	if errors.Is(err, syscall.ENXIO) {
-		return fmt.Errorf("nothing reads %s", path)
-	}
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
 }

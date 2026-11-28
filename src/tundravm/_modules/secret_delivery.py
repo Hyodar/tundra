@@ -3,7 +3,7 @@
 The endpoint serves ``GET /evidence`` (a quote binding the nonce, its TLS key, the SSH host
 keys, the instance public key, each container's SSH host keys and each attested TLS port's
 certificate key) and takes
-``POST /credentials``, ``/unlock`` and ``/ssh-key`` only on the TLS session that fetched
+``POST /credentials`` and ``/ssh-key`` only on the TLS session that fetched
 that evidence (plan section 6.3).
 """
 
@@ -99,8 +99,7 @@ class SecretDelivery(Module):
     environment, or an external one writing the kinds in *provider_supports*. The SSH
     key flow always runs through the built-in one.
 
-    *volumes* are ``(name, pipe)`` pairs: the volumes whose passphrase ``POST /unlock``
-    hands to ``key-gen``'s FIFO. *attested_tls* are the attested TLS ports whose
+    *attested_tls* are the attested TLS ports whose
     certificate (:func:`tundravm._modules.attested_tls.certificate`) the quote binds.
     *owners* name the volumes whose header pins the operator's key: with one, every write
     must be signed by it (the first signed one pins its signer). The operator's SSH key goes
@@ -129,7 +128,6 @@ class SecretDelivery(Module):
     env_suffix: str | None = None
     provider: str = BUILTIN_SECRET_PROVIDER
     provider_supports: tuple[str, ...] = ()
-    volumes: tuple[tuple[str, str], ...] = ()
     attested_tls: tuple[int, ...] = ()
     owners: tuple[str, ...] = ()
     containers: tuple[tuple[str, int], ...] = ()
@@ -202,6 +200,16 @@ class SecretDelivery(Module):
             if target.kind == "file"
         ]
 
+    @property
+    def waits(self) -> bool:
+        """Whether the ``secrets`` step waits for a required file delivered over the
+        attested endpoint (holding it off the boot target in ``tundravm-held.target``)."""
+        return any(
+            spec.required and not self.external and target.kind == "file"
+            for spec in self.secrets
+            for target in spec.targets
+        )
+
     def init_script(self) -> str:
         """The ``secrets`` runtime-init step: wait until every required ``file`` target the
         endpoint writes has arrived, so ``secrets.ready`` means the image has its secrets.
@@ -270,7 +278,6 @@ class SecretDelivery(Module):
             if self.key_path:
                 found.add(posixpath.dirname(self.key_path))
         found.update(posixpath.dirname(location) for _, location, _, _, _ in self.files())
-        found.update(posixpath.dirname(pipe) for _, pipe in self.volumes)
         outermost = [p for p in found if not any(p.startswith(f"{o}/") for o in found)]
         return tuple(f"-{path}" for path in sorted(outermost))
 
@@ -330,11 +337,10 @@ class SecretDelivery(Module):
                 lines.append(f'    owner: "{owner}"')
             if key_options is not None:
                 lines.append(f"    key_options: {json.dumps(key_options)}")
-        lines.append("volumes:" if self.volumes else "volumes: []")
-        for name, pipe in self.volumes:
-            lines.extend((f'  - name: "{name}"', f'    pipe: "{pipe}"'))
-            if name in self.owners:
-                lines.append(f'    owner: "{OWNER_DIRECTORY}/{name}"')
+        owner_paths = [f"{OWNER_DIRECTORY}/{name}" for name in self.owners]
+        lines.append("owners:" if owner_paths else "owners: []")
+        for path in owner_paths:
+            lines.append(f'  - "{path}"')
         lines.append("attested_tls:" if self.attested_tls else "attested_tls: []")
         for port in self.attested_tls:
             lines.extend(

@@ -2,11 +2,13 @@
 that may supply them; :class:`GeneratedKey` values the image generates at boot instead.
 
 A secret is a requirement of the image, never a value in it: the value arrives at run
-time in ``/run/tundravm/credentials/<name>`` and a service reads it as a systemd
-credential. By default an operator delivers it over the attested endpoint
-(:class:`OperatorPush`); a secret may instead (or also) pull from a hardware-attested
-broker (:class:`AttestedPull`), HashiCorp Vault (:class:`Vault`), or a cloud secret
-manager (:class:`GcpSecretManager`, :class:`AzureKeyVault`, :class:`AwsSecretsManager`).
+time in ``/run/tundravm/credentials/<name>`` and a service (or encrypted
+:class:`~tundravm.storage.Volume`) reads it there. By default an operator delivers it
+over the attested endpoint (:class:`OperatorPush`); a secret may instead (or also) pull
+from a hardware-attested broker (:class:`AttestedPull`), HashiCorp Vault (:class:`Vault`),
+or a cloud secret manager (:class:`GcpSecretManager`, :class:`AzureKeyVault`,
+:class:`AwsSecretsManager`), or generate and seal a persistent random key in a vTPM
+(:class:`TpmSeal`).
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ __all__ = [
     "CREDENTIAL_REFERENCE",
     "GENERATED_DIRECTORY",
     "RUNTIME_DIRECTORY",
+    "TPM_PLATFORMS",
     "AttestedPull",
     "AwsSecretsManager",
     "AzureKeyVault",
@@ -49,6 +52,8 @@ __all__ = [
     "SecretBinding",
     "SecretChangeAction",
     "SecretSource",
+    "TpmPlatform",
+    "TpmSeal",
     "Vault",
     "credential_wait_unit",
 ]
@@ -70,6 +75,20 @@ type VaultAuth = Literal["tdx", "gcp", "azure", "aws"]
 
 type CloudPlatform = Literal["gcp", "azure", "aws"]
 """Cloud platforms whose instance metadata identity a pull source can rely on."""
+
+type TpmPlatform = Literal["azure", "gcp", "swtpm"]
+"""vTPM platforms accepted by :class:`TpmSeal`."""
+
+TPM_PLATFORMS: dict[str, str] = {
+    "azure": "Azure's paravisor vTPM, inside the TD's trust boundary on Azure TDX VMs",
+    "gcp": "GCP's vTPM, which Google's hypervisor provides: trusted only as far as the "
+    "operator trusts Google",
+    "swtpm": "a local swtpm with persisted state, which the host controls: development only",
+}
+"""The vTPMs a :class:`TpmSeal` can name, with the trust boundary each one is."""
+
+_TARGET_TPM: dict[str, str] = {"azure": "azure", "gcp": "gcp", "qemu": "swtpm"}
+"""The vTPM each target boots with."""
 
 type SecretChangeAction = Literal["none", "reload", "restart"]
 """Action taken when a refreshed :class:`Secret` changes its value."""
@@ -195,10 +214,6 @@ class _SecretSourceBase(Located):
     __slots__ = ()
 
     @property
-    def platform(self) -> CloudPlatform | None:
-        return None
-
-    @property
     def uses_tdx(self) -> bool:
         return False
 
@@ -218,6 +233,10 @@ class _PullSourceBase(_SecretSourceBase):
     """Shared ``.secret(remote, field=...)`` helper for pull sources."""
 
     __slots__ = ()
+
+    @property
+    def platform(self) -> CloudPlatform | None:
+        return None
 
     def secret(self, remote: str, *, field: str | None = None) -> SecretBinding:
         """Bind a specific *remote* secret path/name (and optional JSON *field*)."""
@@ -257,9 +276,8 @@ class AttestedPull(_PullSourceBase):
     - *proxy*: optional fixed-address ``Proxy`` or ``"IP:PORT"`` to reach *url* through
       (the firewall allows the proxy address only, and blocks containers from it).
 
-    ``Volume(unlock=AttestedPull(url, audience=...))`` unlocks a volume unattended;
     ``Secret(name, source=AttestedPull(...))`` (or ``source.secret("remote-name")``) pulls
-    a secret from it.
+    a secret or LUKS2 volume key from it unattended.
     """
 
     url: str
@@ -621,10 +639,91 @@ class SecretBinding(Located):
         return data
 
 
-type SecretSource = OperatorPush | PullSource | SecretBinding
+@dataclass(frozen=True, slots=True)
+class TpmSeal(_SecretSourceBase):
+    """Generate a random key on first boot and seal it to a vTPM the operator trusts,
+    unsealing it into ``/run/tundravm/credentials/<name>`` on subsequent boots.
+
+    ``key-gen`` keeps the key in that vTPM's NV storage rather than on the disk, so a disk
+    moved to another instance finds no key there, an image whose ``targets=`` boot another
+    vTPM is refused, and a lost vTPM state loses the key. No PCR binds the seal today, so a
+    firmware or kernel update that changes the PCRs still unseals the key, as does a
+    changed image, and the runtime manifest records *pcrs* for future PCR enforcement.
+
+    Must be the sole source of a :class:`Secret` (cannot be paired with
+    :class:`OperatorPush` or pull sources, and cannot use ``refresh=``).
+
+    Nothing about the trust boundary is implied, so *platform* is stated explicitly:
+
+    - *platform*: the vTPM it seals to (:data:`TPM_PLATFORMS`): ``"azure"`` (the
+      paravisor's), ``"gcp"`` (the hypervisor's) or ``"swtpm"`` (a local swtpm with
+      persisted state, development only). They are not interchangeable, since one payload
+      boots on every target and a key sealed on one platform does not open on another.
+    - *pcrs*: the PCRs the seal is to be bound to, ``()`` for the vTPM alone.
+    - *recovery*: what happens when the vTPM state is lost. ``"none"`` is the only method
+      today: the key is gone, and an encrypted volume using it is never reformatted for it.
+    """
+
+    _: KW_ONLY
+    platform: TpmPlatform
+    pcrs: Sequence[int] = ()
+    recovery: Literal["none"] = "none"
+
+    def __post_init__(self) -> None:
+        if self.platform not in TPM_PLATFORMS:
+            raise ValidationError(
+                f"TpmSeal: platform {self.platform!r} is not a vTPM tundravm knows.",
+                hint=f"Name one of: {', '.join(TPM_PLATFORMS)}.",
+            )
+        if isinstance(self.pcrs, (str, bytes)) or not isinstance(self.pcrs, Sequence):
+            raise ValidationError(
+                "TpmSeal: pcrs= takes a list of PCR indexes, e.g. [7].",
+                hint="Pass pcrs=[7], or pcrs=[] to bind to the vTPM alone.",
+            )
+        object.__setattr__(self, "pcrs", tuple(self.pcrs))
+        for pcr in self.pcrs:
+            if isinstance(pcr, bool) or not isinstance(pcr, int) or not 0 <= pcr <= 23:
+                raise ValidationError(
+                    f"TpmSeal: PCR {pcr!r} is not an index in 0..23.",
+                    hint="A TPM 2.0 has PCRs 0 to 23.",
+                )
+        if len(set(self.pcrs)) != len(self.pcrs):
+            raise ValidationError(
+                "TpmSeal: pcrs= names a PCR twice.",
+                hint="List each PCR once.",
+            )
+        if self.recovery != "none":
+            raise ValidationError(
+                f"TpmSeal: recovery {self.recovery!r} is not offered.",
+                hint="recovery='none' is the only method today: losing the vTPM state loses "
+                "the sealed key. Use OperatorPush() for a key an operator can supply again.",
+            )
+
+    def refusal(self, targets: Sequence[str]) -> str | None:
+        """Why *targets* cannot boot a secret sealed this way, or ``None`` when they can."""
+        foreign = [target for target in targets if _TARGET_TPM.get(target) != self.platform]
+        if not foreign:
+            return None
+        boots = ", ".join(f"{t} boots with {_TARGET_TPM.get(t, 'no vTPM')}" for t in foreign)
+        return f"it seals to {self.platform} ({TPM_PLATFORMS[self.platform]}), but {boots}"
+
+    def egress(self) -> Egress | None:
+        return None
+
+    def manifest(self) -> dict[str, object]:
+        """This source as the runtime manifest records it."""
+        return {
+            "kind": "tpm-seal",
+            "platform": self.platform,
+            "pcrs": list(self.pcrs),
+            "recovery": self.recovery,
+        }
+
+
+type SecretSource = OperatorPush | PullSource | SecretBinding | TpmSeal
 """Any delivery source a :class:`Secret` accepts in ``source=``."""
 
-_SECRET_SOURCE_TYPES = (OperatorPush, *_PULL_SOURCE_TYPES, SecretBinding)
+_SECRET_SOURCE_TYPES = (OperatorPush, *_PULL_SOURCE_TYPES, SecretBinding, TpmSeal)
 
 
 @dataclass(frozen=True, slots=True)
@@ -666,7 +765,8 @@ class Secret(Located):
     as well: ``AttestedPull(...)``, ``Vault(...)``, ``GcpSecretManager(...)``,
     ``AzureKeyVault(...)``, ``AwsSecretsManager(...)``, a ``source.secret("remote")``
     binding, or a sequence of sources tried in priority order (include ``OperatorPush()``
-    to also accept operator delivery).
+    to also accept operator delivery). Pass ``source=TpmSeal(...)`` alone to generate a
+    random key on first boot and persist it in vTPM NV storage across reboots.
 
     Regardless of source, the value lands in ``/run/tundravm/credentials/<name>``
     (root-owned tmpfs, mode 0600) and a service reads it as a systemd credential:
@@ -717,9 +817,15 @@ class Secret(Located):
                         raise ValidationError(
                             f"Secret {self.name!r}: source {item!r} is not a SecretSource.",
                             hint="Pass OperatorPush(), AttestedPull(...), Vault(...), "
-                            "GcpSecretManager(...), AzureKeyVault(...), AwsSecretsManager(...) "
-                            "or source.secret(...).",
+                            "GcpSecretManager(...), AzureKeyVault(...), AwsSecretsManager(...), "
+                            "TpmSeal(...) or source.secret(...).",
                         )
+                if len(items) > 1 and any(isinstance(item, TpmSeal) for item in items):
+                    raise ValidationError(
+                        f"Secret {self.name!r}: TpmSeal(...) must be the sole source.",
+                        hint="TpmSeal(...) generates and seals a random key in vTPM NV; pass "
+                        f"Secret({self.name!r}, source=TpmSeal(...)) without other sources.",
+                    )
                 if sum(isinstance(item, OperatorPush) for item in items) > 1:
                     raise ValidationError(
                         f"Secret {self.name!r}: source= lists OperatorPush() more than once.",
@@ -736,7 +842,7 @@ class Secret(Located):
                     f"Secret {self.name!r}: source {self.source!r} is not a SecretSource.",
                     hint="Leave source=None for operator delivery, or pass OperatorPush(), "
                     "AttestedPull(...), Vault(...), GcpSecretManager(...), AzureKeyVault(...), "
-                    "AwsSecretsManager(...), or a list of them.",
+                    "AwsSecretsManager(...), TpmSeal(...), or a list of pull/push sources.",
                 )
         if not isinstance(self.on_change, str) or self.on_change not in _CHANGE_ACTIONS:
             raise ValidationError(
@@ -760,7 +866,7 @@ class Secret(Located):
             if not self.pull_sources:
                 raise ValidationError(
                     f"Secret {self.name!r}: refresh={self.refresh!r} needs a pull source; "
-                    "OperatorPush() cannot be polled.",
+                    "OperatorPush() and TpmSeal(...) cannot be polled.",
                     hint="Pass a pull source such as AttestedPull(...), Vault(...) or "
                     "GcpSecretManager(), or drop refresh=.",
                 )
@@ -787,9 +893,16 @@ class Secret(Located):
         return any(isinstance(s, OperatorPush) for s in self.sources)
 
     @property
+    def tpm_seal(self) -> TpmSeal | None:
+        """The :class:`TpmSeal` source when this secret is generated and vTPM-sealed, else
+        ``None``."""
+        first = self.sources[0]
+        return first if isinstance(first, TpmSeal) else None
+
+    @property
     def pull_sources(self) -> tuple[PullSource | SecretBinding, ...]:
-        """The non-push sources this secret pulls from, in priority order."""
-        return tuple(s for s in self.sources if not isinstance(s, OperatorPush))
+        """The remote pull sources this secret fetches from, in priority order."""
+        return tuple(s for s in self.sources if isinstance(s, (*_PULL_SOURCE_TYPES, SecretBinding)))
 
     @property
     def location(self) -> str:

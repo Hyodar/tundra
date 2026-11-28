@@ -28,7 +28,7 @@ func WriteOutputs(cfg *Config, results map[string]string) error {
 		}
 
 		dir := filepath.Dir(keyCfg.OutputPath)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		if err := os.MkdirAll(dir, 0o711); err != nil {
 			return fmt.Errorf("write outputs: create dir for %q: %w", name, err)
 		}
 		if err := os.WriteFile(keyCfg.OutputPath, []byte(value+"\n"), 0o600); err != nil {

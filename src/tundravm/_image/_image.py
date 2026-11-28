@@ -20,7 +20,7 @@ from ._ingress import TLS, AttestedTLS, Ingress
 from ._rootfs import RootFS
 from ._secrets import Secret
 from ._service import Service
-from ._storage import TpmSeal, Volume
+from ._storage import Volume
 from ._values import MANAGEMENT_PORT, Debian, File, Kernel, Mkosi, Package, Tree
 
 if TYPE_CHECKING:
@@ -154,8 +154,8 @@ class Image(Located):
       ``sysctl={...}`` adds kernel parameters beside the hardening set, never over it.
     - *A firewall that drops inbound traffic* except the ports services declare with
       ``expose=``, and the management port
-      :data:`~tundravm._image._values.MANAGEMENT_PORT` (8745) in an image with an operator-
-      or broker-unlocked volume, or with secrets, where the attested endpoint listens, and
+      :data:`~tundravm._image._values.MANAGEMENT_PORT` (8745) in an image with operator-pushed
+      secrets, attested TLS ingress or firewall modes, where the attested endpoint listens, and
       outbound traffic except what the baseline and the components declare. Escape:
       ``expose=`` to open a port, ``network=Network(egress=Egress(...))`` to send more,
       ``network=Network(egress=Open())`` to leave outbound unfiltered.
@@ -177,22 +177,25 @@ class Image(Located):
     **The runtime contracts**. The image collects :attr:`volumes` and :attr:`secrets` from
     what binds them, so a volume or a secret is written once, where it is used:
 
-    - LUKS2 volumes that unlock at boot (``OperatorKey()``, ``TpmSeal(...)`` or
-      ``AttestedPull(...)``): a service binds a directory on one with
-      ``state=volume.directory("x")`` and waits for it.
-    - Secrets delivered after attestation (pushed by an operator or pulled from an attested
-      broker, Vault, or cloud secret manager) and read as systemd credentials
-      (``Service(name, [app, "--jwt", jwt])``); nothing is written into the image.
+    - Persistent volumes (``Volume.encrypted("data", key=Secret("data-key"))`` or
+      ``Volume.unencrypted("cache")``): a service binds a directory on one with
+      ``state=volume.directory("x")`` and waits for it. Encrypted volumes take their LUKS2
+      key from a normal ``Secret`` (operator push, attested pull, Vault, cloud secret
+      managers, or ``TpmSeal(...)``).
+    - Secrets delivered after attestation (pushed by an operator, pulled from an attested
+      broker, Vault, or cloud secret manager, or generated and sealed in a vTPM) and read as
+      systemd credentials (``Service(name, [app, "--jwt", jwt])``) or volume keys; nothing is
+      written into the image.
     - ``ingress=[AttestedTLS(port, upstream=...)]`` (or ``TLS``): the only path from
       outside to a service that listens on the loopback.
     - ``rootfs=RootFS.verity()``: a dm-verity erofs root instead of the initrd.
     - ``observability=Observability(logs=..., metrics=...)``: the authenticated export path.
 
-    An image with an ``OperatorKey`` or ``AttestedPull`` volume, or with operator-pushed
-    secrets, also gets
+    An image with operator-pushed secrets (including operator-pushed volume keys), attested
+    TLS ingress, or firewall modes also gets
     the control plane: the attested endpoint on the management port serves evidence whose
     quote binds its TLS key, the SSH host keys and the instance public key, and takes the
-    secrets, the passphrase and the operator's SSH public key (which root SSH then accepts,
+    secrets and the operator's SSH public key (which root SSH then accepts,
     alone) only on that verified session; the image's runtime manifest
     (``/etc/tundravm/runtime.json``) records every volume, secret and ingress it needs.
 
@@ -497,15 +500,16 @@ class Image(Located):
                         "mount= out for /persistent/<name>.",
                     )
             mounts[volume.mount] = volume.name
-            if isinstance(volume.unlock, TpmSeal):
-                refusal = volume.unlock.refusal(tuple(self.targets))
+        for secret in self.secrets:
+            if secret.tpm_seal is not None:
+                refusal = secret.tpm_seal.refusal(tuple(self.targets))
                 if refusal is not None:
                     raise _fail(
                         self,
-                        f"volume {volume.name!r} cannot be TPM-sealed for targets "
+                        f"secret {secret.name!r} cannot be TPM-sealed for targets "
                         f"{', '.join(self.targets)}: {refusal}.",
                         hint="One payload boots on every target, so seal to the vTPM of the "
-                        "only target you trust, or use unlock=OperatorKey().",
+                        "only target you trust, or use OperatorPush() or AttestedPull(...).",
                     )
         from ._runtime import services_of
 

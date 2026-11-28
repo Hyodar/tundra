@@ -12,7 +12,6 @@ Which tdxs issuer each build kind answers with where it boots, and the verdict i
 
 from __future__ import annotations
 
-import io
 import json
 from pathlib import Path
 
@@ -173,7 +172,7 @@ def test_production_delivery_refuses_debug_attributes(tmp_path: Path) -> None:
     assert bootstrap.release_predicate(found, _judged(production=True)) is None
 
 
-# ── deliver and unlock, end to end ───────────────────────────────────────
+# ── deliver, end to end ──────────────────────────────────────────────────
 
 
 @pytest.fixture
@@ -191,13 +190,13 @@ def production(prover: Path, cli: Cli) -> instances.Instance:
     return found
 
 
-def test_deliver_and_unlock_refuse_a_production_build_in_a_simulated_instance(
+def test_deliver_refuses_a_production_build_in_a_simulated_instance(
     production: instances.Instance,
     cli: Cli,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Refused before the attested endpoint or the passphrase prompt is touched."""
+    """Refused before the attested endpoint is touched (both app credentials and volume keys)."""
     endpoint = FakeEndpoint()
     monkeypatch.setattr(bootstrap, "_tls", endpoint.connect)
     policy = tmp_path / "policy.json"
@@ -207,14 +206,17 @@ def test_deliver_and_unlock_refuse_a_production_build_in_a_simulated_instance(
     deliver = cli("secrets", "deliver", production.id, "--policy", policy, f"api-token=@{token}")
     assert deliver.code == EXIT_ERROR
     assert "Nothing sent to prover-1: a production build in a simulated instance" in deliver.err
-    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"never asked\n")))
-    unlock = cli("secrets", "unlock", production.id, "data")
-    assert unlock.code == EXIT_ERROR and "fail-closed" in unlock.err
+    vol_key = tmp_path / "data-key.txt"
+    vol_key.write_bytes(b"never sent")
+    deliver_key = cli(
+        "secrets", "deliver", production.id, "--policy", policy, f"data-key=@{vol_key}"
+    )
+    assert deliver_key.code == EXIT_ERROR and "fail-closed" in deliver_key.err
     assert endpoint.sessions == []
     events = [
         json.loads(line) for line in (production.path / "events.jsonl").read_text().splitlines()
     ]
-    assert [event["event"] for event in events] == ["delivery-refused", "unlock-refused"]
+    assert [event["event"] for event in events] == ["delivery-refused", "delivery-refused"]
 
 
 def test_attest_reads_the_guest_gate_mode_from_the_evidence(

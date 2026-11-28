@@ -69,7 +69,7 @@ func setupCmd() *cobra.Command {
 func ownerCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "owner <config.yaml>",
-		Short: "Keep each OperatorKey() volume's owner token and the boot's owner file in step",
+		Short: "Keep each operator-owned encrypted volume's owner token and the boot's owner file in step",
 		Long: "Reconcile once (the header's owner becomes the boot's), tell systemd it is " +
 			"ready, then reconcile again each time an owner file changes (the attested " +
 			"endpoint pinned or rotated an owner), until stopped.",

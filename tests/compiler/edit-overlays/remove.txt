@@ -118,6 +118,14 @@ OnUnitActiveSec=1h
 
 [Install]
 WantedBy=timers.target
+== production/mkosi.extra/usr/lib/systemd/system/tundravm-held.target
+[Unit]
+Description=What waits for a secret or volume key someone hands over
+DefaultDependencies=no
+Wants=runtime-init-secrets.service
+
+[Install]
+WantedBy=minimal.target
 == production/mkosi.extra/usr/lib/systemd/system/web-ready.service
 [Unit]
 Description=Wait until web.service is ready
@@ -213,12 +221,14 @@ mkosi-chroot systemctl enable tick.timer
 mkosi-chroot systemctl enable web.service
 mkosi-chroot systemctl enable web-ready.service
 mkosi-chroot systemctl enable credential-key.service
+mkosi-chroot systemctl enable tundravm-held.target
 mkdir -p "$BUILDROOT/etc/systemd/system/minimal.target.wants"
 ln -sf "/usr/lib/systemd/system/api.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/api.service"
 ln -sf "/usr/lib/systemd/system/tick.timer" "$BUILDROOT/etc/systemd/system/minimal.target.wants/tick.timer"
 ln -sf "/usr/lib/systemd/system/web.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/web.service"
 ln -sf "/usr/lib/systemd/system/web-ready.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/web-ready.service"
 ln -sf "/usr/lib/systemd/system/credential-key.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/credential-key.service"
+ln -sf "/usr/lib/systemd/system/tundravm-held.target" "$BUILDROOT/etc/systemd/system/minimal.target.wants/tundravm-held.target"
 == staging/mkosi.conf
 [Output]
 ImageId=%i-staging
@@ -298,7 +308,7 @@ mode_file: "/run/tundravm/mode"
 ssh:
   dir: "/root/.ssh"
 credentials: []
-volumes: []
+owners: []
 attested_tls: []
 == staging/mkosi.extra/etc/tundravm/runtime.json
 {
@@ -315,3 +325,16 @@ attested_tls: []
 set -euo pipefail
 
 # secrets: nothing required arrives through the attested endpoint
+== staging/mkosi.extra/usr/lib/systemd/system/runtime-init.service
+[Unit]
+Description=Runtime Init
+After=runtime-init-secrets.service
+Requires=runtime-init-secrets.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true
+RemainAfterExit=yes
+
+[Install]
+WantedBy=minimal.target

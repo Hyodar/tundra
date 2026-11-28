@@ -11,7 +11,7 @@ For a full walkthrough of every component, generated unit, firewall rule, and si
 | podman, `init-container.sh` | `Searcher(...)` composing `Container("bob", ssh=, expose=, egress=, modes=, binds=)` |
 | `init-firewall.sh`, `toggle`, `firewall-config` | `Network(modes={"production": Mode(), "maintenance": Mode(ingress=[searcher.ssh])})` + `network.commands.switch` |
 | `searchersh.c`, `99-searcher`, dropbear | `Image(..., ssh=Login("searcher", owner=True, commands={...}))` with `Command.tail`/`.reboot`/`.shell` |
-| tdx-init, `persistent-mount.service` | `Volume.operator("data")` |
+| tdx-init, `persistent-mount.service` | `Volume.encrypted("data", key=Secret("data-key"))` |
 | `lighthouse.service`, `lighthouse_logs` | `Lighthouse(disable_quic=, logs=, ...)`, `GeneratedKey.hex("jwt", bytes=32)`, `Searcher(logs_from=[lighthouse.logs])` |
 | Container execution client | `Nethermind(expose_p2p=True)` on the host, relayed via `Searcher(rpc=nethermind.rpc)` |
 | `recording_rules.yml`, SigV4, 443 proxy | `health_rules(searcher, data)` using `HostMetrics` & `.under()`/`.over()`/`.and_()`, `SigV4`, `Proxy.passthrough(...)` |
@@ -45,8 +45,7 @@ $ tundravm dev
 $ tundravm build --target gcp
 $ tundravm deploy gcp --build build/flashbox/production/ID --volume data=create:2048GiB
 $ tundravm attest flashbox-1 --policy POLICY --identity ~/.ssh/searcher
-$ tundravm secrets unlock flashbox-1 data
-$ tundravm secrets deliver flashbox-1 --policy POLICY metrics-aws=@aws-credentials
+$ tundravm secrets deliver flashbox-1 --policy POLICY data-key=@data-key metrics-aws=@aws-credentials
 $ tundravm ssh flashbox-1 toggle maintenance
 $ tundravm ssh flashbox-1 logs --lines 500
 $ tundravm ssh flashbox-1 --login bob

@@ -13,23 +13,23 @@ reads the LUNs back from ``az vm show`` and fails when Azure put another disk th
 
 :func:`upgrade` and :func:`rollback` run plan 6.8's one replacement workflow on GCP, in
 order, each step a receipt: launch the candidate without volumes, attest it and deliver
-its credentials (control plane ready), stop the old instance (drain and fence: tundravm
-cannot drain a workload's connections, so stopping is both), detach every volume from it
-and attach it to the candidate, unlock the candidate's operator-key volumes, wait for
+its non-volume credentials (control plane ready), stop the old instance (drain and fence:
+tundravm cannot drain a workload's connections, so stopping is both), detach every volume
+from it and attach it to the candidate, deliver the volume key credentials, wait for
 application readiness. Downtime runs from the stop to readiness. Refused, with the reason:
-Azure; a build whose volumes differ from the instance's (names or unlock kinds); a
-candidate whose attestation does not pass the release predicate (the old instance keeps
-running and keeps its volumes). The old policy's retirement is the operator's.
+Azure; a build whose volumes differ from the instance's (names, encryption or key
+sources); a candidate whose attestation does not pass the release predicate (the old
+instance keeps running and keeps its volumes). The old policy's retirement is the
+operator's.
 """
 
 from __future__ import annotations
 
-import functools
 import json
 import shlex
 import subprocess
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -347,10 +347,58 @@ def logs(instance: Instance, *, runner: CommandRunner | None = None) -> str:
 
 
 def _volume_shape(build: Build) -> dict[str, str]:
+    runtime = build.runtime()
+    secrets_by_name = {str(s["name"]): s for s in runtime.get("secrets", ())}
+    shape: dict[str, str] = {}
+    for v in runtime.get("volumes", ()):
+        name = str(v["name"])
+        if not v.get("encrypted", False):
+            shape[name] = "unencrypted"
+        else:
+            key = str(v.get("key") or "")
+            sources = [
+                str(src.get("kind"))
+                for src in (secrets_by_name.get(key) or {}).get("sources", ())
+                if isinstance(src, Mapping)
+            ]
+            shape[name] = f"encrypted:{key}:{','.join(sources)}"
+    return shape
+
+
+def _volume_key_names(build: Build) -> set[str]:
+    """Secret names that encrypt volumes of *build*."""
     return {
-        str(v["name"]): str((v.get("unlock") or {}).get("kind"))
+        str(v["key"])
         for v in build.runtime().get("volumes", ())
+        if v.get("encrypted") and v.get("key")
     }
+
+
+def _operator_volume_keys(build: Build) -> set[str]:
+    """Volume key secrets of *build* that require operator push (no pull source, no TPM)."""
+    runtime = build.runtime()
+    keys = _volume_key_names(build)
+    required: set[str] = set()
+    for secret in runtime.get("secrets", ()):
+        name = str(secret.get("name") or "")
+        if name not in keys:
+            continue
+        kinds = [
+            str(src.get("kind")) for src in secret.get("sources", ()) if isinstance(src, Mapping)
+        ]
+        if kinds == ["operator-push"]:
+            required.add(name)
+    return required
+
+
+def _split_credentials(build: Build, credentials: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Split ``NAME=@FILE`` pairs into ``(non_volume, volume_keys)`` for *build*."""
+    keys = _volume_key_names(build)
+    pre: list[str] = []
+    vol: list[str] = []
+    for pair in credentials:
+        (vol if pair.partition("=")[0] in keys else pre).append(pair)
+    return pre, vol
 
 
 def _disk_names(instance: Instance) -> dict[str, str]:
@@ -394,7 +442,6 @@ def upgrade(
     *,
     policy: Path,
     credentials: Sequence[str],
-    passphrases: Callable[[str], bytes],
     identity: Path | None = None,
     validator: str | None = None,
     runner: CommandRunner | None = None,
@@ -415,8 +462,18 @@ def upgrade(
         raise DeploymentError(
             "The new build's volumes differ from the instance's: "
             f"{old_shape or 'none'} -> {new_shape or 'none'}.",
-            hint="A replacement keeps the volumes and their unlock; change them in a deployment "
-            "of its own, with an explicit migration.",
+            hint="A replacement keeps the volumes and their encryption; change them in a "
+            "deployment of its own, with an explicit migration.",
+        )
+    pre_credentials, volume_credentials = _split_credentials(candidate_build, credentials)
+    missing_keys = sorted(
+        _operator_volume_keys(candidate_build) - {p.partition("=")[0] for p in volume_credentials}
+    )
+    if missing_keys:
+        raise DeploymentError(
+            f"Missing volume key credential(s) {', '.join(missing_keys)}; {instance.id} keeps "
+            "running and keeps its volumes.",
+            hint="Pass each volume key secret as NAME=@FILE alongside the other credentials.",
         )
     disks = _refresh_disks(instance, runner) if old_shape else {}
     print(f"1/7 launching the candidate ({candidate_build.id}) without volumes", file=out)
@@ -436,11 +493,11 @@ def upgrade(
             "running and keeps its volumes.",
             hint=f"Inspect it, then delete the VM {candidate.data['cloud'].get('vm_name')}.",
         )
-    if credentials:
+    if pre_credentials:
         bootstrap.deliver(
             candidate,
             policy,
-            credentials,
+            pre_credentials,
             validator=validator,
             **bootstrap_options,
         )
@@ -465,16 +522,15 @@ def upgrade(
         )
         candidate.event("volume-attached", volume=name, disk=disk, previous=instance.id)
     candidate.data.setdefault("cloud", {})["disks"] = disks
-    print("5/7 unlocking the candidate's volumes", file=out)
-    for name, kind in sorted(new_shape.items()):
-        if kind == "operator-key":
-            bootstrap.unlock(
-                candidate,
-                name,
-                functools.partial(passphrases, name),
-                validator=validator,
-                **bootstrap_options,
-            )
+    print("5/7 delivering volume keys to the candidate", file=out)
+    if volume_credentials:
+        bootstrap.deliver(
+            candidate,
+            policy,
+            volume_credentials,
+            validator=validator,
+            **bootstrap_options,
+        )
     print("6/7 waiting for application readiness", file=out)
     ready = _wait_ready(candidate, ready_timeout)
     instance.data.update({"state": "retired", "successor": candidate.id})
@@ -502,7 +558,6 @@ def rollback(
     *,
     policy: Path,
     credentials: Sequence[str],
-    passphrases: Callable[[str], bytes],
     identity: Path | None = None,
     validator: str | None = None,
     runner: CommandRunner | None = None,
@@ -518,6 +573,16 @@ def rollback(
             hint="Roll back the instance `deploy upgrade` created.",
         )
     previous = open_instance(root, str(previous_id))
+    pre_credentials, volume_credentials = _split_credentials(previous.build, credentials)
+    missing_keys = sorted(
+        _operator_volume_keys(previous.build) - {p.partition("=")[0] for p in volume_credentials}
+    )
+    if missing_keys:
+        raise DeploymentError(
+            f"Missing volume key credential(s) {', '.join(missing_keys)}; {instance.id} keeps "
+            "its volumes.",
+            hint="Pass each volume key secret as NAME=@FILE alongside the other credentials.",
+        )
     disks = _refresh_disks(instance, runner) if _volume_shape(instance.build) else {}
     print(f"1/6 starting {previous.id} again ({previous.data['build']['id']})", file=out)
     _call(runner, _gcloud(previous, "start"), "Starting the previous VM")
@@ -537,11 +602,11 @@ def rollback(
             f"{previous.id} did not attest ({refused}); {instance.id} keeps its volumes.",
             hint="Stop it again, and investigate before retrying.",
         )
-    if credentials:
+    if pre_credentials:
         bootstrap.deliver(
             previous,
             policy,
-            credentials,
+            pre_credentials,
             validator=validator,
             **bootstrap_options,
         )
@@ -555,16 +620,15 @@ def rollback(
             [*_gcloud(previous, "attach-disk"), f"--disk={disk}", f"--device-name=tundravm-{name}"],
             f"Attaching {disk}",
         )
-    print("5/6 unlocking", file=out)
-    for name, kind in sorted(_volume_shape(previous.build).items()):
-        if kind == "operator-key":
-            bootstrap.unlock(
-                previous,
-                name,
-                functools.partial(passphrases, name),
-                validator=validator,
-                **bootstrap_options,
-            )
+    print("5/6 delivering volume keys", file=out)
+    if volume_credentials:
+        bootstrap.deliver(
+            previous,
+            policy,
+            volume_credentials,
+            validator=validator,
+            **bootstrap_options,
+        )
     ready = _wait_ready(previous, ready_timeout)
     instance.data.update({"state": "rolled-back", "successor": previous.id})
     instance.save()

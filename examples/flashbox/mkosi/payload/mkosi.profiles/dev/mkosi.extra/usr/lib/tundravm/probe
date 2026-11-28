@@ -240,11 +240,11 @@ probe_volume() {
     fi
     set -- $(findmnt -n -o FSTYPE,SOURCE --mountpoint "$mount" 2>/dev/null)
     if [ $# -lt 2 ] && [ "$held" = operator ]; then
-        skip "locked until \`tundravm secrets unlock INSTANCE ${owned##*/}\`$owner"
+        skip "locked until \`tundravm secrets deliver\` delivers the volume key$owner"
     elif [ $# -lt 2 ] && [ "$held" = broker ]; then
         skip "locked until its broker releases the key"
     elif [ $# -lt 2 ]; then
-        fail "nothing is mounted at $mount: unlock it (tundravm secrets unlock INSTANCE VOLUME) or read journalctl -u runtime-init.service"
+        fail "nothing is mounted at $mount: deliver its key secret or read journalctl -u runtime-init-disks.service"
     elif [ "$1" != ext4 ]; then
         fail "$mount is $1 on $2, not ext4: disk-setup formats ext4, so this is not the volume"
     elif [ "$encrypted" = no ]; then
@@ -262,7 +262,7 @@ probe_locked() {
     command -v findmnt >/dev/null 2>&1 || return 1
     findmnt -n --mountpoint "$1" >/dev/null 2>&1 && return 1
     case $3 in
-        operator) skip "locked: it starts once \`tundravm secrets unlock INSTANCE $2\` opens $1" ;;
+        operator) skip "locked: it starts once \`tundravm secrets deliver\` opens $1" ;;
         *) skip "locked: it starts once the broker releases the key of $2" ;;
     esac
 }

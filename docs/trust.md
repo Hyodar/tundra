@@ -56,8 +56,8 @@ The [control plane](manual.md#the-control-plane) endpoint (`:8745`) generates an
 
 `tundravm attest` sends a fresh nonce and refuses evidence with a mismatched nonce (replay), mismatched session TLS key (relay), or missing root `endpoint` tag from `tdxs`. On success it pins the bound SSH host keys in `known_hosts` (which flashbox's TLS 1.3 input proxy also reuses safely thanks to TLS 1.3 context separation).
 
-- **Delivery & unlock**: `secrets deliver` and `secrets unlock` establish a fresh attested session, accept each secret once per boot, and reject names not bound by the active profile.
-- **Volume owner**: With `OperatorKey()`, the owner signs writes over the quote binding; the first signed write pins that SSH key in the LUKS2 header (plaintext) and an encrypted copy inside the volume. On TDX, SSH keys are accepted only after unlock confirms the encrypted copy, so unlock first and attest again.
+- **Delivery**: `secrets deliver` establishes a fresh attested session, accepts each secret (including LUKS2 volume key secrets) once per boot, and rejects names not bound by the active profile.
+- **Volume owner**: With an operator-pushed encrypted volume (`Volume.encrypted(..., key=Secret(...))`), the owner signs writes over the quote binding; the first signed write pins that SSH key in the LUKS2 header (plaintext) and an encrypted copy inside the volume. On TDX, SSH keys are accepted only after delivering the volume key confirms the encrypted copy, so deliver the volume key first and attest again.
 - **Restricted logins**: Host SSH runs `dropbear-bin` with `NoNewPrivileges=yes` and `RestrictSUIDSGID=yes`. `Login` accounts execute only the static `logincli` binary over their measured JSON manifest (`/etc/tundravm/cli/<name>.json`, `restrict,command="..."` keys in production), and privileged commands cross the peer-authenticated (`SO_PEERCRED`) `ops-exec` Unix socket over a bounded binary wire protocol (zero untrusted JSON parsing as root) with server-side parameter validation, firewall-mode enforcement, per-UID concurrency limits, and process-group cleanup—no `openssh-server`, no setuid `sudo`, and never a shell.
 - **`AttestedTLS`**: `attest --tls PORT` and `tools/cmd/attested-client` pin the listener's TLS key to the verified quote.
 
@@ -75,7 +75,7 @@ Additional limits across all platforms:
 
 - **Simulated secrets**: Never deliver production secrets to a simulated instance—tundravm cannot distinguish test values from real ones.
 - **Volumes**: No built-in snapshots, backups, rollback detection, or resize. Local QEMU instances get fresh 16 GiB sparse disks per instance.
-- **`TpmSeal`**: `TpmSeal` currently seals to vTPM NV without PCR binding (`recovery="none"`, lost vTPM state means lost data). For hardware-attested unattended unlock, use `Volume.pull(...)` (`AttestedPull`).
+- **`TpmSeal`**: `Secret(..., source=TpmSeal(...))` currently seals to vTPM NV without PCR binding (`recovery="none"`, lost vTPM state means lost data). For hardware-attested unattended release, use `Secret(..., source=AttestedPull(...))`.
 - **Firewall modes on TDX**: Extending RTMR3 requires Linux 6.16+; Debian trixie's default 6.12 kernel refuses TDX switches (use `Kernel.build` with 6.16+).
 - **Fetched Go toolchains**: On Linux x86-64 hosts without Go 1.21+, tundravm downloads the `go.mod` toolchain and verifies it against `sum.golang.org`'s signed transparency log (rejecting split-view forks).
 
@@ -91,7 +91,7 @@ On GCP, `deploy upgrade INSTANCE --build NEW --policy FILE [NAME=@FILE...]`:
 2. Attests the candidate and delivers its secrets.
 3. Stops the old instance (draining and fencing it).
 4. Moves all persistent volumes from old to candidate.
-5. Unlocks `OperatorKey` volumes and waits for application readiness.
+5. Delivers volume key secrets to open encrypted volumes and waits for application readiness.
 
 If attestation fails in step 2, the old VM stays untouched. `deploy rollback INSTANCE` runs the same sequence back to the previous build. Always review `tundravm show --diff OLD NEW` and commit the approved policy beforehand.
 
@@ -102,16 +102,15 @@ Stop the dead/old VM first so two VMs never attach the same disk, then redeploy 
 ```console
 $ tundravm deploy gcp --build build/attested-node/production/<id> --volume data=existing:<disk>
 $ tundravm attest attested-node-2 --policy policies/attested-node-gcp.json
-$ tundravm secrets unlock attested-node-2 data
-$ tundravm secrets deliver attested-node-2 --policy policies/attested-node-gcp.json logs-client=@logs-client.pem
+$ tundravm secrets deliver attested-node-2 --policy policies/attested-node-gcp.json data-key=@data-key logs-client=@logs-client.pem
 ```
 
-### When an unlock fails
+### When opening a volume fails
 
-**Never reformat the disk.** A failed unlock leaves the volume closed and dependent services stopped:
+**Never reformat the disk.** A failed key leaves the volume closed and dependent services stopped:
 
 1. Inspect console logs (`tundravm deploy logs INSTANCE` or `run logs`) for `runtime-init-keys` / `runtime-init-disks`.
 2. Re-run `tundravm attest INSTANCE --policy FILE` to confirm you deployed the intended build.
-3. Reboot the VM and retry `tundravm secrets unlock INSTANCE VOLUME` (each volume accepts one unlock attempt per boot).
+3. Reboot the VM and retry `tundravm secrets deliver INSTANCE KEY=@FILE` (each secret is accepted once per boot).
 4. Verify no other VM still holds the disk, then reattach with `--volume NAME=existing:ID`.
-5. If a `TpmSeal` volume's vTPM state is lost, restore from your own backup onto a fresh volume.
+5. If a `TpmSeal` key's vTPM state is lost, restore from your own backup onto a fresh volume.

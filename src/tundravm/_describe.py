@@ -416,7 +416,7 @@ def call(value: object) -> str:
 
 
 def _call(value: object, *, nested: bool = True) -> str:
-    from ._image._storage import VolumeDirectory
+    from ._image._storage import DEFAULT_MOUNT, Volume, VolumeDirectory
 
     if isinstance(value, str):
         return json.dumps(value)
@@ -428,8 +428,18 @@ def _call(value: object, *, nested: bool = True) -> str:
     named = None if references is None else references.spelling(value)
     if named is not None:
         return named
+    if isinstance(value, Volume):
+        words = [json.dumps(value.name)]
+        if value.key is not None:
+            words.append(f"key={_call(value.key)}")
+        if value.mount != DEFAULT_MOUNT.replace("<name>", value.name):
+            words.append(f"mount={json.dumps(value.mount)}")
+        if value.filesystem != "ext4":
+            words.append(f"filesystem={json.dumps(value.filesystem)}")
+        ctor = "encrypted" if value.key is not None else "unencrypted"
+        return f"Volume.{ctor}({', '.join(words)})"
     if isinstance(value, VolumeDirectory):
-        words: list[str] = [json.dumps(value.name)]
+        words = [json.dumps(value.name)]
         default = 0o750 if value.group is None else 0o2750
         words += [] if value.mode == default else [f"mode={value.mode:#o}"]
         words += [] if value.group is None else [f"group={json.dumps(value.group)}"]
@@ -909,6 +919,10 @@ def _format_source(source: Mapping[str, Any]) -> str:
         suffix += ")"
     if kind == "operator-push":
         return "the operator, over the endpoint"
+    if kind == "tpm-seal":
+        pcrs = source.get("pcrs") or []
+        pcr_text = f", pcrs={pcrs}" if pcrs else ""
+        return f"tpm-seal ({source['platform']}{pcr_text})"
     if kind in ("attested-pull", "broker-key"):
         proto = source.get("protocol")
         extra = f", protocol {proto}" if proto and proto != "tundravm" else ""
@@ -927,7 +941,7 @@ def _format_source(source: Mapping[str, Any]) -> str:
 
 
 def _describe_control_plane(profile_state: ProfileState) -> dict[str, object] | None:
-    """The attested endpoint and who hands each volume/secret its value, from the profile's
+    """The attested endpoint and who hands each secret its value, from the profile's
     runtime manifest. ``None`` when neither endpoint nor secrets exist."""
     found = next((f for f in profile_state.files if f.path == _RUNTIME), None)
     runtime = None if found is None else json.loads(found.data)
@@ -936,16 +950,6 @@ def _describe_control_plane(profile_state: ProfileState) -> dict[str, object] | 
     has_cp = bool(runtime.get("control_plane"))
     if not has_cp and not runtime.get("secrets"):
         return None
-
-    def given_by(source: object) -> dict[str, object]:
-        if isinstance(source, dict) and source.get("kind") in ("attested-pull", "broker-key"):
-            return {
-                "by": "attested-pull",
-                "url": source["url"],
-                "audience": source["audience"],
-                "summary": _format_source(source),
-            }
-        return {"by": "operator", "summary": "the operator, over the endpoint"}
 
     def secret_row(secret: Mapping[str, Any]) -> dict[str, object]:
         raw_sources = secret.get("sources")
@@ -988,12 +992,7 @@ def _describe_control_plane(profile_state: ProfileState) -> dict[str, object] | 
 
     return {
         "port": runtime["management_port"] if has_cp else None,
-        "values": [
-            {"value": f"volume {volume['name']}", **given_by(volume["unlock"])}
-            for volume in runtime["volumes"]
-            if volume["unlock"].get("kind") != "tpm-seal"
-        ]
-        + [secret_row(secret) for secret in runtime["secrets"]],
+        "values": [secret_row(secret) for secret in runtime["secrets"]],
     }
 
 

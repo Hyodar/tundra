@@ -39,7 +39,7 @@ type DiskConfig struct {
 	MountAt string `yaml:"mount_at"`
 
 	// Owner is the file holding the boot's owner key (/run/tundravm/owner/<name>), set for
-	// an OperatorKey() volume: its header pins, in the owner token, the one key the
+	// an operator-owned encrypted volume: its header pins, in the owner token, the one key the
 	// attested endpoint takes deliveries from (package owner).
 	Owner string `yaml:"owner"`
 

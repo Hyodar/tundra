@@ -202,14 +202,13 @@ $ tundravm attest attested-node-1 --policy policies/attested-node-gcp.json
 
 Verifies a fresh quote against the policy (your approved copy of `measurements.json`), pins the guest's SSH host keys in `known_hosts`, and uploads your operator SSH key. Add `--tls PORT` to verify an `AttestedTLS` certificate.
 
-### Unlock a volume and deliver secrets
+### Deliver secrets and volume keys
 
 ```console
-$ tundravm secrets unlock attested-node-1 data
-$ tundravm secrets deliver attested-node-1 --policy policies/attested-node-gcp.json logs-client=@logs-client.pem
+$ tundravm secrets deliver attested-node-1 --policy policies/attested-node-gcp.json data-key=@data-key logs-client=@logs-client.pem
 ```
 
-Each command establishes a fresh attested TLS session and writes secrets only to tmpfs. Production TDX instances release secrets only on a `trusted` verdict.
+Each `secrets deliver` establishes a fresh attested TLS session and writes secrets only to tmpfs (including LUKS2 volume key secrets, which open the volume once delivered). Omit `--policy` after `attest` to reuse the policy from the last passing attestation. Production TDX instances release secrets only on a `trusted` verdict.
 
 ### Rotate the operator key
 
@@ -217,4 +216,4 @@ Each command establishes a fresh attested TLS session and writes secrets only to
 $ tundravm secrets rotate attested-node-1 --identity ~/.ssh/new-operator
 ```
 
-With an `OperatorKey()` volume, the first signed write pins the owner's SSH key in the volume header. `rotate` transfers ownership to a new key signed by the current owner.
+With an operator-pushed encrypted volume (`Volume.encrypted(..., key=Secret(...))`), the first signed write pins the owner's SSH key in the volume header. `rotate` transfers ownership to a new key signed by the current owner.
