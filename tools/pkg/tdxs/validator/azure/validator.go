@@ -20,6 +20,7 @@ type AzureValidator struct {
 
 type AzureValidatorConfig struct {
 	ExpectedMeasurements *attestation.TDXMeasurements `yaml:"expected_measurements,omitempty"`
+	ExpectedPCRs         map[string]string            `yaml:"expected_pcrs,omitempty"`
 	CheckRevocations     bool                         `yaml:"check_revocations,omitempty"`
 	GetCollateral        bool                         `yaml:"get_collateral,omitempty"`
 }
@@ -28,6 +29,7 @@ func NewAzureValidator(cfg *AzureValidatorConfig, logger logger.Logger) *AzureVa
 	opts := tundraverifier.AzureTDXVerifyOptions{}
 	if cfg != nil {
 		opts.ExpectedMeasurements = cfg.ExpectedMeasurements
+		opts.ExpectedPCRs = cfg.ExpectedPCRs
 		opts.CheckRevocations = cfg.CheckRevocations
 		opts.GetCollateral = cfg.GetCollateral
 	}

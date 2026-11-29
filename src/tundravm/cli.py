@@ -59,6 +59,7 @@ from ._reporting import TextReporter
 from ._source import (
     SOURCES_DIRNAME,
     CargoBuild,
+    DotnetBuild,
     GoBuild,
     LocalSource,
     SourceBuild,
@@ -1063,8 +1064,8 @@ def build_parser() -> argparse.ArgumentParser:
         "One row per capability: ready, blocked, optional, unavailable or unsupported, then\n"
         "a fix: block, the one command that clears each row (apt packages on Debian or\n"
         "Ubuntu). --for limits it to one: build, run (simulated), tdx, azure, gcp. Exit 1\n"
-        "when a build row (or, with --for, a row of that area) is blocked. build:go never\n"
-        "blocks (without go, tundravm fetches the toolchain each go.mod names); build:rustup\n"
+        "when a build row (or, with --for, a row of that area) is blocked. build:go and\n"
+        "build:dotnet never block (tundravm fetches pinned Go and .NET toolchains); build:rustup\n"
         "blocks only when IMAGE has a Cargo source that pins a Rust toolchain.",
         image,
         as_json,
@@ -2521,17 +2522,19 @@ def doctor(
         width = max(16, *(len(row.name) for row in rows))
         headings = {
             "build": "Build",
+            "toolchains": "Build toolchains",
             "run": "Run",
             "deploy": "Deploy (optional)",
             "verify": "Verify",
         }
-        last_area: str | None = None
+        last_section: str | None = None
         for row in rows:
-            if color and area is None and row.area != last_area:
-                if last_area is not None:
+            if color and area in (None, "build") and row.section != last_section:
+                if last_section is not None:
                     print("", file=out)
-                print(_style.bold(headings.get(row.area, row.area.title()), color=True), file=out)
-                last_area = row.area
+                title = headings.get(row.section, row.section.title())
+                print(_style.bold(title, color=True), file=out)
+                last_section = row.section
             rendered = row.render(width)
             if color:
                 name_part, _, rest = rendered.partition(" ")
@@ -2572,6 +2575,7 @@ def _toolchain_needs(loaded: RecipeFile, found: Settings) -> ToolchainNeeds:
     checkouts = found.build / img.image_id / builds.WORK / SOURCES_DIRNAME
     go: list[str] = []
     rustup: list[str] = []
+    dotnet: list[str] = []
     for spec in img.lock_sources().values():
         if not isinstance(spec, SourceBuild):
             continue
@@ -2580,9 +2584,11 @@ def _toolchain_needs(loaded: RecipeFile, found: Settings) -> ToolchainNeeds:
             go.append(GO_TOOLS if ours else spec.key)
         elif isinstance(spec.build, CargoBuild) and _may_pin(spec, spec.pin_from(pins), checkouts):
             rustup.append(spec.key)
+        elif isinstance(spec.build, DotnetBuild):
+            dotnet.append(spec.key)
     own = [name for name in dict.fromkeys(go) if name != GO_TOOLS]
     tools = (GO_TOOLS,) if GO_TOOLS in go else ()
-    return ToolchainNeeds((*own, *tools), tuple(rustup))
+    return ToolchainNeeds((*own, *tools), tuple(rustup), tuple(dict.fromkeys(dotnet)))
 
 
 def _may_pin(spec: SourceBuild, pin: str | None, checkouts: Path) -> bool:

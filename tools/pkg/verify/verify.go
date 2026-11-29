@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/Hyodar/tundra/tools/pkg/attestation"
+	"github.com/Hyodar/tundra/tools/pkg/attestation/azurevtpm"
 	"github.com/Hyodar/tundra/tools/pkg/endpoint"
 	tdxabi "github.com/google/go-tdx-guest/abi"
 	pb "github.com/google/go-tdx-guest/proto/tdx"
@@ -42,6 +43,7 @@ const EndpointPort = "8745"
 
 const (
 	simulator      = "simulator"
+	azurePlatform  = "azure-tdx"
 	defaultTimeout = 30 * time.Second
 	maxReply       = 1 << 20
 )
@@ -96,12 +98,16 @@ type Result struct {
 	Fingerprint string
 	// BoundPort is the attested TLS port the quote binds the certificate's key for.
 	BoundPort int
-	// Platform is the quote's: tdx, gcp or simulator.
+	// Platform is the quote's: tdx, gcp, azure-tdx, or simulator.
 	Platform string
 	// Registers are MRTD and RTMR0..3 as the quote holds them, lower-case hex.
 	Registers map[string]string
 	// Matched is each register's verdict against the policy: match, mismatch or unchecked.
 	Matched map[string]string
+	// PCRs are verified Azure vTPM SHA-256 PCRs (PCR4, PCR9, PCR11), when present.
+	PCRs map[string]string
+	// MatchedPCRs is each Azure vTPM PCR's verdict against policy.vtpm_pcrs.
+	MatchedPCRs map[string]string
 	// Debug says the TD has the DEBUG attribute: the host can read it.
 	Debug bool
 	// Signature is valid, invalid or unchecked (a simulator quote has none).
@@ -203,22 +209,32 @@ func AttestedTLS(ctx context.Context, rawURL string, opts Options) (*Result, err
 		BoundPort:   boundPort,
 		Platform:    judged.platform,
 		Registers:   judged.registers,
+		PCRs:        judged.pcrs,
 		Debug:       judged.debug,
 		Signature:   judged.signature,
 		Evidence:    evidence,
 		TLSConfig:   pinned(spki),
 	}
 	expected := sha256.Sum256(append(append([]byte{}, judged.userData...), nonce...))
-	nonceMatches := bytes.Equal(judged.reportData[:32], expected[:]) &&
-		(judged.platform == simulator || bytes.Equal(judged.reportData[32:], make([]byte, 32)))
+	var nonceMatches bool
+	if judged.platform == azurePlatform {
+		nonceMatches = judged.vtpmValid
+	} else {
+		nonceMatches = bytes.Equal(judged.reportData[:32], expected[:]) &&
+			(judged.platform == simulator || bytes.Equal(judged.reportData[32:], make([]byte, 32)))
+	}
 	var matched map[string]string
+	var matchedPCRs map[string]string
 	if judged.platform == simulator {
 		matched = policy.match(nil)
+		matchedPCRs = policy.matchPCRs(nil)
 	} else {
 		matched = policy.match(judged.registers)
+		matchedPCRs = policy.matchPCRs(judged.pcrs)
 	}
 	result.Matched = matched
-	result.Verdict, result.Reasons = verdict(judged, nonceMatches, matched, evidence.Mode, opts.Development)
+	result.MatchedPCRs = matchedPCRs
+	result.Verdict, result.Reasons = verdict(judged, nonceMatches, matched, matchedPCRs, policy.scheme, evidence.Mode, opts.Development)
 	result.Passed = result.Verdict == Trusted || result.Verdict == MeasurementsMatch ||
 		(result.Verdict == Simulated && opts.Development)
 	return result, nil
@@ -342,12 +358,15 @@ func bound(evidence endpoint.Evidence, nonce, sessionKey []byte) ([]byte, []endp
 type judged struct {
 	platform   string
 	registers  map[string]string
+	pcrs       map[string]string
 	reportData []byte
 	// userData is what the report data binds: the caller's tag over the user data.
 	userData  []byte
 	debug     bool
 	signature string
 	rejection string
+	vtpmValid bool
+	vtpmError string
 }
 
 // judge reads the quote the evidence carries: a simulator's by its tag, a TDX one through
@@ -364,6 +383,7 @@ func judge(evidence endpoint.Evidence, caller string, userData, nonce []byte, op
 		UserData []byte `json:"user_data"`
 		Nonce    []byte `json:"nonce"`
 		Platform string `json:"platform"`
+		Extra    []byte `json:"extra"`
 	}
 	if err := json.Unmarshal(raw, &document); err != nil {
 		return judged{}, fmt.Errorf("the evidence's document is not a tdxs attestation document: %w", err)
@@ -427,6 +447,20 @@ func judge(evidence endpoint.Evidence, caller string, userData, nonce []byte, op
 	if err := tdxverify.RawTdxQuote(quote, options); err != nil {
 		found.signature, found.rejection = "invalid", err.Error()
 	}
+	if document.Platform == azurePlatform {
+		var extra struct {
+			VTPM *azurevtpm.Evidence `json:"vtpm"`
+		}
+		expectedQual := sha256.Sum256(append(append([]byte{}, document.UserData...), nonce...))
+		if len(document.Extra) == 0 || json.Unmarshal(document.Extra, &extra) != nil || extra.VTPM == nil {
+			found.vtpmError = "missing Azure vTPM evidence in document extra"
+		} else if verified, err := azurevtpm.VerifyEvidence(body.GetReportData(), extra.VTPM, expectedQual[:]); err != nil {
+			found.vtpmError = err.Error()
+		} else {
+			found.vtpmValid = true
+			found.pcrs = verified.PCRs
+		}
+	}
 	return found, nil
 }
 
@@ -452,7 +486,15 @@ func metadataRegisters(raw json.RawMessage) (map[string]string, error) {
 // or a guest whose gate found no TDX, untrusted for a DEBUG TD a production party checks,
 // partial while the platform or the image registers are unchecked, then trusted with a
 // valid signature and measurements-match without.
-func verdict(found judged, nonceMatches bool, matched map[string]string, mode string, development bool) (string, []string) {
+func verdict(
+	found judged,
+	nonceMatches bool,
+	matched map[string]string,
+	matchedPCRs map[string]string,
+	policyScheme string,
+	mode string,
+	development bool,
+) (string, []string) {
 	var reasons []string
 	mismatch := false
 	for _, name := range Registers {
@@ -460,9 +502,19 @@ func verdict(found judged, nonceMatches bool, matched map[string]string, mode st
 			mismatch = true
 		}
 	}
+	for _, name := range AzurePCRs {
+		if matchedPCRs[name] == "mismatch" {
+			mismatch = true
+		}
+	}
 	simulated := found.platform == simulator || mode == "simulated"
+	azure := policyScheme == "azure" || found.platform == azurePlatform
+	vtpmFailed := azure && !simulated && !found.vtpmValid
 	if found.signature == "invalid" {
 		reasons = append(reasons, "signature-invalid")
+	}
+	if vtpmFailed {
+		reasons = append(reasons, "vtpm-invalid")
 	}
 	if !nonceMatches {
 		reasons = append(reasons, "nonce-mismatch")
@@ -479,15 +531,23 @@ func verdict(found judged, nonceMatches bool, matched map[string]string, mode st
 	if matched["MRTD"] == "unchecked" || matched["RTMR0"] == "unchecked" {
 		reasons = append(reasons, "platform-unverified")
 	}
-	if matched["RTMR1"] == "unchecked" || matched["RTMR2"] == "unchecked" {
+	var imageCovered bool
+	if azure {
+		imageCovered = found.vtpmValid &&
+			matchedPCRs["PCR4"] == "match" &&
+			matchedPCRs["PCR9"] == "match" &&
+			matchedPCRs["PCR11"] == "match"
+	} else {
+		imageCovered = matched["RTMR1"] != "unchecked" && matched["RTMR2"] != "unchecked"
+	}
+	if !imageCovered {
 		reasons = append(reasons, "image-unverified")
 	}
-	covered := matched["MRTD"] != "unchecked" && matched["RTMR0"] != "unchecked" &&
-		matched["RTMR1"] != "unchecked" && matched["RTMR2"] != "unchecked"
+	covered := matched["MRTD"] != "unchecked" && matched["RTMR0"] != "unchecked" && imageCovered
 	switch {
 	case found.signature == "invalid":
 		return Untrusted, reasons
-	case !nonceMatches || mismatch:
+	case vtpmFailed || !nonceMatches || mismatch:
 		if found.signature == "valid" {
 			return Untrusted, reasons
 		}

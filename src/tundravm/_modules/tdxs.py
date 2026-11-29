@@ -35,6 +35,8 @@ TSM_REPORT_DIRECTORY = "/sys/kernel/config/tsm/report"
 """configfs-tsm's report directory, where go-tdx-guest asks the kernel for a quote."""
 TDX_GUEST_DEVICE = "/dev/tdx_guest"
 """The TDX guest device go-tdx-guest falls back to without configfs-tsm."""
+VTPM_DEVICE = "/dev/tpmrm0"
+"""The guest vTPM resource-manager device Azure's OpenHCL paravisor exposes."""
 TDX_GUEST_UDEV_RULE = "/usr/lib/udev/rules.d/65-tundravm-tdx-guest.rules"
 """Gives the ``tdx`` group the guest device (the kernel creates it ``root:root 0600``)."""
 QUOTE_ISSUERS = frozenset({"tdx", "azure", "gcp"})
@@ -117,6 +119,7 @@ class Tdxs:
     check_revocations: bool = False
     get_collateral: bool = False
     expected_measurements: dict[str, str] | None = None
+    expected_pcrs: dict[str, str] | None = None
 
     def _canonical_role_type(self, value: str | None) -> str | None:
         if value is None:
@@ -160,6 +163,10 @@ class Tdxs:
             lines.append("expected_measurements:")
             for key, value in sorted(self.expected_measurements.items()):
                 lines.append(f'  {key}: "{value}"')
+        if self.expected_pcrs and validator_type == "azure":
+            lines.append("expected_pcrs:")
+            for key, value in sorted(self.expected_pcrs.items()):
+                lines.append(f'  {key}: "{value}"')
         if self.check_revocations:
             lines.append("check_revocations: true")
         if self.get_collateral:
@@ -167,11 +174,14 @@ class Tdxs:
         return lines
 
     def render_udev_rule(self) -> str:
-        """The rule handing ``/dev/tdx_guest`` to :attr:`group` (``root:<group> 0660``)."""
-        return (
-            "# tundravm: TDX guest quotes for the tdxs group\n"
-            f'KERNEL=="tdx_guest", GROUP="{self.group}", MODE="0660"\n'
-        )
+        """The rule handing ``/dev/tdx_guest`` (and ``/dev/tpmrm0`` on Azure) to :attr:`group`."""
+        lines = [
+            "# tundravm: TDX guest quotes for the tdxs group",
+            f'KERNEL=="tdx_guest", GROUP="{self.group}", MODE="0660"',
+        ]
+        if self._canonical_role_type(self.issuer_type) == "azure":
+            lines.append(f'KERNEL=="tpmrm0", GROUP="{self.group}", MODE="0660"')
+        return "\n".join(lines) + "\n"
 
     def service(self, needs: Sequence[Ready]) -> Service:
         """The typed socket-activated ``tdxs`` service, waiting for *needs*.
@@ -194,13 +204,18 @@ class Tdxs:
           every file the namespace shows.
         - ``/dev/tdx_guest`` is ``root:tdx 0660`` through :data:`TDX_GUEST_UDEV_RULE`;
           ``Group=tdx`` is the service's primary group, so no ``SupplementaryGroups=``.
+        - The ``azure`` issuer quotes through the paravisor's vTPM instead: it reads the
+          OpenHCL report from :data:`VTPM_DEVICE` (``root:tdx 0660`` through the same
+          rule), turns its TDREPORT into a TDX quote at IMDS ``/acc/tdquote`` and signs
+          the nonce and PCR4/9/11 with the vTPM's attestation key, so it needs neither
+          configfs-tsm nor ``CAP_DAC_OVERRIDE``.
         - An issuer-less (validator-only) or ``simulator`` service gets none of this.
         - The socket comes from systemd and readiness goes to ``$NOTIFY_SOCKET``, both
           ``AF_UNIX``: ``RestrictAddressFamilies=AF_UNIX`` unless the issuer is ``azure`` or
           ``gcp`` (IMDS/metadata over HTTP) or a validator option fetches collateral or
           revocations over HTTPS.
-        - The ``azure`` and ``gcp`` issuers read the metadata server (Azure's attested
-          document, Compute Engine's identity token): the service's ``egress`` names it,
+        - The ``azure`` and ``gcp`` issuers read the metadata server (Azure's TD quote,
+          Compute Engine's identity token): the service's ``egress`` names it,
           the only way past the firewall's metadata drop.
         - No ``WorkingDirectory=/home/<user>``: ``ProtectHome=yes`` hides it, and tdxs
           reads its config by absolute path.
@@ -213,6 +228,7 @@ class Tdxs:
         cloud = issuer in ("azure", "gcp")
         online = fetches or cloud
         quotes = issuer in QUOTE_ISSUERS
+        devices = (VTPM_DEVICE,) if issuer == "azure" else (TDX_GUEST_DEVICE,) if quotes else ()
         return Service(
             self.service_name,
             ("/usr/bin/tdxs", "--config", self.config_path, "--log-level", self.log_level),
@@ -221,10 +237,10 @@ class Tdxs:
             group=self.group,
             type="notify",
             socket=Listen(self.socket_path, mode=int(self.socket_mode, 8), group=self.group),
-            write_paths=(f"-{TSM_REPORT_DIRECTORY}",) if quotes else (),
+            write_paths=(f"-{TSM_REPORT_DIRECTORY}",) if quotes and issuer != "azure" else (),
             hardening=Hardening.strict(
-                devices=(TDX_GUEST_DEVICE,) if quotes else (),
-                capabilities=("CAP_DAC_OVERRIDE",) if quotes else (),
+                devices=devices,
+                capabilities=("CAP_DAC_OVERRIDE",) if quotes and issuer != "azure" else (),
                 network="inet" if online else "unix",
             ),
             needs=needs,

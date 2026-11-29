@@ -230,3 +230,52 @@ func TestPolicyMatchesRegisters(t *testing.T) {
 		})
 	}
 }
+
+func TestAzurePolicyAndVerdict(t *testing.T) {
+	p4 := strings.Repeat("11", 32)
+	p9 := strings.Repeat("22", 32)
+	p11 := strings.Repeat("33", 32)
+	mrtd := strings.Repeat("aa", 48)
+	rtmr0 := strings.Repeat("bb", 48)
+
+	path := filepath.Join(t.TempDir(), "azure-policy.json")
+	text := `{
+		"schema_version": 2,
+		"schema": "tundravm.policy/2",
+		"scheme": "azure",
+		"tool": "tundravm-measure",
+		"registers": {},
+		"unverifiable": {"MRTD": "azure", "RTMR0": "azure", "RTMR1": "azure", "RTMR2": "azure"},
+		"platform_approval": {"MRTD": ["` + mrtd + `"], "RTMR0": ["` + rtmr0 + `"]},
+		"vtpm_pcrs": {"PCR4": "` + p4 + `", "PCR9": "` + p9 + `", "PCR11": "` + p11 + `"}
+	}`
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pol, err := loadPolicy(path)
+	if err != nil {
+		t.Fatalf("loadPolicy(azure): %v", err)
+	}
+	matched := pol.match(map[string]string{"MRTD": mrtd, "RTMR0": rtmr0})
+	matchedPCRs := pol.matchPCRs(map[string]string{"PCR4": p4, "PCR9": p9, "PCR11": p11})
+	found := judged{platform: azurePlatform, signature: "valid", vtpmValid: true}
+
+	if v, reasons := verdict(found, true, matched, matchedPCRs, "azure", "tdx", false); v != Trusted || len(reasons) != 0 {
+		t.Fatalf("valid azure verdict = %q (%v), want %q", v, reasons, Trusted)
+	}
+
+	badPCRs := pol.matchPCRs(map[string]string{"PCR4": strings.Repeat("ff", 32), "PCR9": p9, "PCR11": p11})
+	if v, _ := verdict(found, true, matched, badPCRs, "azure", "tdx", false); v != Untrusted {
+		t.Fatalf("mismatched PCR verdict = %q, want %q", v, Untrusted)
+	}
+
+	invalidVTPM := judged{platform: azurePlatform, signature: "valid", vtpmValid: false}
+	if v, _ := verdict(invalidVTPM, false, matched, matchedPCRs, "azure", "tdx", false); v != Untrusted {
+		t.Fatalf("invalid vTPM verdict = %q, want %q", v, Untrusted)
+	}
+
+	unapproved := map[string]string{"MRTD": "unchecked", "RTMR0": "unchecked", "RTMR1": "unchecked", "RTMR2": "unchecked", "RTMR3": "unchecked"}
+	if v, _ := verdict(found, true, unapproved, matchedPCRs, "azure", "tdx", false); v != Partial {
+		t.Fatalf("unapproved azure platform verdict = %q, want %q", v, Partial)
+	}
+}

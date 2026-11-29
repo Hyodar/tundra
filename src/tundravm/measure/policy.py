@@ -36,6 +36,8 @@ PLATFORM_REGISTERS = ("MRTD", "RTMR0")
 (``platform_approval``); a quote is trusted only when both match an approved value."""
 IMAGE_REGISTERS = ("RTMR1", "RTMR2")
 """The image's boot path; a quote is trusted only when both match a measured value."""
+AZURE_PCRS = ("PCR4", "PCR9", "PCR11")
+"""The vTPM SHA-256 PCRs that prove an Azure image's boot path."""
 APPROVED_LABEL = "operator-approved"
 """The ``label`` an unlabelled ``platform_approval`` value carries once merged."""
 PLACEHOLDER_TOOL = "placeholder"
@@ -239,6 +241,8 @@ def _checked(data: dict[str, object], *, where: str) -> dict[str, object]:
     data["unverifiable"] = dict(sorted(reasons.items()))
     if "platform_approval" in data:
         data["platform_approval"] = _approval(data["platform_approval"], where=where)
+    if "vtpm_pcrs" in data:
+        data["vtpm_pcrs"] = _vtpm_pcrs(data["vtpm_pcrs"], where=where)
     modes = data.get("modes", ["production"])
     if not isinstance(modes, list) or not modes or not all(isinstance(m, str) for m in modes):
         raise ValidationError(
@@ -267,6 +271,42 @@ def _approval(raw: object, *, where: str) -> dict[str, list[str | dict[str, str]
     return {
         str(k).upper(): _entries(str(k).upper(), v, placeholder=False, where=where)
         for k, v in sorted(raw.items())
+    }
+
+
+def _vtpm_pcrs(raw: object, *, where: str) -> dict[str, str]:
+    """Checked ``vtpm_pcrs``: PCR4/9/11 -> 64-hex SHA-256 digest."""
+    hint = "vtpm_pcrs maps PCR4, PCR9, and PCR11 to 64-char SHA-256 hex digests."
+    if not isinstance(raw, Mapping):
+        raise ValidationError(f"{where}: vtpm_pcrs is not an object.", hint=hint)
+    found: dict[str, str] = {}
+    for key, val in raw.items():
+        name = str(key).strip().upper()
+        if not name.startswith("PCR"):
+            name = f"PCR{name}"
+        if name not in AZURE_PCRS:
+            raise ValidationError(
+                f"{where}: vtpm_pcrs names {key!r}; expected {', '.join(AZURE_PCRS)}.",
+                hint=hint,
+            )
+        text = val.strip().lower().removeprefix("0x") if isinstance(val, str) else ""
+        if not _HEX.fullmatch(text) or len(text) != _PLACEHOLDER_HEX:
+            raise ValidationError(
+                f"{where}: vtpm_pcrs.{name} is not a SHA-256 digest.",
+                hint="vTPM PCR values are 64 hex characters.",
+            )
+        found[name] = text
+    return dict(sorted(found.items()))
+
+
+def azure_pcrs(policy: Mapping[str, object]) -> dict[str, str]:
+    """Normalized ``vtpm_pcrs`` (``PCR4``/``PCR9``/``PCR11``) of a checked policy."""
+    raw = policy.get("vtpm_pcrs")
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        (k.upper() if k.upper().startswith("PCR") else f"PCR{k.upper()}"): str(v).lower()
+        for k, v in raw.items()
     }
 
 
@@ -367,6 +407,7 @@ def validator_measurements(
 
 __all__ = [
     "APPROVED_LABEL",
+    "AZURE_PCRS",
     "COVERED",
     "IMAGE_REGISTERS",
     "PLACEHOLDER_NOTE",
@@ -378,6 +419,7 @@ __all__ = [
     "Accepted",
     "accepted",
     "approved_registers",
+    "azure_pcrs",
     "is_placeholder",
     "match_registers",
     "policy_payload",

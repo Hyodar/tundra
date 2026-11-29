@@ -49,10 +49,12 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from .errors import AttestationError, MeasurementError, ValidationError
+from .measure.azure_vtpm import AZURE_PCRS, verify_azure_vtpm
 from .measure.policy import (
     IMAGE_REGISTERS,
     PLATFORM_REGISTERS,
     approved_registers,
+    azure_pcrs,
     is_placeholder,
     match_registers,
     read_policy,
@@ -87,6 +89,7 @@ CHECKS_NOTE = (
 )
 TIMEOUT_S = 30.0
 SIMULATOR = "simulator"
+AZURE_PLATFORM = "azure-tdx"
 SIMULATOR_KEY = b"tundra-simulator-secret-key"
 """The fixed HMAC key of tdxs's simulator issuer: its tag proves the structure of a
 simulated quote (the report data it carries), never where it came from."""
@@ -430,7 +433,7 @@ class Attestation:
     policy_artifact: Mapping[str, object] | None = field(default=None, hash=False)
     """The policy's ``artifact`` (``path``, ``sha256``): what it measured."""
     policy_scheme: str | None = None
-    """The policy's ``scheme``; an ``azure`` one is never trusted (its image is in the vTPM)."""
+    """The policy's ``scheme`` (``qemu``, ``gcp``, ``azure``, ``portable``)."""
     observed_at: str = ""
     """When the quote was requested: ISO 8601 UTC, to the second."""
     debug: bool = False
@@ -453,10 +456,20 @@ class Attestation:
     caller: str | None = None
     """Whom tdxs issued the quote to, by its tag: ``endpoint`` for the attested endpoint's
     evidence, a service's user name for its own quote."""
+    vtpm_pcrs: tuple[RegisterCheck, ...] = ()
+    """Verified Azure vTPM PCR4/9/11 checks against ``policy.vtpm_pcrs`` (empty off Azure)."""
+    vtpm_valid: bool | None = None
+    """Whether the Azure OpenHCL + vTPM quote chain verified (``None`` off Azure)."""
+    vtpm_error: str | None = None
+    """Why Azure OpenHCL + vTPM verification failed, when :attr:`vtpm_valid` is ``False``."""
+
+    @property
+    def _is_azure(self) -> bool:
+        return self.policy_scheme == "azure" or self.platform == AZURE_PLATFORM
 
     @property
     def nonce_matches(self) -> bool:
-        """The quote's whole ``report_data`` is ``SHA-256(userData || nonce)`` + 32 zero bytes."""
+        """The quote's whole ``report_data`` (or Azure vTPM ``extraData``) binds the nonce."""
         return self.report_data == self.expected_report_data
 
     @property
@@ -470,15 +483,15 @@ class Attestation:
 
         ``validator-rejected``, ``nonce-mismatch``, ``register-mismatch``, ``simulated``,
         ``debug`` (the TD's ``DEBUG`` attribute), ``platform-unverified`` (MRTD or RTMR0
-        unchecked: no approved value),
-        ``image-unverified`` (RTMR1 or RTMR2 unchecked).
+        unchecked: no approved value), ``image-unverified`` (RTMR1/RTMR2 or Azure vTPM
+        PCR4/9/11 unchecked), ``vtpm-unverified`` (Azure HCL + vTPM chain missing or invalid).
         """
         found: list[str] = []
         if self.signature_status == "invalid":
             found.append("validator-rejected")
         if not self.nonce_matches:
             found.append("nonce-mismatch")
-        if any(r.verdict == "mismatch" for r in self.registers):
+        if any(r.verdict == "mismatch" for r in (*self.registers, *self.vtpm_pcrs)):
             found.append("register-mismatch")
         if self.simulated:
             found.append("simulated")
@@ -487,10 +500,14 @@ class Attestation:
         unchecked = {r.name for r in self.registers if r.verdict == "unchecked"}
         if unchecked & set(PLATFORM_REGISTERS):
             found.append("platform-unverified")
-        if unchecked & set(IMAGE_REGISTERS):
+        if self._is_azure:
+            if not self.simulated and self.vtpm_valid is not True:
+                found.append("vtpm-unverified")
+            checked_pcrs = {p.name for p in self.vtpm_pcrs if p.verdict != "unchecked"}
+            if not checked_pcrs >= set(AZURE_PCRS):
+                found.append("image-unverified")
+        elif unchecked & set(IMAGE_REGISTERS):
             found.append("image-unverified")
-        if self.policy_scheme == "azure":
-            found.append("vtpm-unverified")
         if self.modes is not None and not self.modes.replays:
             found.append("mode-history-mismatch")
         if self.modes is not None and self.modes.refused:
@@ -499,17 +516,24 @@ class Attestation:
 
     @property
     def covered(self) -> bool:
-        """MRTD, RTMR0, RTMR1 and RTMR2 are each checked: the quote holds them and so does
-        the policy (its registers or ``platform_approval``)."""
+        """Platform (MRTD, RTMR0) and image (RTMR1/RTMR2, or Azure vTPM PCR4/9/11) are each
+        checked against an accepted value."""
         checked = {r.name for r in self.registers if r.verdict != "unchecked"}
-        full = checked >= {*PLATFORM_REGISTERS, *IMAGE_REGISTERS}
-        return full and self.policy_scheme != "azure"
+        platform_ok = checked >= set(PLATFORM_REGISTERS)
+        if self._is_azure:
+            image_ok = self.vtpm_valid is True and {
+                p.name for p in self.vtpm_pcrs if p.verdict == "match"
+            } >= set(AZURE_PCRS)
+            return platform_ok and image_ok
+        return platform_ok and checked >= set(IMAGE_REGISTERS)
 
     @property
     def verdict(self) -> Verdict:
+        vtpm_ok = not self._is_azure or self.simulated or self.vtpm_valid is True
         measured = (
             self.nonce_matches
-            and all(r.verdict != "mismatch" for r in self.registers)
+            and vtpm_ok
+            and all(r.verdict != "mismatch" for r in (*self.registers, *self.vtpm_pcrs))
             and (self.modes is None or self.modes.ok)
         )
         if self.signature_status == "invalid":
@@ -540,9 +564,18 @@ class Attestation:
             or (verdict == "partial" and self.accept_partial)
         )
 
+    def _vtpm_dict(self) -> dict[str, object] | None:
+        if self.vtpm_valid is None and not self.vtpm_pcrs:
+            return None
+        return {
+            "error": self.vtpm_error,
+            "pcrs": {p.name: p.to_dict() for p in self.vtpm_pcrs},
+            "valid": self.vtpm_valid,
+        }
+
     def to_dict(self) -> dict[str, object]:
         """The JSON form ``attest --json`` prints (sorted keys)."""
-        return {
+        payload: dict[str, object] = {
             "certificate": None
             if self.certificate is None
             else {
@@ -580,6 +613,10 @@ class Attestation:
             "validator_error": self.validator_error,
             "verdict": self.verdict,
         }
+        vtpm = self._vtpm_dict()
+        if vtpm is not None:
+            payload["vtpm"] = vtpm
+        return payload
 
     def record(self) -> dict[str, object]:
         """The ``tundravm.attestation/3`` record :meth:`save` writes (``attest --output``).
@@ -595,7 +632,7 @@ class Attestation:
         """
         from tundravm import __version__
 
-        return {
+        rec: dict[str, object] = {
             "schema": ATTESTATION_SCHEMA,
             "tundravm": __version__,
             "observed_at": self.observed_at,
@@ -636,6 +673,10 @@ class Attestation:
             "reasons": list(self.reasons),
             "modes": None if self.modes is None else self.modes.to_dict(),
         }
+        vtpm = self._vtpm_dict()
+        if vtpm is not None:
+            rec["vtpm"] = vtpm
+        return rec
 
     def save(self, path: str | Path) -> Path:
         """Write :meth:`record` to *path* as sorted, indented JSON (parents created)."""
@@ -678,8 +719,9 @@ def attest(
     ``measurements-match`` or ``measurements-mismatch``. Either needs MRTD, RTMR0,
     RTMR1 and RTMR2 each checked: a policy that cannot predict the platform registers
     (qemu, portable) needs its ``platform_approval``, else the verdict is ``partial``
-    (*accept_partial* lets it pass). An azure policy is refused: its image measurements
-    are vTPM PCRs, which this path does not verify. A simulator issuer's quote is checked
+    (*accept_partial* lets it pass). An azure policy's image measurements are vTPM PCRs:
+    the document's OpenHCL report and vTPM quote are verified against the TDX quote and
+    the PCRs against ``vtpm_pcrs``. A simulator issuer's quote is checked
     for its structure only (its tag under :data:`SIMULATOR_KEY`), its registers are the
     simulator's constants and are not compared, and its verdict is ``simulated`` at best;
     *allow_simulated* lets it pass. *production* checks for a production build: simulated
@@ -701,17 +743,9 @@ def attest(
             "measurements.json (`tundravm build` with a real backend).",
             context={"policy": "dict" if isinstance(policy, Mapping) else str(policy)},
         )
-    if data.get("scheme") == "azure":
-        raise AttestationError(
-            "Refusing to attest against an azure policy: Azure's paravisor owns the TD, so "
-            "the TDX quote measures Azure's firmware and the image is measured into the vTPM "
-            "(the policy's vtpm_pcrs), which this check does not verify.",
-            hint="Azure TDX trust needs vTPM evidence (a TPM quote bound to the TD and its "
-            "PCR4/9/11), which tundravm does not support yet; verify vtpm_pcrs with a vTPM "
-            "verifier, or attest a qemu, gcp or portable image.",
-            context={"policy": "dict" if isinstance(policy, Mapping) else str(policy)},
-        )
+    scheme = str(data.get("scheme"))
     expected = approved_registers(data)
+    expected_pcrs = azure_pcrs(data) if scheme == "azure" else {}
     challenge = _nonce_bytes(nonce)
     observed = (clock or _now)().astimezone(UTC).strftime(TIME_FORMAT)
     send = transport if transport is not None else connect(issuer)
@@ -726,6 +760,9 @@ def attest(
     if platform == SIMULATOR:
         meta = _call(send, issuer, "metadata", {})
     source, version, actual, bound, debug = _measured(platform, raw, meta, issuer)
+    vtpm_valid, vtpm_error, vtpm_checks, bound = _check_azure_vtpm(
+        platform, scheme, bound, document, wanted[:32], expected_pcrs
+    )
     status: SignatureStatus = "unchecked"
     rejection = None
     answer: Mapping[str, object] | None = None
@@ -755,12 +792,15 @@ def attest(
         validator_reply=answer,
         policy_sha256=hashlib.sha256(policy_bytes).hexdigest(),
         policy_artifact=dict(artifact) if isinstance(artifact, Mapping) else None,
-        policy_scheme=str(data.get("scheme")),
+        policy_scheme=scheme,
         observed_at=observed,
         debug=debug,
         production=production,
         guest_mode=guest_mode,
         caller=found,
+        vtpm_pcrs=vtpm_checks,
+        vtpm_valid=vtpm_valid,
+        vtpm_error=vtpm_error,
     )
 
 
@@ -852,6 +892,51 @@ def _checks(expected: Mapping[str, object], actual: Mapping[str, str]) -> tuple[
             )
         )
     return tuple(checks)
+
+
+def _extra_json(document: Mapping[str, object]) -> Mapping[str, object] | None:
+    raw = _b64(document.get("extra"), "extra")
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, Mapping) else None
+
+
+def _pcr_checks(
+    expected: Mapping[str, str], actual: Mapping[str, str]
+) -> tuple[RegisterCheck, ...]:
+    checks: list[RegisterCheck] = []
+    for name in AZURE_PCRS:
+        want = expected.get(name)
+        got = actual.get(name)
+        if not want:
+            checks.append(RegisterCheck(name, "unchecked", got, ()))
+        else:
+            verdict: RegisterVerdict = "match" if got == want else "mismatch"
+            checks.append(RegisterCheck(name, verdict, got, (want,)))
+    return tuple(checks)
+
+
+def _check_azure_vtpm(
+    platform: str,
+    scheme: str | None,
+    tdx_report_data: bytes,
+    document: Mapping[str, object],
+    wanted_qualifying: bytes,
+    expected_pcrs: Mapping[str, str],
+) -> tuple[bool | None, str | None, tuple[RegisterCheck, ...], bytes]:
+    if platform == SIMULATOR or (platform != AZURE_PLATFORM and scheme != "azure"):
+        return None, None, (), tdx_report_data
+    res = verify_azure_vtpm(tdx_report_data, _extra_json(document), wanted_qualifying)
+    checks = _pcr_checks(expected_pcrs, res.pcrs if res.valid else {})
+    if res.extra_data is not None and len(res.extra_data) == 32:
+        bound = res.extra_data + bytes(32)
+    else:
+        bound = tdx_report_data
+    return res.valid, res.error, checks, bound
 
 
 def _stored_expected(value: object) -> list[object] | None:
@@ -1061,6 +1146,16 @@ def read_attestation(
         for name in REGISTERS
         if isinstance(stored_registers.get(name), Mapping)
     }
+    stored_vtpm = data.get("vtpm")
+    raw_pcrs = stored_vtpm.get("pcrs") if isinstance(stored_vtpm, Mapping) else None
+    stored_pcrs: Mapping[str, Any] = raw_pcrs if isinstance(raw_pcrs, Mapping) else {}
+    expected_pcrs: dict[str, str] = {}
+    for name in AZURE_PCRS:
+        entry = stored_pcrs.get(name)
+        if isinstance(entry, Mapping):
+            vals = _stored_expected(entry.get("expected"))
+            if vals:
+                expected_pcrs[name] = str(vals[0]).lower()
     artifact = stored_policy.get("artifact")
     scheme = stored_policy.get("scheme")
     matches: bool | None = None
@@ -1069,8 +1164,14 @@ def read_attestation(
         matches = hashlib.sha256(given_bytes).hexdigest() == stored_policy.get("sha256")
         if matches:
             expected = dict(approved_registers(given))
+            expected_pcrs = azure_pcrs(given) if given.get("scheme") == "azure" else {}
             artifact = given.get("artifact")
             scheme = given.get("scheme")
+    scheme_str = None if scheme is None else str(scheme)
+    wanted_rd = report_data_for(tagged(issued[0], bytes.fromhex(user_data)), bytes.fromhex(nonce))
+    vtpm_valid, vtpm_error, vtpm_checks, bound = _check_azure_vtpm(
+        platform, scheme_str, bound, document, wanted_rd[:32], expected_pcrs
+    )
     status, why, endpoint, reply, problems = _recorded_judgement(data.get("validator"))
     checks = _checks({} if platform == SIMULATOR else expected, actual)
     derived = Attestation(
@@ -1080,9 +1181,7 @@ def read_attestation(
         quote_version=version,
         nonce=nonce,
         report_data=bound.hex(),
-        expected_report_data=report_data_for(
-            tagged(issued[0], bytes.fromhex(user_data)), bytes.fromhex(nonce)
-        ).hex(),
+        expected_report_data=wanted_rd.hex(),
         registers=checks,
         validator=endpoint,
         signature_status=status,
@@ -1096,12 +1195,15 @@ def read_attestation(
         if stored_policy.get("sha256") is None
         else str(stored_policy.get("sha256")),
         policy_artifact=dict(artifact) if isinstance(artifact, Mapping) else None,
-        policy_scheme=None if scheme is None else str(scheme),
+        policy_scheme=scheme_str,
         observed_at=str(data.get("observed_at") or ""),
         debug=debug,
         production=data.get("production") is True,
         guest_mode=_recorded_mode(data.get("guest_mode")),
         caller=issued[0],
+        vtpm_pcrs=vtpm_checks,
+        vtpm_valid=vtpm_valid,
+        vtpm_error=vtpm_error,
     )
     problems.extend(_disagreements(data, derived.record()))
     if parse_time(derived.observed_at) is None:
@@ -1240,6 +1342,20 @@ def _disagreements(stored: Mapping[str, Any], derived: Mapping[str, Any]) -> lis
     assert isinstance(got_policy, Mapping)
     compare("policy.artifact", said_policy.get("artifact"), got_policy["artifact"])
     compare("policy.scheme", said_policy.get("scheme"), got_policy["scheme"])
+    if "vtpm" in stored or "vtpm" in derived:
+        said_vtpm = stored.get("vtpm") if isinstance(stored.get("vtpm"), Mapping) else {}
+        got_vtpm = derived.get("vtpm") if isinstance(derived.get("vtpm"), Mapping) else {}
+        assert isinstance(said_vtpm, Mapping) and isinstance(got_vtpm, Mapping)
+        compare("vtpm.valid", said_vtpm.get("valid"), got_vtpm.get("valid"))
+        said_pcrs = said_vtpm.get("pcrs") if isinstance(said_vtpm.get("pcrs"), Mapping) else {}
+        got_pcrs = got_vtpm.get("pcrs") if isinstance(got_vtpm.get("pcrs"), Mapping) else {}
+        assert isinstance(said_pcrs, Mapping) and isinstance(got_pcrs, Mapping)
+        for name in AZURE_PCRS:
+            said_p = said_pcrs.get(name) if isinstance(said_pcrs.get(name), Mapping) else {}
+            got_p = got_pcrs.get(name) if isinstance(got_pcrs.get(name), Mapping) else {}
+            assert isinstance(said_p, Mapping) and isinstance(got_p, Mapping)
+            for key in ("actual", "expected", "verdict"):
+                compare(f"vtpm.pcrs.{name}.{key}", said_p.get(key), got_p.get(key))
     return found
 
 
@@ -1371,7 +1487,7 @@ def render_attestation(result: Attestation, fmt: str) -> str:
     if not result.nonce_matches:
         lines.append(f"{'':<6} {'quote':<9}  {result.report_data}")
         lines.append(f"{'':<6} {'expected':<9}  {result.expected_report_data}")
-    for check in result.registers:
+    for check in (*result.registers, *result.vtpm_pcrs):
         via = f"  ({check.matched})" if check.matched else ""
         lines.append(f"{check.name:<6} {check.verdict:<9}  {check.actual or '-'}{via}")
         if check.verdict == "mismatch":
@@ -1382,6 +1498,10 @@ def render_attestation(result: Attestation, fmt: str) -> str:
                 else (f"one of {len(accepted_values)} accepted values")
             )
             lines.append(f"{'':<6} {'policy':<9}  {shown}")
+    if result.vtpm_valid is True:
+        lines.append("vtpm   verified   Azure OpenHCL + HCLAkPub TPM quote")
+    elif result.vtpm_valid is False:
+        lines.append(f"vtpm   invalid    {result.vtpm_error or 'verification failed'}")
     if result.instance_key is not None:
         lines.append(f"instance key  {result.instance_key}  ({INSTANCE_KEY_NOTE})")
     if result.certificate is not None:

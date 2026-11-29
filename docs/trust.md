@@ -36,7 +36,7 @@ Every image includes `tdx-evidence.service`, which checks for the `tdx_guest` CP
 |---|---|---|
 | `qemu` | RTMR1, RTMR2 (including GPT event on `disk`) | MRTD, RTMR0 (host TDVF / ACPI / memory layout via `platform_approval`) |
 | `gcp` | MRTD, RTMR0 (from Google's published firmware table), RTMR1, RTMR2 | Nothing |
-| `azure` | None (Azure quote measures its paravisor) | All (Azure evidence is vTPM-bound; refused by `attest`) |
+| `azure` | vTPM PCR4, PCR9, PCR11 (UKI measured into vTPM) | MRTD, RTMR0 (Azure OpenHCL paravisor via `platform_approval`) |
 
 RTMR3 records firewall mode switches (`tundravm:mode:<name>:<seconds>`). Keep predictions (`measurements.json`), observations (`attest --output`), and approved policies (`policies/`) as separate files.
 
@@ -56,6 +56,8 @@ The [control plane](manual.md#the-control-plane) endpoint (`:8745`) generates an
 
 `tundravm attest` sends a fresh nonce and refuses evidence with a mismatched nonce (replay), mismatched session TLS key (relay), or missing root `endpoint` tag from `tdxs`. On success it pins the bound SSH host keys in `known_hosts` (which flashbox's TLS 1.3 input proxy also reuses safely thanks to TLS 1.3 context separation).
 
+On Azure the TDX quote measures the OpenHCL paravisor and its `report_data` is the hash of the paravisor's runtime data, which carries the vTPM's attestation key (`HCLAkPub`). `attest` verifies that binding, then a fresh vTPM quote signed by that key: its `extraData` is the same nonce binding and its PCR digest covers PCR4, PCR9 and PCR11, which the policy's `vtpm_pcrs` predicts. The paravisor's MRTD and RTMR0 still need `platform_approval`.
+
 - **Delivery**: `secrets deliver` establishes a fresh attested session, accepts each secret (including LUKS2 volume key secrets) once per boot, and rejects names not bound by the active profile.
 - **Volume owner**: With an operator-pushed encrypted volume (`Volume.encrypted(..., key=Secret(...))`), the owner signs writes over the quote binding; the first signed write pins that SSH key in the LUKS2 header (plaintext) and an encrypted copy inside the volume. On TDX, SSH keys are accepted only after delivering the volume key confirms the encrypted copy, so deliver the volume key first and attest again.
 - **Restricted logins**: Host SSH runs `dropbear-bin` with `NoNewPrivileges=yes` and `RestrictSUIDSGID=yes`. `Login` accounts execute only the static `logincli` binary over their measured JSON manifest (`/etc/tundravm/cli/<name>.json`, `restrict,command="..."` keys in production), and privileged commands cross the peer-authenticated (`SO_PEERCRED`) `ops-exec` Unix socket over a bounded binary wire protocol (zero untrusted JSON parsing as root) with server-side parameter validation, firewall-mode enforcement, per-UID concurrency limits, and process-group cleanup—no `openssh-server`, no setuid `sudo`, and never a shell.
@@ -68,7 +70,7 @@ The [control plane](manual.md#the-control-plane) endpoint (`:8745`) generates an
 | **Local QEMU (`simulated`)** | Boots `qemu.raw` via OVMF (KVM or TCG), runs dev services & probe | No TDX; evidence is `simulated`; production builds fail closed |
 | **Local TDX (`tdx`)** | Boots TDVF with `tdx-guest` | MRTD and RTMR0 require host `platform_approval` |
 | **GCP** | `deploy`, `tundravm-NAME` disks, `upgrade`/`rollback`, full predictions | Tested against fake `gcloud`; does not create cloud firewall rules |
-| **Azure** | `deploy`, LUN-mapped data disks | Tested against fake `az`; no `upgrade`; `attest` refuses Azure vTPM policies |
+| **Azure** | `deploy`, LUN-mapped data disks, OpenHCL + vTPM (`PCR4`/`9`/`11`) attestation verification | Tested against fake `az` and mock vTPM; no `upgrade`; paravisor MRTD/RTMR0 require `platform_approval` |
 | **Apple Silicon** | Builds identical bytes in x86-64 Lima guest | Slower under QEMU TCG emulation |
 
 Additional limits across all platforms:

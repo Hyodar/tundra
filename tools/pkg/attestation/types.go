@@ -27,8 +27,9 @@ type TDXMeasurements struct {
 
 // VerificationResult holds the outcome of verifying an attestation document.
 type VerificationResult struct {
-	Valid        bool             `json:"valid"`
-	UserData     []byte           `json:"user_data"`
-	Measurements *TDXMeasurements `json:"measurements,omitempty"`
-	Error        error            `json:"error,omitempty"`
+	Valid        bool              `json:"valid"`
+	UserData     []byte            `json:"user_data"`
+	Measurements *TDXMeasurements  `json:"measurements,omitempty"`
+	PCRs         map[string]string `json:"pcrs,omitempty"`
+	Error        error             `json:"error,omitempty"`
 }

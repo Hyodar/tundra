@@ -39,6 +39,9 @@ ProbeRunner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 BuildBackendKind = Literal["local", "lima"]
 
 
+TOOLCHAIN_ROWS = frozenset({"build:go", "build:rustup", "build:dotnet"})
+
+
 @dataclass(frozen=True, slots=True)
 class Capability:
     """One row: *name* (``build:x86-64``), its *verdict*, the *detail* after it and its
@@ -52,6 +55,10 @@ class Capability:
     @property
     def area(self) -> str:
         return self.name.split(":", 1)[0]
+
+    @property
+    def section(self) -> str:
+        return "toolchains" if self.name in TOOLCHAIN_ROWS else self.area
 
     def render(self, width: int = 16) -> str:
         if self.verdict == "ready":
@@ -207,13 +214,26 @@ GO_TOOLS = "tundravm's tools"
 """How ``ToolchainNeeds.go`` names the Go sources of tundravm's own tools, all together."""
 
 
+DOTNET_PURPOSE = "fetches the .NET SDK of {sources} (from global.json), verified by sha512"
+"""What builds .NET sources offline, in a ready ``build:dotnet`` row."""
+
+
+def _source_list(names: Sequence[str], fallback: str) -> str:
+    if not names:
+        return fallback
+    *head, last = names
+    return f"{', '.join(head)} and {last}" if head else last
+
+
 def go_sources(names: Sequence[str]) -> str:
     """*names* as the ``build:go`` row lists them: ``a, b and tundravm's tools``; ``each Go
     source`` for none."""
-    if not names:
-        return "each Go source"
-    *head, last = names
-    return f"{', '.join(head)} and {last}" if head else last
+    return _source_list(names, "each Go source")
+
+
+def dotnet_sources(names: Sequence[str]) -> str:
+    """*names* as the ``build:dotnet`` row lists them; ``each .NET source`` for none."""
+    return _source_list(names, "each .NET source")
 
 
 KEYRING_PACKAGE = "debian-archive-keyring"
@@ -230,11 +250,12 @@ class ToolchainNeeds:
 
     *go*: its Go source builds, tundravm's own tools as one :data:`GO_TOOLS`, last. *rustup*:
     its Cargo source builds that pin a Rust toolchain, or whose checkout is not in the
-    workspace yet to say.
+    workspace yet to say. *dotnet*: its .NET source builds.
     """
 
     go: tuple[str, ...] = ()
     rustup: tuple[str, ...] = ()
+    dotnet: tuple[str, ...] = ()
 
 
 def _as_needed(row: Capability, wanted: Sequence[str] | None) -> Capability:
@@ -284,6 +305,17 @@ def rustup_capability(host: Host, needs: ToolchainNeeds | None = None) -> Capabi
     """``build:rustup``: the host ``rustup`` that installs a Cargo source's pinned toolchain,
     blocked only when the image *needs* it (:func:`_as_needed`)."""
     return _as_needed(_rustup_row(host), None if needs is None else needs.rustup)
+
+
+def dotnet_capability(host: Host, needs: ToolchainNeeds | None = None) -> Capability:
+    """``build:dotnet``: tundravm fetches each .NET source's pinned SDK from ``global.json``
+    (verified by sha512), so the host needs no ``dotnet`` of its own; never blocks."""
+    del host
+    sources = dotnet_sources(() if needs is None else needs.dotnet)
+    row = Capability(
+        "build:dotnet", "ready", f"built in: tundravm {DOTNET_PURPOSE.format(sources=sources)}"
+    )
+    return row if needs is None else _as_needed(row, needs.dotnet)
 
 
 def _rustup_row(host: Host) -> Capability:
@@ -446,8 +478,8 @@ def verify_capabilities() -> tuple[Capability, ...]:
         Capability("verify:gcp", "ready", f"built-in replay, GCP firmware table {TABLE_VERSION}"),
         Capability(
             "verify:azure",
-            "unsupported",
-            "Azure evidence is vTPM-bound: no TDX register can be predicted",
+            "ready",
+            "built in: predicts vTPM PCR4/9/11 and verifies Azure HCL + vTPM quotes",
         ),
     )
 
@@ -474,6 +506,7 @@ def capabilities(
             rows.append(build_capability(host, backend or default_backend(host)))
             rows.append(go_capability(host, needs))
             rows.append(rustup_capability(host, needs))
+            rows.append(dotnet_capability(host, needs))
         elif area == "run":
             rows.extend(run_capabilities(host))
         elif area == "deploy":

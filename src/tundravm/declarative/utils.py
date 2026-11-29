@@ -29,6 +29,7 @@ from tundravm._source import FrozenMap, LocalSource
 from tundravm.errors import MeasurementError, ValidationError
 from tundravm.measure.policy import (
     approved_registers,
+    azure_pcrs,
     is_placeholder,
     read_policy,
     validator_measurements,
@@ -280,6 +281,7 @@ class Tdxs(Composite):
     issuer: Literal["tdx", "azure", "gcp"] | None = "tdx"
     validator: TdxsType | None = None
     expected_measurements: Mapping[str, str] = field(default_factory=FrozenMap)
+    expected_pcrs: Mapping[str, str] = field(default_factory=FrozenMap)
     check_revocations: bool = False
     get_collateral: bool = False
     needs: Sequence[Ready] = ()
@@ -326,13 +328,23 @@ class Tdxs(Composite):
             )
         registers = approved_registers(data)
         expected = validator_measurements(registers, mrtd=mrtd, firmware=firmware, label=label)
-        if not expected:
+        pcrs = azure_pcrs(data) if data.get("scheme") == "azure" else {}
+        if not expected and not pcrs:
             raise MeasurementError(
-                "The policy accepts no TDX register value, so the validator would check nothing.",
-                hint="An azure policy measures the vTPM, not the TD; verify its vtpm_pcrs with a "
-                "vTPM verifier, or export a qemu/gcp/portable policy.",
+                "The policy accepts no register or vTPM PCR value, so the validator would check "
+                "nothing.",
+                hint="Export a policy from a build's measurements.json (qemu, gcp, azure, or "
+                "portable).",
             )
-        verifier = cls(validator=validator, expected_measurements=dict(expected), **kwargs)
+        chosen_validator: TdxsType = (
+            "azure" if data.get("scheme") == "azure" and validator == "tdx" else validator
+        )
+        verifier = cls(
+            validator=chosen_validator,
+            expected_measurements=dict(expected),
+            expected_pcrs=pcrs,
+            **kwargs,
+        )
         if not isinstance(policy, Mapping):
             object.__setattr__(verifier, "policy_file", Path(policy))
         return verifier
@@ -374,6 +386,7 @@ class Tdxs(Composite):
             issuer_type=self.issuer,
             validator_type=self.validator,
             expected_measurements=dict(self.expected_measurements) or None,
+            expected_pcrs=dict(self.expected_pcrs) or None,
             check_revocations=self.check_revocations,
             get_collateral=self.get_collateral,
         )

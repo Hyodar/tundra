@@ -15,6 +15,7 @@ import pytest
 from tests.helpers import run_main
 from tundravm.backends.local_linux import DEBIAN_KEYRING
 from tundravm.capabilities import (
+    DOTNET_PURPOSE,
     GO_ABSENT,
     GO_PURPOSE,
     RUSTUP_PURPOSE,
@@ -121,20 +122,22 @@ def test_a_ready_linux_host_reports_every_capability_in_the_plan_format() -> Non
         f"build:x86-64     ready (mkosi {MKOSI_PIN.version}, user namespaces)",
         f"build:go         {ROW_GO}",
         f"build:rustup     ready (rustup 1.28.2, which {RUSTUP_PURPOSE})",
+        f"build:dotnet     ready (built in: tundravm "
+        f"{DOTNET_PURPOSE.format(sources='each .NET source')})",
         "run:simulated    ready (qemu 9.2.0, OVMF /usr/share/OVMF/OVMF_CODE_4M.fd, KVM)",
         "run:tdx          unavailable: no Intel TDX host: kvm_intel tdx is not enabled",
         "deploy:gcp       ready (gcloud as ops@example.com)",
         "deploy:azure     ready (az as ops@example.com)",
-        rows[7],
         rows[8],
-        "verify:azure     unsupported: Azure evidence is vTPM-bound: no TDX register can be "
-        "predicted",
+        rows[9],
+        "verify:azure     ready (built in: predicts vTPM PCR4/9/11 and verifies Azure HCL "
+        "+ vTPM quotes)",
     ]
     assert (
-        rows[7]
+        rows[8]
         == "verify:qemu      ready (built in: each build predicts the registers a QEMU TD reports)"
     )
-    assert rows[8].startswith("verify:gcp       ready (built-in replay, GCP firmware table ")
+    assert rows[9].startswith("verify:gcp       ready (built-in replay, GCP firmware table ")
     assert _fixes(host) == {}
 
 
@@ -426,7 +429,7 @@ def _names(out: io.StringIO) -> list[str]:
 @pytest.mark.parametrize(
     ("area", "names"),
     [
-        ("build", ["build:x86-64", "build:go", "build:rustup"]),
+        ("build", ["build:x86-64", "build:go", "build:rustup", "build:dotnet"]),
         ("run", ["run:simulated"]),
         ("tdx", ["run:tdx"]),
         ("azure", ["deploy:azure", "verify:azure"]),
@@ -454,6 +457,7 @@ def test_doctor_without_for_prints_every_row_and_fails_only_on_build() -> None:
         "build:x86-64",
         "build:go",
         "build:rustup",
+        "build:dotnet",
         "run:simulated",
         "run:tdx",
         "deploy:gcp",
@@ -495,3 +499,22 @@ def test_doctor_cli_takes_for_and_the_injected_runner(monkeypatch: pytest.Monkey
     assert code == EXIT_OK
     assert out.splitlines()[0].startswith("run:simulated    ready (qemu 9.2.0")
     assert ("qemu-system-x86_64", "--version") in ran
+
+
+def test_doctor_build_dotnet_and_toolchains_section() -> None:
+    host, _ = _host(files=LINUX_FILES)
+    assert (
+        _rows(host, needs=ToolchainNeeds())["build:dotnet"] == "optional: not needed by this image"
+    )
+    assert _rows(host, needs=ToolchainNeeds(dotnet=("nethermind",)))["build:dotnet"] == (
+        f"ready (built in: tundravm {DOTNET_PURPOSE.format(sources='nethermind')})"
+    )
+    from tundravm import _style
+
+    out = io.StringIO()
+    with _style.mode("always"):
+        assert doctor(out, host=host) == EXIT_OK
+    text = out.getvalue()
+    assert "\x1b[1mBuild\x1b[0m" in text
+    assert "\x1b[1mBuild toolchains\x1b[0m" in text
+    assert text.index("Build toolchains") < text.index("build:go") < text.index("build:dotnet")

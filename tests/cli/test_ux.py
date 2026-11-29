@@ -263,6 +263,8 @@ def test_color_flag_controls_ansi_on_show_diff_check_and_doctor(
     assert "\x1b[31m- " in diff.out and "\x1b[32m+ " in diff.out
 
     doc = cli("doctor", "--color", "always")
-    assert "\x1b[1mBuild\x1b[0m" in doc.out and "\x1b[1mVerify\x1b[0m" in doc.out
+    assert "\x1b[1mBuild\x1b[0m" in doc.out
+    assert "\x1b[1mBuild toolchains\x1b[0m" in doc.out
+    assert "\x1b[1mVerify\x1b[0m" in doc.out
     doc_plain = cli("doctor", "--color", "never")
     assert "\x1b[" not in doc_plain.out

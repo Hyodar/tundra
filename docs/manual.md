@@ -12,7 +12,7 @@ Reference guide for tundravm's image model, build pipeline, and runtime contract
 | Local simulation (`run --mode simulated --probe`, `dev`) | Tested in CI (boot probe, HTTP serving, fail-closed production boot) |
 | Custom kernel (`Kernel.build`) | Built and booted in weekly CI |
 | Attested endpoint, secret delivery, volume unlock | Push (`attested-endpoint`) and pull (`secret-fetch` for TDX/KBS/Vault/GCP/Azure/AWS) tested offline |
-| Live Intel TDX hardware quotes & raw-disk measurement verification | Implemented; not yet exercised against live TDX hardware in CI |
+| Live Intel TDX hardware quotes, Azure OpenHCL + vTPM verification & raw-disk measurement verification | Implemented; not yet exercised against live TDX or Azure hardware in CI |
 | Cloud deploys (`deploy gcp`, `deploy azure`) | Tested against fake `gcloud`/`az` CLIs |
 
 ## Project layout

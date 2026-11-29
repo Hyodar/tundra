@@ -63,9 +63,9 @@ Besides the wheel, `dev` needs three packages on a Debian 13 or Ubuntu 24.04 hos
 | `debian-archive-keyring` | mkosi checks its tools tree against it, and every other build tool (`systemd-repart`, `mkfs.*`, `ukify`, `systemd-boot`) comes from that tree |
 | `qemu-system-x86`, `ovmf` | boot the dev build |
 
-`golang` 1.21 or newer is optional, because without it tundravm fetches the toolchain each
-`go.mod` names and verifies it against sum.golang.org. A Cargo source that pins a Rust
-toolchain needs `rustup`.
+`golang` 1.21 or newer and `dotnet` are optional: without them tundravm fetches the
+toolchain each `go.mod` or `global.json` pins and verifies it (sum.golang.org, sha512).
+A Cargo source that pins a Rust toolchain needs `rustup`.
 
 mkosi builds in an unprivileged user namespace, or under `sudo` where the host withholds
 them, as Ubuntu 24.04 does by default through AppArmor. `doctor` prints the sysctl that

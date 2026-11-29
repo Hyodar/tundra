@@ -22,7 +22,7 @@ from tests.cli.test_attest import (
 )
 from tundravm.attestation import attest, read_attestation
 from tundravm.declarative.utils import Tdxs
-from tundravm.errors import AttestationError, ValidationError
+from tundravm.errors import ValidationError
 
 
 def _judged(peer: dict[str, object], **kwargs: object):  # type: ignore[no-untyped-def]
@@ -39,21 +39,22 @@ def _judged(peer: dict[str, object], **kwargs: object):  # type: ignore[no-untyp
 
 def _azure() -> dict[str, object]:
     reasons = {n: "Azure: the paravisor owns the TD" for n in ("MRTD", "RTMR0", "RTMR1", "RTMR2")}
-    return {**policy(), "scheme": "azure", "unverifiable": reasons, "vtpm_pcrs": {"4": "ab"}}
+    pcrs = {"PCR4": "11" * 32, "PCR9": "22" * 32, "PCR11": "33" * 32}
+    return {**policy(), "scheme": "azure", "unverifiable": reasons, "vtpm_pcrs": pcrs}
 
 
-def test_an_azure_policy_is_refused_even_with_an_accepting_validator() -> None:
+def test_an_azure_policy_without_vtpm_evidence_is_untrusted() -> None:
     validator = FakeValidator()
-    with pytest.raises(AttestationError, match="azure policy") as exc:
-        attest(
-            "unix:/x",
-            _azure(),
-            validator="tcp://v:2",
-            transport=FakeIssuer(),
-            validator_transport=validator,
-        )
-    assert "vTPM evidence" in str(exc.value.hint) and "not support" in str(exc.value.hint)
-    assert validator.requests == []
+    result = attest(
+        "unix:/x",
+        _azure(),
+        validator="tcp://v:2",
+        nonce=NONCE,
+        transport=FakeIssuer(),
+        validator_transport=validator,
+    )
+    assert result.verdict == "untrusted" and not result.trusted and not result.passed
+    assert "vtpm-unverified" in result.reasons
 
 
 def test_an_azure_policy_filled_with_tdx_registers_is_never_trusted_offline() -> None:
@@ -65,7 +66,7 @@ def test_an_azure_policy_filled_with_tdx_registers_is_never_trusted_offline() ->
     record["policy"] = {**stored, "sha256": hashlib.sha256(canonical).hexdigest()}
     found = read_attestation(record, policy=forged)
     assert found.policy_matches is True
-    assert found.verdict == "partial" and "vtpm-unverified" in found.attestation.reasons
+    assert found.verdict == "untrusted" and "vtpm-unverified" in found.attestation.reasons
 
 
 def test_an_unapproved_platform_with_an_accepting_validator_is_partial() -> None:
