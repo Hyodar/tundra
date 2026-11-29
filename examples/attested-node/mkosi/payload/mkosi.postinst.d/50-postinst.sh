@@ -34,6 +34,7 @@ mkosi-chroot systemctl enable nethermind.service
 mkosi-chroot systemctl enable nethermind-ready.service
 mkosi-chroot systemctl enable lighthouse.service
 mkosi-chroot systemctl enable lighthouse-ready.service
+mkosi-chroot systemctl enable nethermind-logs.timer
 mkosi-chroot systemctl enable journal-sink.service
 mkosi-chroot systemctl enable journal-sink-ready.service
 mkosi-chroot systemctl enable journal-export.service
@@ -71,6 +72,7 @@ ln -sf "/usr/lib/systemd/system/tdxs.socket" "$BUILDROOT/etc/systemd/system/mini
 ln -sf "/usr/lib/systemd/system/systemd-networkd.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/systemd-networkd.service"
 ln -sf "/usr/lib/systemd/system/systemd-networkd.socket" "$BUILDROOT/etc/systemd/system/minimal.target.wants/systemd-networkd.socket"
 ln -sf "/usr/lib/systemd/system/systemd-networkd-wait-online.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/systemd-networkd-wait-online.service"
+ln -sf "/usr/lib/systemd/system/nethermind-logs.timer" "$BUILDROOT/etc/systemd/system/minimal.target.wants/nethermind-logs.timer"
 ln -sf "/usr/lib/systemd/system/journal-sink.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/journal-sink.service"
 ln -sf "/usr/lib/systemd/system/journal-sink-ready.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/journal-sink-ready.service"
 ln -sf "/usr/lib/systemd/system/journal-export.service" "$BUILDROOT/etc/systemd/system/minimal.target.wants/journal-export.service"

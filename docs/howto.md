@@ -171,6 +171,19 @@ metrics = PrometheusRemoteWrite(
 
 Rules evaluate inside the guest; only the recorded series and `tundravm_image_digest` leave. Mark helper rules `export=False` to keep them internal.
 
+### Rotate log files
+
+```python
+from tundravm import Image, Logrotate
+
+image = Image(
+    "demo",
+    components=[Logrotate("app-logs", "/var/log/app/*.log", maxsize="100M", rotate=5)],
+)
+```
+
+`Logrotate` ships `logrotate`, `/etc/tundravm/<name>.conf`, and a hardened timer unit with scoped `ReadWritePaths=`.
+
 ## Running, deploying & operations
 
 ### Run and inspect locally

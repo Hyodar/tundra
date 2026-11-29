@@ -591,6 +591,8 @@ check=service:nethermind.service
 probe_locked /persistent/data data operator || probe_service nethermind.service
 check=service:lighthouse.service
 probe_locked /persistent/data data operator || probe_service lighthouse.service
+check=timer:nethermind-logs.timer
+probe_active nethermind-logs.timer 'the timer must be enabled; systemctl status names why it is not'
 check=service:journal-sink.service
 probe_service journal-sink.service
 check=service:image-metrics.service

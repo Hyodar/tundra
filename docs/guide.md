@@ -386,9 +386,8 @@ This stage adds what running the node for real takes. The file `image.py` is thi
  
 -from tundravm import Debian, Image, RootFS, Service
 +from tundravm import Debian, File, Image, Profile, RootFS, Service
++from tundravm.components import JournalExport, Logrotate, Observability, PrometheusRemoteWrite
  from tundravm.components.access import DevAccess
-+from tundravm.components.observability import JournalExport, Observability, PrometheusRemoteWrite
- from tundravm.ports import AttestedTLS
 @@
  from tundravm.storage import Volume
 -from tundravm.systemd import Resources, TcpProbe
@@ -405,14 +404,24 @@ This stage adds what running the node for real takes. The file `image.py` is thi
 +)
 +logs = JournalExport(credential=Secret("logs-client"))
 +metrics = PrometheusRemoteWrite(credential=Secret("metrics-token"))
++nethermind_logs = Logrotate(
++    "nethermind-logs",
++    f"{data.directory('nethermind').path}/logs/*.txt",
++    user="nethermind",
++    maxsize="100M",
++    rotate=5,
++    copytruncate=True,
++    requires=[data.ready],
++)
  
 @@
      base=Debian("trixie", snapshot="20261018T082309Z"),
 -    packages=["ca-certificates"],
+-    components=[nethermind, lighthouse],
+-    services=[signer],
 +    packages=["ca-certificates", "curl"],
 +    files=[motd],
-     components=[nethermind, lighthouse],
--    services=[signer],
++    components=[nethermind, lighthouse, nethermind_logs],
 +    services=[signer, sync],
      ingress=[AttestedTLS(8546, upstream=signer.endpoint(8547))],
      rootfs=RootFS.verity(),
@@ -443,6 +452,7 @@ of `production=False`. The rest of the stage:
 - `Observability` ships the journal and the node metrics. No sink names a `url=` yet, so
   both go to a receiver inside the guest, and with no `export=` the metrics **keep-list** is
   the `health` preset. `check` warns about each until you set it.
+- `Logrotate` rotates Nethermind's log files hourly under `User=nethermind`.
 - `sync-status` runs hourly and logs Lighthouse's sync status.
 - `targets=` adds Azure and GCP disks that boot the same OS.
 

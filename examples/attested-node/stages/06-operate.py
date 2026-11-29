@@ -11,8 +11,8 @@ from components.lighthouse import Lighthouse
 from components.nethermind import Nethermind
 
 from tundravm import Debian, File, Image, Profile, RootFS, Service
+from tundravm.components import JournalExport, Logrotate, Observability, PrometheusRemoteWrite
 from tundravm.components.access import DevAccess
-from tundravm.components.observability import JournalExport, Observability, PrometheusRemoteWrite
 from tundravm.ports import AttestedTLS
 from tundravm.secrets import GeneratedKey, InstanceKey, Secret
 from tundravm.sources import GoBinary, Local
@@ -48,13 +48,22 @@ sync = Service(
 )
 logs = JournalExport(credential=Secret("logs-client"))
 metrics = PrometheusRemoteWrite(credential=Secret("metrics-token"))
+nethermind_logs = Logrotate(
+    "nethermind-logs",
+    f"{data.directory('nethermind').path}/logs/*.txt",
+    user="nethermind",
+    maxsize="100M",
+    rotate=5,
+    copytruncate=True,
+    requires=[data.ready],
+)
 
 image = Image(
     "attested-node",
     base=Debian("trixie", snapshot="20261018T082309Z"),
     packages=["ca-certificates", "curl"],
     files=[motd],
-    components=[nethermind, lighthouse],
+    components=[nethermind, lighthouse, nethermind_logs],
     services=[signer, sync],
     ingress=[AttestedTLS(8546, upstream=signer.endpoint(8547))],
     rootfs=RootFS.verity(),
