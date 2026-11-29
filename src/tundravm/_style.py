@@ -1,13 +1,23 @@
-"""Terminal styling: ANSI color when writing to a TTY, plain text otherwise.
+"""Terminal styling: ANSI color when writing to a TTY or requested via ``--color``.
 
-Respects ``NO_COLOR`` (https://no-color.org/), ``FORCE_COLOR``, ``TERM=dumb``, and
-``TUNDRAVM_COLOR=0`` so piped output, logs, tests and ``--json`` stay clean plain text.
+Respects ``--color=auto|always|never``, ``NO_COLOR`` (https://no-color.org/),
+``FORCE_COLOR``, ``TERM=dumb``, and ``TUNDRAVM_COLOR=0`` so piped output, logs, tests,
+and ``--json`` stay clean plain text unless explicitly forced.
 """
 
 from __future__ import annotations
 
 import os
-from typing import TextIO
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Literal, TextIO
+
+ColorMode = Literal["auto", "always", "never"]
+COLOR_MODES: tuple[ColorMode, ...] = ("auto", "always", "never")
+
+_MODE: ContextVar[ColorMode] = ContextVar("tundravm_color_mode", default="auto")
 
 _RESET = "\x1b[0m"
 _BOLD = "\x1b[1m"
@@ -17,9 +27,28 @@ _GREEN = "\x1b[32m"
 _YELLOW = "\x1b[33m"
 _CYAN = "\x1b[36m"
 
+_SUBSECTION = re.compile(r"^(  [A-Z][^:]*:)(.*)$")
+_FIREWALL_ROW = re.compile(r"^(    )(in|out|deny)(\s+.*)$")
+_SUMMARY_ROW = re.compile(r"^(\d+) errors?, (\d+) warnings?")
+
+
+@contextmanager
+def mode(choice: ColorMode) -> Iterator[None]:
+    """Temporarily force color *choice* (``auto``, ``always``, or ``never``)."""
+    token = _MODE.set(choice)
+    try:
+        yield
+    finally:
+        _MODE.reset(token)
+
 
 def enabled(stream: TextIO | None) -> bool:
     """Whether ANSI color should be emitted on *stream*."""
+    current = _MODE.get()
+    if current == "always":
+        return True
+    if current == "never":
+        return False
     if os.environ.get("NO_COLOR") or os.environ.get("TUNDRAVM_COLOR") == "0":
         return False
     if os.environ.get("TERM") == "dumb":
@@ -51,6 +80,10 @@ def red(text: str, *, color: bool) -> str:
     return _wrap(text, _BOLD, _RED, color=color)
 
 
+def plain_red(text: str, *, color: bool) -> str:
+    return _wrap(text, _RED, color=color)
+
+
 def green(text: str, *, color: bool) -> str:
     return _wrap(text, _GREEN, color=color)
 
@@ -75,7 +108,7 @@ def style_verdict(verdict: str, *, color: bool) -> str:
 
 
 def style_check_output(text: str, *, color: bool) -> str:
-    """Apply subtle severity colors to ``tundravm check`` text output."""
+    """Apply severity colors to ``tundravm check`` text output."""
     if not color:
         return text
     styled: list[str] = []
@@ -86,39 +119,118 @@ def style_check_output(text: str, *, color: bool) -> str:
             styled.append(yellow("warning", color=True) + line[len("warning") :])
         elif line.startswith("info "):
             styled.append(cyan("info", color=True) + line[len("info") :])
+        elif line.startswith("note:"):
+            styled.append(dim(line, color=True))
         elif line.startswith("    hint"):
             styled.append("    " + cyan("hint", color=True) + line[len("    hint") :])
         elif line.startswith("    at:"):
             styled.append(dim(line, color=True))
+        elif line == "no findings":
+            styled.append(green(line, color=True))
+        elif match := _SUMMARY_ROW.match(line):
+            errors, warnings = int(match.group(1)), int(match.group(2))
+            if errors:
+                styled.append(red(line, color=True))
+            elif warnings:
+                styled.append(yellow(line, color=True))
+            else:
+                styled.append(green(line, color=True))
         else:
             styled.append(line)
     return "\n".join(styled)
 
 
 def style_show_output(text: str, *, color: bool) -> str:
-    """Bold top-level section headers in ``tundravm show`` output."""
+    """Style headings, subsections, and firewall directions in ``tundravm show`` output."""
     if not color:
         return text
     lines = text.splitlines()
     if not lines:
         return text
     out = [bold(lines[0], color=True)]
-    for line in lines[1:]:
+    in_firewall = False
+    for index, line in enumerate(lines[1:], start=1):
+        if index == 1 and line and not line.startswith(" ") and not line.endswith(":"):
+            out.append(dim(line, color=True))
+            continue
         if line and not line.startswith(" ") and line.endswith(":"):
+            in_firewall = False
             out.append(bold(line, color=True))
+        elif sub := _SUBSECTION.match(line):
+            label, rest = sub.group(1), sub.group(2)
+            in_firewall = label.startswith("  Firewall")
+            out.append(f"  {cyan(label[2:], color=True)}{rest}")
+        elif in_firewall and (fw := _FIREWALL_ROW.match(line)):
+            indent, direction, rest = fw.group(1), fw.group(2), fw.group(3)
+            paint = {"in": green, "out": yellow, "deny": plain_red}[direction]
+            out.append(f"{indent}{paint(direction, color=True)}{rest}")
+        else:
+            if not line:
+                in_firewall = False
+            out.append(line)
+    return "\n".join(out)
+
+
+def _style_inline_diff(rest: str) -> str:
+    """Color inline ``+item`` / ``-item`` tokens on compact diff summary lines."""
+    parts: list[str] = []
+    for token in rest.split(" "):
+        if token.startswith("+") and len(token) > 1:
+            parts.append(green(token, color=True))
+        elif token.startswith("-") and len(token) > 1:
+            parts.append(plain_red(token, color=True))
+        else:
+            parts.append(token)
+    return " ".join(parts)
+
+
+def style_diff_output(text: str, *, color: bool) -> str:
+    """Style ``tundravm show --diff`` output with bold headings, green ``+``, red ``-``."""
+    if not color:
+        return text
+    lines = text.splitlines()
+    if not lines:
+        return text
+    head = lines[0]
+    if head.endswith(": no difference"):
+        prefix = head.removesuffix(": no difference")
+        out = [f"{bold(prefix, color=True)}{dim(': no difference', color=True)}"]
+    else:
+        out = [bold(head, color=True)]
+    for line in lines[1:]:
+        stripped = line.lstrip(" ")
+        indent = line[: len(line) - len(stripped)]
+        if stripped.startswith("+ "):
+            out.append(f"{indent}{green(stripped, color=True)}")
+        elif stripped.startswith("- "):
+            out.append(f"{indent}{plain_red(stripped, color=True)}")
+        elif line.startswith("base "):
+            out.append(yellow(line, color=True))
+        elif line and not line.startswith(" ") and line.endswith(":"):
+            out.append(bold(line, color=True))
+        elif sub := _SUBSECTION.match(line):
+            label, rest = sub.group(1), sub.group(2)
+            out.append(f"  {cyan(label[2:], color=True)}{_style_inline_diff(rest)}")
+        elif indent == "  " and stripped and stripped[0].isupper():
+            out.append(f"  {cyan(stripped, color=True)}")
         else:
             out.append(line)
     return "\n".join(out)
 
 
 __all__ = [
+    "COLOR_MODES",
+    "ColorMode",
     "bold",
     "cyan",
     "dim",
     "enabled",
     "green",
+    "mode",
+    "plain_red",
     "red",
     "style_check_output",
+    "style_diff_output",
     "style_show_output",
     "style_verdict",
     "yellow",

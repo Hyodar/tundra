@@ -358,3 +358,82 @@ def test_diff_says_a_profile_one_side_builds_in_one_line(project: Path, cli: Cli
     programs = [line for line in lines if " program " in line]
     assert [line.split()[0] for line in programs] == ["-", "+"]
     assert programs[0].endswith("old") and programs[1].endswith("new")
+
+
+def _git(repo: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        env={
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        },
+    )
+
+
+def test_show_diff_integrates_with_git_revisions(project: Path, cli: Cli) -> None:
+    """``show --diff`` compares git revisions against the working tree or each other."""
+    # Outside git, bare --diff refuses with an actionable hint.
+    outside = cli("show", "--diff")
+    assert outside.code == EXIT_ERROR and "not in a git repository" in outside.err
+
+    _git(project, "init", "-q")
+    _git(project, "add", "demo.py", "pyproject.toml")
+    _git(project, "commit", "-q", "-m", "initial")
+
+    # Clean working tree against HEAD: no difference.
+    clean = cli("show", "--diff")
+    assert clean.code == EXIT_OK, clean.err
+    assert clean.out == "HEAD:demo.py -> demo.py: no difference\n"
+
+    # Modify demo.py in the working tree (port 8080 -> 9090): bare --diff sees it.
+    v2 = STARTER.replace('"8080"', '"9090"').replace("TCP(8080)", "TCP(9090)")
+    (project / "demo.py").write_text(v2, encoding="utf-8")
+    dirty = cli("show", "--diff")
+    assert dirty.code == EXIT_OK, dirty.err
+    assert dirty.out.splitlines()[0] == "HEAD:demo.py -> demo.py"
+    assert "    - ports  TCP(8080)" in dirty.out and "    + ports  TCP(9090)" in dirty.out
+
+    # Commit v2, then make an uncommitted v3 (port 9090 -> 9191) to test all git forms.
+    _git(project, "commit", "-aq", "-m", "port 9090")
+    v3 = STARTER.replace('"8080"', '"9191"').replace("TCP(8080)", "TCP(9191)")
+    (project / "demo.py").write_text(v3, encoding="utf-8")
+
+    # 1-arg ref vs working tree, explicit subject + ref, REF:path, and range forms.
+    vs_prev = cli("show", "--diff", "HEAD~1")
+    assert vs_prev.code == EXIT_OK, vs_prev.err
+    assert vs_prev.out.splitlines()[0] == "HEAD~1:demo.py -> demo.py"
+    assert "    - ports  TCP(8080)" in vs_prev.out and "    + ports  TCP(9191)" in vs_prev.out
+
+    by_range = cli("show", "--diff", "HEAD~1..HEAD")
+    assert by_range.code == EXIT_OK, by_range.err
+    assert by_range.out.splitlines()[0] == "HEAD~1:demo.py -> HEAD:demo.py"
+    assert "    - ports  TCP(8080)" in by_range.out and "    + ports  TCP(9090)" in by_range.out
+
+    two_refs = cli("show", "--diff", "HEAD~1", "HEAD")
+    assert two_refs.code == EXIT_OK and two_refs.out == by_range.out
+
+    with_subject = cli("show", "demo.py", "--diff", "HEAD~1", "HEAD")
+    assert with_subject.code == EXIT_OK and with_subject.out == by_range.out
+
+    ref_and_file = cli("show", "--diff", "HEAD~1", "demo.py")
+    assert ref_and_file.code == EXIT_OK and ref_and_file.out == vs_prev.out
+
+    ref_path = cli("show", "--diff", "HEAD~1:demo.py", "demo.py")
+    assert ref_path.code == EXIT_OK and ref_path.out.splitlines()[0] == "HEAD~1:demo.py -> demo.py"
+
+    as_json = json.loads(cli("show", "--diff", "HEAD~1..HEAD", "--json").out)
+    assert as_json["diff"]["old"]["file"] == "HEAD~1:demo.py"
+    assert as_json["diff"]["new"]["file"] == "HEAD:demo.py"
+
+    bad_ref = cli("show", "--diff", "no-such-ref")
+    assert bad_ref.code == EXIT_ERROR and "could not be resolved" in bad_ref.err
+
+    too_many = cli("show", "--diff", "HEAD~1", "HEAD", "demo.py")
+    assert too_many.code == EXIT_ERROR and "at most two" in too_many.err

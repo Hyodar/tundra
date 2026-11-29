@@ -8,7 +8,7 @@ Generated from the `tundravm` argument parser by `uv run python -m tundravm._ref
 | [`check`](#tundravm-check) | Check the image: declarations, lint, lock drift, tree drift. |
 | [`lock`](#tundravm-lock) | Resolve or check the lock: snapshot, sources, toolchain. |
 | [`build`](#tundravm-build) | Build into an immutable build directory, with its manifest. |
-| [`show`](#tundravm-show) | Show the image as written and what it builds, or a build; --diff two of either. |
+| [`show`](#tundravm-show) | Show the image as written and what it builds, or a build; --diff revisions or builds. |
 | [`run`](#tundravm-run) | Run a build locally as a named instance; list\|status\|logs\|stop\|mode\|switch\|probe. |
 | [`dev`](#tundravm-dev) | Build the dev profile, boot it, probe it, follow its console; Ctrl-C stops it. |
 | [`deploy`](#tundravm-deploy) | Deploy a build to Azure or GCP; list\|status\|logs\|mode\|switch\|upgrade\|rollback. |
@@ -31,7 +31,7 @@ positional arguments:
   Author:
     new      Create a project: an image file, its tests, pyproject.toml.
     check    Check the image: declarations, lint, lock drift, tree drift.
-    show     Show the image as written and what it builds, or a build; --diff two of either.
+    show     Show the image as written and what it builds, or a build; --diff revisions or builds.
     convert  Turn an mkosi tree or systemd unit files into source.
 
   Build:
@@ -64,7 +64,7 @@ Shell completion: python -m tundravm.completion bash|zsh|fish.
 Create a project: an image file, its tests, pyproject.toml.
 
 ```text
-usage: tundravm new [-h] [--traceback] [--ci] NAME
+usage: tundravm new [-h] [--color WHEN] [--traceback] [--ci] NAME
 
 Write NAME/NAME.py, stage 1 of the guide's attested node (the boot: Debian from one
 snapshot, the TEE baseline, filtered egress and a dev profile), tests/test_NAME.py,
@@ -74,12 +74,13 @@ every push; a v* tag also rebuilds on a second runner (verify --rebuild), attest
 provenance and releases the image, manifest, measurements and SBOM.
 
 positional arguments:
-  NAME         Project directory and image name.
+  NAME          Project directory and image name.
 
 options:
-  -h, --help   show this help message and exit
-  --traceback  Raise errors with the Python traceback.
-  --ci         Also write .github/workflows/image.yml.
+  -h, --help    show this help message and exit
+  --color WHEN  Color output: auto, always, or never (default: auto).
+  --traceback   Raise errors with the Python traceback.
+  --ci          Also write .github/workflows/image.yml.
 ```
 
 ## tundravm check
@@ -87,8 +88,8 @@ options:
 Check the image: declarations, lint, lock drift, tree drift.
 
 ```text
-usage: tundravm check [-h] [--attr NAME] [--pythonpath DIR] [--json] [--traceback] [--profile P]
-                      [--tree DIR] [--explain CODE]
+usage: tundravm check [-h] [--attr NAME] [--pythonpath DIR] [--json] [--color WHEN] [--traceback]
+                      [--profile P] [--tree DIR] [--explain CODE]
                       [IMAGE]
 
 Everything short of a build: resolution and declaration errors, every lint rule,
@@ -105,6 +106,7 @@ positional arguments:
 options:
   -h, --help        show this help message and exit
   --json            Print a JSON report.
+  --color WHEN      Color output: auto, always, or never (default: auto).
   --traceback       Raise errors with the Python traceback.
   --profile P       Check this profile (repeatable; default: every profile).
   --tree DIR        A committed tree to compare.
@@ -122,7 +124,7 @@ loading the image file:
 Resolve or check the lock: snapshot, sources, toolchain.
 
 ```text
-usage: tundravm lock [-h] [--attr NAME] [--pythonpath DIR] [--json] [--traceback]
+usage: tundravm lock [-h] [--attr NAME] [--pythonpath DIR] [--json] [--color WHEN] [--traceback]
                      [--update [INPUT ...] | --check]
                      [IMAGE]
 
@@ -140,6 +142,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --json                Print a JSON report.
+  --color WHEN          Color output: auto, always, or never (default: auto).
   --traceback           Raise errors with the Python traceback.
   --update [INPUT ...]  Resolve these inputs again (no name: all of them).
   --check               Report drift; exit 1 when stale.
@@ -155,9 +158,9 @@ loading the image file:
 Build into an immutable build directory, with its manifest.
 
 ```text
-usage: tundravm build [-h] [--attr NAME] [--pythonpath DIR] [--traceback] [--profile P | --dev]
-                      [--target T[,T]] [--reproduce] [--tree-only DIR] [--offline] [--sign KEY]
-                      [--clean-cache] [-v]
+usage: tundravm build [-h] [--attr NAME] [--pythonpath DIR] [--color WHEN] [--traceback]
+                      [--profile P | --dev] [--target T[,T]] [--reproduce] [--tree-only DIR]
+                      [--offline] [--sign KEY] [--clean-cache] [-v]
                       [IMAGE]
 
 Build one profile into BUILD/<image>/production/<id>/ (development/ for a
@@ -174,6 +177,7 @@ positional arguments:
 
 options:
   -h, --help        show this help message and exit
+  --color WHEN      Color output: auto, always, or never (default: auto).
   --traceback       Raise errors with the Python traceback.
   --profile P       The profile (default: production).
   --dev             The dev profile (DevAccess): non-production, incremental.
@@ -196,12 +200,12 @@ loading the image file:
 
 ## tundravm show
 
-Show the image as written and what it builds, or a build; --diff two of either.
+Show the image as written and what it builds, or a build; --diff revisions or builds.
 
 ```text
-usage: tundravm show [-h] [--json] [--traceback]
-                     [--units | --tree | --measurements | --diff OLD NEW] [--files] [--profile P]
-                     [--dev] [--attr NAME]
+usage: tundravm show [-h] [--json] [--color WHEN] [--traceback]
+                     [--units | --tree | --measurements | --diff [REF ...]] [--files]
+                     [--profile P] [--dev] [--attr NAME]
                      [BUILD]
 
 Without BUILD: the image as its file wrote it (components with their keywords,
@@ -211,25 +215,27 @@ sources, files, units, firewall, build steps; a profile beyond the one it extend
 --json has the same sections and where each declaration came from. With BUILD (a
 build directory, an id prefix, `latest` or `latest-development`): the report
 `build` printed, the manifest's provenance, unchecked guarantees and boot probe
-checks. --units, --tree and --measurements narrow it. --diff OLD NEW prints the
-lines that differ: of two image files, section by section; of two builds, their
-packages, files, units, boot payload, measurements and policy coverage.
+checks. --units, --tree and --measurements narrow it. --diff prints the lines that
+differ: --diff alone compares git HEAD to the working tree; --diff REF compares REF
+to the working tree; --diff OLD..NEW or --diff OLD NEW compares two git revisions,
+two image files, or two builds.
 
 positional arguments:
-  BUILD           A build, or an image file.
+  BUILD             A build, or an image file.
 
 options:
-  -h, --help      show this help message and exit
-  --json          Print a JSON report.
-  --traceback     Raise errors with the Python traceback.
-  --units         The unit files.
-  --tree          The tree's files.
-  --measurements  The measurement records (a build).
-  --diff OLD NEW  Compare two image files or two builds.
-  --files         Include the full list of generated files in each profile.
-  --profile P     Profiles of the image (repeatable; default: all).
-  --dev           The image's dev profile (DevAccess), as build --dev.
-  --attr NAME     The image's name in its file.
+  -h, --help        show this help message and exit
+  --json            Print a JSON report.
+  --color WHEN      Color output: auto, always, or never (default: auto).
+  --traceback       Raise errors with the Python traceback.
+  --units           The unit files.
+  --tree            The tree's files.
+  --measurements    The measurement records (a build).
+  --diff [REF ...]  Compare git revisions ([OLD [NEW]], OLD..NEW), two image files, or two builds.
+  --files           Include the full list of generated files in each profile.
+  --profile P       Profiles of the image (repeatable; default: all).
+  --dev             The image's dev profile (DevAccess), as build --dev.
+  --attr NAME       The image's name in its file.
 ```
 
 ## tundravm run
@@ -237,8 +243,8 @@ options:
 Run a build locally as a named instance; list|status|logs|stop|mode|switch|probe.
 
 ```text
-usage: tundravm run [-h] [--json] [--traceback] [--mode {simulated,tdx}] [--dev] [--detach]
-                    [--probe] [--timeout SECONDS] [--memory MEMORY] [--cpus CPUS]
+usage: tundravm run [-h] [--json] [--color WHEN] [--traceback] [--mode {simulated,tdx}] [--dev]
+                    [--detach] [--probe] [--timeout SECONDS] [--memory MEMORY] [--cpus CPUS]
                     [BUILD|ACTION] [INSTANCE] [MODE]
 
 tundravm run [BUILD] --mode simulated|tdx [--dev] [--detach] [--probe]
@@ -272,6 +278,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --json                Print a JSON report.
+  --color WHEN          Color output: auto, always, or never (default: auto).
   --traceback           Raise errors with the Python traceback.
   --mode {simulated,tdx}
                         Security mode (required to start).
@@ -288,8 +295,8 @@ options:
 Build the dev profile, boot it, probe it, follow its console; Ctrl-C stops it.
 
 ```text
-usage: tundravm dev [-h] [--attr NAME] [--pythonpath DIR] [--traceback] [--mode {simulated,tdx}]
-                    [--no-follow]
+usage: tundravm dev [-h] [--attr NAME] [--pythonpath DIR] [--color WHEN] [--traceback]
+                    [--mode {simulated,tdx}] [--no-follow]
                     [IMAGE]
 
 The inner loop as one verb: `build --dev` (a missing lock written, changed Local
@@ -308,6 +315,7 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
+  --color WHEN          Color output: auto, always, or never (default: auto).
   --traceback           Raise errors with the Python traceback.
   --mode {simulated,tdx}
                         Security mode (default: simulated).
@@ -325,7 +333,7 @@ loading the image file:
 Deploy a build to Azure or GCP; list|status|logs|mode|switch|upgrade|rollback.
 
 ```text
-usage: tundravm deploy [-h] [--json] [--traceback] [--build BUILD]
+usage: tundravm deploy [-h] [--json] [--color WHEN] [--traceback] [--build BUILD]
                        [--volume NAME=create:SIZE|existing:ID] [--policy FILE] [--identity KEY]
                        [--validator ENDPOINT] [--plan]
                        azure|gcp|ACTION [ARG ...]
@@ -357,6 +365,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --json                Print a JSON report.
+  --color WHEN          Color output: auto, always, or never (default: auto).
   --traceback           Raise errors with the Python traceback.
   --build BUILD         The build to deploy (required).
   --volume NAME=create:SIZE|existing:ID
@@ -372,8 +381,9 @@ options:
 Verify an instance's evidence against a policy; delivers nothing.
 
 ```text
-usage: tundravm attest [-h] [--json] [--traceback] --policy FILE [--tls PORT] [--output REPORT]
-                       [--identity KEY] [--issuer ENDPOINT] [--validator ENDPOINT]
+usage: tundravm attest [-h] [--json] [--color WHEN] [--traceback] --policy FILE [--tls PORT]
+                       [--output REPORT] [--identity KEY] [--issuer ENDPOINT]
+                       [--validator ENDPOINT]
                        [INSTANCE]
 
 Ask the instance's attested endpoint (:8745) for evidence bound to a fresh nonce and
@@ -400,6 +410,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --json                Print a JSON report.
+  --color WHEN          Color output: auto, always, or never (default: auto).
   --traceback           Raise errors with the Python traceback.
   --policy FILE         The verifier policy.
   --tls PORT            An AttestedTLS port: check the certificate it presents against the
@@ -416,7 +427,7 @@ options:
 Deliver secrets (including volume keys) or rotate volume ownership after attestation.
 
 ```text
-usage: tundravm secrets [-h] [--traceback] deliver|rotate ...
+usage: tundravm secrets [-h] [--color WHEN] [--traceback] deliver|rotate ...
 
 tundravm secrets deliver INSTANCE [--policy FILE] NAME=@FILE...
     verify again (with --policy FILE or the policy of the last `attest`), then write
@@ -439,6 +450,7 @@ positional arguments:
 
 options:
   -h, --help      show this help message and exit
+  --color WHEN    Color output: auto, always, or never (default: auto).
   --traceback     Raise errors with the Python traceback.
 ```
 
@@ -447,7 +459,8 @@ options:
 Deliver NAME=@FILE credentials (including volume keys).
 
 ```text
-usage: tundravm secrets deliver [-h] [--traceback] [--policy FILE] [--validator ENDPOINT]
+usage: tundravm secrets deliver [-h] [--color WHEN] [--traceback] [--policy FILE]
+                                [--validator ENDPOINT]
                                 INSTANCE NAME=@FILE [NAME=@FILE ...]
 
 Deliver NAME=@FILE credentials (including volume keys). Channel: attested endpoint: a TLS session
@@ -459,6 +472,7 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
+  --color WHEN          Color output: auto, always, or never (default: auto).
   --traceback           Raise errors with the Python traceback.
   --policy FILE         The verifier policy (defaults to the policy of the last `attest`).
   --validator ENDPOINT  A tdxs validator.
@@ -469,7 +483,9 @@ options:
 Hand operator-owned encrypted volumes to another SSH key.
 
 ```text
-usage: tundravm secrets rotate [-h] [--traceback] --identity KEY [--validator ENDPOINT] INSTANCE
+usage: tundravm secrets rotate [-h] [--color WHEN] [--traceback] --identity KEY
+                               [--validator ENDPOINT]
+                               INSTANCE
 
 Hand operator-owned encrypted volumes to another SSH key. Channel: attested endpoint: a TLS
 session whose key the quote binds.
@@ -479,6 +495,7 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
+  --color WHEN          Color output: auto, always, or never (default: auto).
   --traceback           Raise errors with the Python traceback.
   --identity KEY        The new owner's SSH private key (KEY.pub beside it).
   --validator ENDPOINT  A tdxs validator.
@@ -489,8 +506,8 @@ options:
 Check a build directory against its manifest.
 
 ```text
-usage: tundravm verify [-h] [--json] [--traceback] [--require-signature] [--allowed-signers FILE]
-                       [--rebuild] [--attr NAME] [--pythonpath DIR]
+usage: tundravm verify [-h] [--json] [--color WHEN] [--traceback] [--require-signature]
+                       [--allowed-signers FILE] [--rebuild] [--attr NAME] [--pythonpath DIR]
                        BUILD
 
 Offline: the manifest is canonical and its id is its digest and the directory's
@@ -507,6 +524,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --json                Print a JSON report.
+  --color WHEN          Color output: auto, always, or never (default: auto).
   --traceback           Raise errors with the Python traceback.
   --require-signature   Fail without a valid signature.
   --allowed-signers FILE
@@ -521,7 +539,9 @@ options:
 Turn an mkosi tree or systemd unit files into source.
 
 ```text
-usage: tundravm convert [-h] [--json] [--traceback] --from {mkosi,systemd} [--allow-scripts] PATH
+usage: tundravm convert [-h] [--json] [--color WHEN] [--traceback] --from {mkosi,systemd}
+                        [--allow-scripts]
+                        PATH
 
 --from systemd: unit files (a file, or a directory) as an Image file, one Service per
 service with its drop-ins, timer or socket; where a unit differs from what the image
@@ -539,6 +559,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --json                Print a JSON report.
+  --color WHEN          Color output: auto, always, or never (default: auto).
   --traceback           Raise errors with the Python traceback.
   --from {mkosi,systemd}
                         What PATH is.
@@ -550,7 +571,7 @@ options:
 Report what this host can build, run, deploy and verify.
 
 ```text
-usage: tundravm doctor [-h] [--attr NAME] [--pythonpath DIR] [--json] [--traceback]
+usage: tundravm doctor [-h] [--attr NAME] [--pythonpath DIR] [--json] [--color WHEN] [--traceback]
                        [--for {build,run,tdx,azure,gcp}]
                        [IMAGE]
 
@@ -567,6 +588,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --json                Print a JSON report.
+  --color WHEN          Color output: auto, always, or never (default: auto).
   --traceback           Raise errors with the Python traceback.
   --for {build,run,tdx,azure,gcp}
                         One capability.
@@ -582,7 +604,8 @@ loading the image file:
 Log in to an instance as its image's login, with the host key attest pinned.
 
 ```text
-usage: tundravm ssh [-h] [--traceback] [--login NAME] [--identity KEY] [--print] [INSTANCE] ...
+usage: tundravm ssh [-h] [--color WHEN] [--traceback] [--login NAME] [--identity KEY] [--print]
+                    [INSTANCE] ...
 
 tundravm ssh INSTANCE [--login NAME] [--identity KEY] [--print] [COMMAND ...]
 
@@ -603,6 +626,7 @@ positional arguments:
 
 options:
   -h, --help      show this help message and exit
+  --color WHEN    Color output: auto, always, or never (default: auto).
   --traceback     Raise errors with the Python traceback.
   --login NAME    The account (default: the one Login; root on a development build).
   --identity KEY  The SSH key (default: the one `attest --identity` recorded).
@@ -614,7 +638,8 @@ options:
 Reclaim disk space from stopped instances, older builds and caches.
 
 ```text
-usage: tundravm clean [-h] [--json] [--traceback] [-n] [--keep N] [--workspaces] [--cache] [--all]
+usage: tundravm clean [-h] [--json] [--color WHEN] [--traceback] [-n] [--keep N] [--workspaces]
+                      [--cache] [--all]
 
 Remove stopped local instances under .tundravm/instances and older build directories
 under build/ while keeping the latest production and development build of each image
@@ -625,6 +650,7 @@ under build/ while keeping the latest production and development build of each i
 options:
   -h, --help     show this help message and exit
   --json         Print a JSON report.
+  --color WHEN   Color output: auto, always, or never (default: auto).
   --traceback    Raise errors with the Python traceback.
   -n, --dry-run  Report what would be removed and how much space it frees; delete nothing.
   --keep N       Newest builds to keep per image and profile kind (default: 1).

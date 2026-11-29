@@ -11,22 +11,36 @@
 
 <br>
 
-**tundravm** compiles a Python `Image` definition into a reproducible `mkosi` 27.1 tree for Intel TDX VMs, and provides a CLI to inspect, test, build, deploy, and operate the resulting images.
+**tundravm** compiles a Python `Image` definition into a reproducible `mkosi` 27.1 tree for Intel TDX VMs, and ships a CLI to inspect, diff, test, build, deploy, and attest the resulting images.
 
 ## Quickstart
 
 Requires Debian 13 or Ubuntu 24.04 (`lima` backend on macOS).
 
-```console
-$ sudo apt install debian-archive-keyring qemu-system-x86 ovmf
-$ uv tool install git+https://github.com/Hyodar/tundra@master
-$ tundravm doctor
-$ tundravm new my-image && cd my-image
+```sh
+sudo apt install debian-archive-keyring qemu-system-x86 ovmf
+uv tool install git+https://github.com/Hyodar/tundra@master
+```
+
+Check what this host can build, run, deploy, and verify (pass `--color always|never|auto` on any command to control ANSI output):
+
+```sh
+tundravm doctor
+```
+
+<p>
+  <img src="docs/cli-doctor.svg" alt="tundravm doctor --color always" width="820"/>
+</p>
+
+Scaffold a new project (`image.py`, `pyproject.toml`, tests):
+
+```sh
+tundravm new demo && cd demo
 ```
 
 ## Define an image
 
-`image.py` declares packages, files, services, volumes, secrets, and ingress:
+An image file declares packages, files, services, volumes, secrets, and ingress in one `Image`:
 
 ```python
 from tundravm import AttestedTLS, DevAccess, File, Image, Secret, Service, TcpProbe, Volume
@@ -52,74 +66,60 @@ image = Image(
 )
 ```
 
-## Inspect and check
+## Inspect and diff
 
-Inspect the resolved image, check lint rules, diff two revisions (or two builds), or emit the standalone `mkosi/` tree:
+`show` resolves the image without running `mkosi`, printing its services, kernel command line, nftables rules, and control plane:
 
-```console
-$ tundravm show image.py --profile production
-$ tundravm show --diff old.py new.py
-$ tundravm check image.py --tree mkosi
-$ tundravm build --tree-only mkosi
+```sh
+tundravm show --profile production
 ```
 
-`tundravm show` prints the resolved services, packages, units, firewall rules, and control plane:
+<p>
+  <img src="docs/cli-show.svg" alt="tundravm show --profile production --color always" width="820"/>
+</p>
 
-```text
-Services (1):
-  app
-    hardening    static
-    volume       /persistent/data/app on Volume.encrypted("data", key=Secret("data-key"))
-    credentials  Secret("api-token")
-    probe        yes, TcpProbe(8080)
+`show --diff` integrates with git to compare OS-level changes across commits (`--diff` defaults to `HEAD` vs working tree; also accepts `REF`, `OLD..NEW`, two image files, or two builds):
 
-Firewall (9):
-  in    22/tcp                                                         dropbear.service
-  in    443/tcp                                                        attested-tls-443.service
-  in    8745/tcp                                                       attested-endpoint
-  out   123/udp, time.cloudflare.com:4460/tcp, nts.netnod.se:4460/tcp  chrony.service
-  out   1.1.1.1:853/tcp, 1.0.0.1:853/tcp                               systemd-resolved.service
+```sh
+tundravm show --diff HEAD --profile production
+```
 
-Control plane (3):
-  endpoint          8745/tcp, TLS bound to the quote
-  secret data-key   the operator, over the endpoint
-  secret api-token  the operator, over the endpoint
+<p>
+  <img src="docs/cli-diff.svg" alt="tundravm show --diff HEAD --profile production --color always" width="820"/>
+</p>
+
+Validate lint rules and drift against a committed `mkosi/` tree (generated with `tundravm build --tree-only mkosi`):
+
+```sh
+tundravm check --tree mkosi
 ```
 
 ## Run locally
 
-`dev` builds the `dev` profile, boots it under QEMU, runs the in-guest boot probe, and streams the console:
+`dev` builds the `dev` profile, boots it under QEMU, runs the in-guest boot probe, and streams the serial console:
 
-```console
-$ tundravm dev
-$ tundravm run status
-$ tundravm run probe
-$ tundravm run logs
+```sh
+tundravm dev
 ```
 
-## Lock, build, and verify
+## Build and deploy
 
-`lock` pins the Debian snapshot, source commits/digests, and Go/Rust/.NET toolchains into `build/tundravm.lock`. `build` writes disk artifacts (`qemu.raw`, `gcp.tar.gz`, `azure.vhd`), `measurements.json` (predicted MRTD and RTMR0–2), `manifest.json`, and `sbom.spdx.json` under `build/demo/`:
+Pin the Debian snapshot, sources, and toolchains, then build immutable artifacts (`qemu.raw`, `gcp.tar.gz`, `azure.vhd`), predicted TDX measurements (`measurements.json`), and an SPDX SBOM:
 
-```console
-$ tundravm lock
-$ tundravm build --target gcp
-$ tundravm verify build/demo/latest-production --rebuild
+```sh
+tundravm lock
+tundravm build --target gcp
 ```
 
-## Deploy, attest, and operate
+Deploy to GCP or Azure (add `--plan` to dry-run cloud CLI calls), then verify attestation and deliver volume keys and secrets over the quote-bound TLS session:
 
-Use `--plan` to preview cloud CLI calls before deploying. After boot, attest the instance (optionally checking an `AttestedTLS` listener with `--tls`), deliver volume keys and secrets over the bound TLS session, connect over SSH, or upgrade/roll back by replacing the VM and moving its disks:
-
-```console
-$ tundravm deploy gcp --build latest --volume data=create:100GiB --plan
-$ tundravm deploy gcp --build latest --volume data=create:100GiB
-$ tundravm attest demo-1 --policy build/demo/latest-production/measurements.json --tls 443
-$ tundravm secrets deliver demo-1 data-key=@data-key api-token=@token
-$ tundravm ssh demo-1
-$ tundravm deploy upgrade demo-1 --build latest --policy policies/new.json data-key=@data-key api-token=@token
-$ tundravm deploy rollback demo-2 --policy policies/old.json data-key=@data-key api-token=@token
+```sh
+tundravm deploy gcp --build latest --volume data=create:100GiB
+tundravm attest demo-1 --policy build/demo/latest-production/measurements.json --tls 443
+tundravm secrets deliver demo-1 data-key=@data-key api-token=@token
 ```
+
+See the [Cookbook](docs/howto.md) and [CLI reference](docs/reference/cli.md) for `verify --rebuild`, `run`, `ssh`, and `deploy upgrade` / `rollback`.
 
 ## Documentation
 
@@ -135,7 +135,7 @@ See [`examples/attested-node`](examples/attested-node/) and [`examples/flashbox`
 
 ## Contributing
 
-```console
-$ uv sync
-$ uv run ruff check . && uv run mypy . && uv run pytest -q -m "not integration"
+```sh
+uv sync
+uv run ruff check . && uv run mypy . && uv run pytest -q -m "not integration"
 ```

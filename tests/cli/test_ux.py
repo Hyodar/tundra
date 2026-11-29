@@ -233,3 +233,36 @@ def test_clean_dry_run_and_apply_keep_latest_and_running_instances(
     assert plan.total_bytes == 512
     clean.apply_clean(plan)
     assert not fake_cache.exists()
+
+
+def test_color_flag_controls_ansi_on_show_diff_check_and_doctor(
+    project: Path, cli: Cli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NO_COLOR", "1")
+    colored_show = cli("show", "demo.py", "--profile", "production", "--color", "always")
+    assert colored_show.code == EXIT_OK
+    assert "\x1b[1m" in colored_show.out and "\x1b[36m" in colored_show.out
+    assert "\x1b[32min\x1b[0m" in colored_show.out
+
+    top_color = cli("--color", "always", "check", "demo.py")
+    assert top_color.code == EXIT_OK
+    assert "\x1b[" in top_color.out
+
+    never = cli("show", "demo.py", "--profile", "production", "--color", "never")
+    assert never.code == EXIT_OK and "\x1b[" not in never.out
+
+    # --json never emits ANSI escapes even when --color always is passed.
+    as_json = cli("show", "demo.py", "--color", "always", "--json")
+    assert as_json.code == EXIT_OK and "\x1b[" not in as_json.out
+    assert json.loads(as_json.out)["schema"] == "tundravm.show/1"
+
+    changed = (project / "demo.py").read_text(encoding="utf-8").replace("8080", "9090")
+    (project / "next.py").write_text(changed, encoding="utf-8")
+    diff = cli("show", "--diff", "demo.py", "next.py", "--color", "always")
+    assert diff.code == EXIT_OK
+    assert "\x1b[31m- " in diff.out and "\x1b[32m+ " in diff.out
+
+    doc = cli("doctor", "--color", "always")
+    assert "\x1b[1mBuild\x1b[0m" in doc.out and "\x1b[1mVerify\x1b[0m" in doc.out
+    doc_plain = cli("doctor", "--color", "never")
+    assert "\x1b[" not in doc_plain.out

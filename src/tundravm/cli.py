@@ -38,7 +38,18 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Literal, TextIO, cast
 
-from . import __version__, _ssh, _style, bootstrap, builds, clean, deployments, instances, show
+from . import (
+    __version__,
+    _git,
+    _ssh,
+    _style,
+    bootstrap,
+    builds,
+    clean,
+    deployments,
+    instances,
+    show,
+)
 from . import manifest as mf
 from . import templates as scaffold
 from ._image._lower import component_classes
@@ -239,30 +250,36 @@ def main(
     args = _parse(parser, tokens)
     args.runner = runner
     handler: Callable[[argparse.Namespace, TextIO], int] = args.handler
-    try:
-        with given_image(getattr(args, "image", None)):
-            code = handler(args, out)
-        out.flush()
-        return code
-    except TdxError as exc:
-        if getattr(args, "traceback", False):
-            raise
-        return report_error(exc, json_line=getattr(args, "json", False) is True)
-    except KeyboardInterrupt:
-        print("interrupted", file=sys.stderr)
-        return 130
-    except BrokenPipeError:
-        _silence_stdout()
-        return EXIT_BROKEN_PIPE
-    except Exception as exc:
-        if getattr(args, "traceback", False):
-            raise
-        print(
-            f"error: tundravm failed: {type(exc).__name__}: {exc}\n"
-            "fix: Run it again with --traceback, and report what it prints.",
-            file=sys.stderr,
-        )
-        return EXIT_ERROR
+    color_mode: _style.ColorMode = (
+        "never"
+        if getattr(args, "json", False) is True
+        else (getattr(args, "color", None) or getattr(args, "_top_color", None) or "auto")
+    )
+    with _style.mode(color_mode):
+        try:
+            with given_image(getattr(args, "image", None)):
+                code = handler(args, out)
+            out.flush()
+            return code
+        except TdxError as exc:
+            if getattr(args, "traceback", False):
+                raise
+            return report_error(exc, json_line=getattr(args, "json", False) is True)
+        except KeyboardInterrupt:
+            print("interrupted", file=sys.stderr)
+            return 130
+        except BrokenPipeError:
+            _silence_stdout()
+            return EXIT_BROKEN_PIPE
+        except Exception as exc:
+            if getattr(args, "traceback", False):
+                raise
+            print(
+                f"error: tundravm failed: {type(exc).__name__}: {exc}\n"
+                "fix: Run it again with --traceback, and report what it prints.",
+                file=sys.stderr,
+            )
+            return EXIT_ERROR
 
 
 def _silence_stdout() -> None:
@@ -340,7 +357,7 @@ def _split_ssh_remote(tokens: list[str]) -> tuple[list[str], list[str] | None]:
         return tokens, None
     rest = tokens[1:]
     # Options belonging to `tundravm ssh` itself (some take a value).
-    valued = {"--login", "--identity"}
+    valued = {"--login", "--identity", "--color"}
     flags = {"--print", "--traceback"}
     seen_instance = False
     i = 0
@@ -465,8 +482,22 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=_GroupedHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--color",
+        dest="_top_color",
+        choices=_style.COLOR_MODES,
+        default=None,
+        help=argparse.SUPPRESS,
+    )
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--color",
+        choices=_style.COLOR_MODES,
+        default=None,
+        metavar="WHEN",
+        help="Color output: auto, always, or never (default: auto).",
+    )
     common.add_argument(
         "--traceback", action="store_true", help="Raise errors with the Python traceback."
     )
@@ -646,7 +677,7 @@ def build_parser() -> argparse.ArgumentParser:
     show_cmd = command(
         "show",
         _cmd_show,
-        "Show the image as written and what it builds, or a build; --diff two of either.",
+        "Show the image as written and what it builds, or a build; --diff revisions or builds.",
         "Without BUILD: the image as its file wrote it (components with their keywords,\n"
         "services with their program, source, ports, hardening, volume, credentials and\n"
         "probe, profiles with what each changes), then what each profile builds: packages,\n"
@@ -654,9 +685,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--json has the same sections and where each declaration came from. With BUILD (a\n"
         "build directory, an id prefix, `latest` or `latest-development`): the report\n"
         "`build` printed, the manifest's provenance, unchecked guarantees and boot probe\n"
-        "checks. --units, --tree and --measurements narrow it. --diff OLD NEW prints the\n"
-        "lines that differ: of two image files, section by section; of two builds, their\n"
-        "packages, files, units, boot payload, measurements and policy coverage.",
+        "checks. --units, --tree and --measurements narrow it. --diff prints the lines that\n"
+        "differ: --diff alone compares git HEAD to the working tree; --diff REF compares REF\n"
+        "to the working tree; --diff OLD..NEW or --diff OLD NEW compares two git revisions,\n"
+        "two image files, or two builds.",
         as_json,
     )
     show_cmd.add_argument(
@@ -670,10 +702,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     part.add_argument(
         "--diff",
-        nargs=2,
+        nargs="*",
         default=None,
-        metavar=("OLD", "NEW"),
-        help="Compare two image files or two builds.",
+        metavar="REF",
+        help="Compare git revisions ([OLD [NEW]], OLD..NEW), two image files, or two builds.",
     )
     show_cmd.add_argument(
         "--files",
@@ -1309,7 +1341,7 @@ def _cmd_check(args: argparse.Namespace, out: TextIO) -> int:
         print(_style.green(f"tree {args.tree} is up to date", color=color), file=out)
     declared = component_rules(component_classes(loaded.recipe))
     if not annotate and (explained := explain_command(diagnostics, declared, image=args.image)):
-        print(explained, file=out)
+        print(_style.dim(explained, color=color), file=out)
     return EXIT_FAILURE if bad else EXIT_OK
 
 
@@ -1597,40 +1629,205 @@ def _cmd_show(args: argparse.Namespace, out: TextIO) -> int:
             file=out,
         )
     else:
+        rendered = show.render_build(build)
         print(
             json_report("show", show.build_report(build))
             if args.json
-            else show.render_build(build),
+            else _style.style_show_output(rendered, color=_style.enabled(out)),
             file=out,
         )
     return EXIT_OK
 
 
-def _show_diff(args: argparse.Namespace, out: TextIO) -> int:
-    """``--diff OLD NEW``: two image files, section by section, or two builds."""
-    images = [_is_image(ref) for ref in args.diff]
-    if all(images):
-        old, new = (_image_report(args, Path(ref))[0] for ref in args.diff)
-        diff = show.diff_images(old, new)
-        text = show.render_image_diff(diff)
-    elif any(images):
+def _diff_target_image(args: argparse.Namespace) -> Path:
+    """Resolve the image file a git-backed ``show --diff`` operates on."""
+    if args.subject is not None:
+        if not _is_image(args.subject):
+            raise ValidationError(
+                f"{args.subject!r} is not an image file.",
+                hint="Pass an existing .py image file before `--diff`, e.g. "
+                "`tundravm show image.py --diff HEAD~1`.",
+            )
+        return Path(args.subject)
+    found = settings(None)
+    if found.image is None:
         raise ValidationError(
-            "--diff compares two image files or two builds, not one of each.",
-            hint="Build the image (`tundravm build`), then compare the two builds.",
+            "No image file found for `--diff`.",
+            hint="Pass the image file before `--diff` (`tundravm show image.py --diff HEAD~1`) "
+            "or configure [tool.tundravm] image in pyproject.toml.",
         )
-    elif args.dev or args.profile:
+    return found.image
+
+
+def _is_git_ref(ref: str, root: Path | None) -> bool:
+    """Whether *ref* names a git revision or ``REF:path.py`` in *root* (and not a build name)."""
+    if root is None:
+        return False
+    if (pair := _git.split_ref_path(ref)) is not None:
+        return _git.resolve_commit(root, pair[0]) is not None
+    if ref in ("latest", "latest-development") or Path(ref).exists():
+        return False
+    return _git.resolve_commit(root, ref) is not None
+
+
+def _git_image_report(
+    args: argparse.Namespace,
+    root: Path,
+    spec: str,
+    default_image: Path,
+) -> dict[str, object]:
+    """Load an image report from git revision *spec* (``REF`` or ``REF:path.py``)."""
+    pair = _git.split_ref_path(spec)
+    if pair is not None:
+        ref, rel_str = pair
+        rel = Path(rel_str)
+        label = spec
+    else:
+        ref = spec
+        try:
+            rel = default_image.resolve().relative_to(root)
+        except ValueError as exc:
+            raise ValidationError(
+                f"Image file {default_image} is outside git repository {root}.",
+                hint="Run from inside the repository or pass two image file paths to `--diff`.",
+            ) from exc
+        label = f"{ref}:{show._shown(default_image)}"
+    with _git.checkout_image(root, ref, rel) as extracted:
+        report = _image_report(args, extracted)[0]
+    report["file"] = label
+    return report
+
+
+def _expand_diff_range(spec: str, root: Path | None) -> list[str] | None:
+    """Split git range syntax ``OLD..NEW`` or ``OLD...NEW`` into two revisions."""
+    if "..." in spec:
+        left, _, right = spec.partition("...")
+        left_ref = left or "HEAD"
+        right_ref = right or "HEAD"
+        if root is None:
+            raise ValidationError(
+                f"Cannot resolve git range {spec!r} outside a git repository.",
+                hint="Run inside a git repository, or compare two image files or builds.",
+            )
+        base = _git.merge_base(root, left_ref, right_ref)
+        if base is None:
+            raise ValidationError(
+                f"Could not find a merge-base for git range {spec!r}.",
+                hint="Check both revisions exist, or use `OLD..NEW` to compare them directly.",
+            )
+        return [base, right_ref]
+    if ".." in spec:
+        left, _, right = spec.partition("..")
+        return [left or "HEAD", right or "HEAD"]
+    return None
+
+
+def _require_git_root(path: Path, message: str) -> Path:
+    root = _git.repo_root(path)
+    if root is None:
+        raise ValidationError(
+            message,
+            hint="Pass two image files or two builds: `tundravm show --diff OLD NEW`.",
+        )
+    return root
+
+
+def _diff_against_working_tree(
+    args: argparse.Namespace, ref: str, *, bare: bool
+) -> tuple[dict[str, object], str]:
+    target = _diff_target_image(args)
+    reason = (
+        "`tundravm show --diff` with no arguments compares git HEAD to the working tree, "
+        "but this directory is not in a git repository."
+        if bare
+        else f"Cannot compare git revision {ref!r} outside a git repository."
+    )
+    root = _require_git_root(target, reason)
+    old = _git_image_report(args, root, ref, target)
+    new = _image_report(args, target)[0]
+    diff = show.diff_images(old, new)
+    return diff, show.render_image_diff(diff)
+
+
+def _diff_two(
+    args: argparse.Namespace, left_ref: str, right_ref: str
+) -> tuple[dict[str, object], str]:
+    left_img, right_img = _is_image(left_ref), _is_image(right_ref)
+    if left_img and right_img:
+        old, new = (_image_report(args, Path(ref))[0] for ref in (left_ref, right_ref))
+        diff = show.diff_images(old, new)
+        return diff, show.render_image_diff(diff)
+    if left_img or right_img:
+        img_path = Path(left_ref if left_img else right_ref)
+        other = right_ref if left_img else left_ref
+        root = _git.repo_root(img_path)
+        if not _is_git_ref(other, root):
+            raise ValidationError(
+                "--diff compares two image files or two builds, not one of each.",
+                hint="Build the image (`tundravm build`), then compare the two builds.",
+            )
+        assert root is not None
+        loaded_img = _image_report(args, img_path)[0]
+        loaded_git = _git_image_report(args, root, other, img_path)
+        old, new = (loaded_img, loaded_git) if left_img else (loaded_git, loaded_img)
+        diff = show.diff_images(old, new)
+        return diff, show.render_image_diff(diff)
+    probe_root = _git.repo_root(Path(args.subject) if args.subject else Path.cwd())
+    if args.subject is not None or (
+        _is_git_ref(left_ref, probe_root) and _is_git_ref(right_ref, probe_root)
+    ):
+        target = _diff_target_image(args)
+        git_root = _require_git_root(
+            target, "Cannot compare git revisions outside a git repository."
+        )
+        old = _git_image_report(args, git_root, left_ref, target)
+        new = _git_image_report(args, git_root, right_ref, target)
+        diff = show.diff_images(old, new)
+        return diff, show.render_image_diff(diff)
+    if args.dev or args.profile:
         raise ValidationError(
             "--dev and --profile select profiles of image files; a build is one profile.",
             hint="Drop them, or name the builds: `latest` and `latest-development`.",
         )
-    else:
-        found = settings(None)
-        old_build, new_build = (
-            builds.resolve(ref, root=found.build, image=None) for ref in args.diff
+    found = settings(None)
+    old_build, new_build = (
+        builds.resolve(ref, root=found.build, image=None) for ref in (left_ref, right_ref)
+    )
+    diff = show.diff_builds(old_build, new_build)
+    return diff, show.render_diff(diff)
+
+
+def _show_diff(args: argparse.Namespace, out: TextIO) -> int:
+    """``--diff [OLD [NEW]]``: git revisions, two image files, or two builds."""
+    raw = list(args.diff)
+    if len(raw) > 2:
+        raise ValidationError(
+            "--diff takes at most two references: [OLD [NEW]].",
+            hint="Use `tundravm show --diff [REF]`, `--diff OLD..NEW`, or `--diff OLD NEW`.",
         )
-        diff = show.diff_builds(old_build, new_build)
-        text = show.render_diff(diff)
-    print(json_report("show", {"diff": diff}) if args.json else text, file=out)
+    if len(raw) == 1 and ".." in raw[0]:
+        target = _diff_target_image(args)
+        expanded = _expand_diff_range(raw[0], _git.repo_root(target))
+        assert expanded is not None
+        raw = expanded
+    if not raw:
+        diff, text = _diff_against_working_tree(args, "HEAD", bare=True)
+    elif len(raw) == 1:
+        if _is_image(raw[0]):
+            raise ValidationError(
+                f"--diff with one image file ({raw[0]}) needs a second file or git revision.",
+                hint=f"Use `tundravm show {raw[0]} --diff HEAD` or "
+                f"`tundravm show --diff OLD.py {raw[0]}`.",
+            )
+        diff, text = _diff_against_working_tree(args, raw[0], bare=False)
+    else:
+        diff, text = _diff_two(args, raw[0], raw[1])
+    rendered = (
+        json_report("show", {"diff": diff})
+        if args.json
+        else _style.style_diff_output(text, color=_style.enabled(out))
+    )
+    print(rendered, file=out)
     return EXIT_OK
 
 

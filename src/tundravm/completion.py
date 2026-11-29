@@ -96,7 +96,7 @@ def verbs_of(parser: argparse.ArgumentParser) -> tuple[Verb, ...]:
 
 
 def _actions(parser: argparse.ArgumentParser) -> tuple[Arg, ...]:
-    """A verb's own subcommands (``secrets deliver|unlock``) as its first positional."""
+    """A verb's own subcommands (``secrets deliver|rotate``) as its first positional."""
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
             return (Arg((), "action", "", 1, "choice", tuple(action.choices)),)
