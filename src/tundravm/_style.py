@@ -30,6 +30,11 @@ _CYAN = "\x1b[36m"
 _SUBSECTION = re.compile(r"^(  [A-Z][^:]*:)(.*)$")
 _FIREWALL_ROW = re.compile(r"^(    )(in|out|deny)(\s+.*)$")
 _SUMMARY_ROW = re.compile(r"^(\d+) errors?, (\d+) warnings?")
+_BUILT_INTO = re.compile(r"^Built into (\S+)(?:, beyond (\S+))?:$")
+_BUILD_HEAD = re.compile(r"^(build \S+  \S+ )(\S+)( \(\w+\))$")
+_PROFILE_ROW = re.compile(r"^([+-] profile )(\S+)(.*)$")
+_MEASURED_HEAD = re.compile(r"^(\S+/\S+  \S+  )(\w+)$")
+_REGISTER_ROW = re.compile(r"^  ([A-Z][A-Z0-9]*)(\s+)(.*)$")
 
 
 @contextmanager
@@ -96,6 +101,23 @@ def cyan(text: str, *, color: bool) -> str:
     return _wrap(text, _CYAN, color=color)
 
 
+def profile(text: str, *, color: bool) -> str:
+    """A profile name wherever output names one: bold yellow."""
+    return _wrap(text, _BOLD, _YELLOW, color=color)
+
+
+def _built_into(line: str) -> str | None:
+    """A ``Built into <profile>[, beyond <parent>]:`` heading, its profile names styled."""
+    found = _BUILT_INTO.match(line)
+    if not found:
+        return None
+    name, parent = found.group(1), found.group(2)
+    beyond = "" if parent is None else bold(", beyond ", color=True) + profile(parent, color=True)
+    return (
+        bold("Built into ", color=True) + profile(name, color=True) + beyond + bold(":", color=True)
+    )
+
+
 def style_verdict(verdict: str, *, color: bool) -> str:
     """Color a ``doctor`` verdict word."""
     if verdict == "ready":
@@ -147,15 +169,26 @@ def style_show_output(text: str, *, color: bool) -> str:
     lines = text.splitlines()
     if not lines:
         return text
-    out = [bold(lines[0], color=True)]
-    in_firewall = False
+    if head := _BUILD_HEAD.match(lines[0]):
+        out = [
+            bold(head.group(1), color=True)
+            + profile(head.group(2), color=True)
+            + bold(head.group(3), color=True)
+        ]
+    else:
+        out = [bold(lines[0], color=True)]
+    in_firewall = in_profiles = False
     for index, line in enumerate(lines[1:], start=1):
         if index == 1 and line and not line.startswith(" ") and not line.endswith(":"):
             out.append(dim(line, color=True))
             continue
         if line and not line.startswith(" ") and line.endswith(":"):
             in_firewall = False
-            out.append(bold(line, color=True))
+            in_profiles = line.startswith("Profiles")
+            out.append(_built_into(line) or bold(line, color=True))
+        elif in_profiles and line.startswith("  ") and not line.startswith("   "):
+            name, _, rest = line[2:].partition(" ")
+            out.append(f"  {profile(name, color=True)} {rest}")
         elif sub := _SUBSECTION.match(line):
             label, rest = sub.group(1), sub.group(2)
             in_firewall = label.startswith("  Firewall")
@@ -166,7 +199,7 @@ def style_show_output(text: str, *, color: bool) -> str:
             out.append(f"{indent}{paint(direction, color=True)}{rest}")
         else:
             if not line:
-                in_firewall = False
+                in_firewall = in_profiles = False
             out.append(line)
     return "\n".join(out)
 
@@ -200,19 +233,51 @@ def style_diff_output(text: str, *, color: bool) -> str:
     for line in lines[1:]:
         stripped = line.lstrip(" ")
         indent = line[: len(line) - len(stripped)]
-        if stripped.startswith("+ "):
+        if row := _PROFILE_ROW.match(stripped):
+            paint = green if stripped[0] == "+" else plain_red
+            sign, name, rest = row.group(1), row.group(2), row.group(3)
+            styled = paint(sign, color=True) + profile(name, color=True) + paint(rest, color=True)
+            out.append(f"{indent}{styled}")
+        elif stripped.startswith("+ "):
             out.append(f"{indent}{green(stripped, color=True)}")
         elif stripped.startswith("- "):
             out.append(f"{indent}{plain_red(stripped, color=True)}")
         elif line.startswith("base "):
             out.append(yellow(line, color=True))
         elif line and not line.startswith(" ") and line.endswith(":"):
-            out.append(bold(line, color=True))
+            out.append(_built_into(line) or bold(line, color=True))
         elif sub := _SUBSECTION.match(line):
             label, rest = sub.group(1), sub.group(2)
             out.append(f"  {cyan(label[2:], color=True)}{_style_inline_diff(rest)}")
         elif indent == "  " and stripped and stripped[0].isupper():
             out.append(f"  {cyan(stripped, color=True)}")
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def style_measurements_output(text: str, *, color: bool) -> str:
+    """Style ``tundravm show BUILD --measurements``: a bold record head with its state
+    (green ``predicted``), cyan register names, yellow ``unknown``, dim tool and RTMR3 notes."""
+    if not color:
+        return text
+    out: list[str] = []
+    for line in text.splitlines():
+        if head := _MEASURED_HEAD.match(line):
+            state = head.group(2)
+            paint = green if state == "predicted" else yellow
+            out.append(bold(head.group(1), color=True) + paint(state, color=True))
+        elif line.startswith("  tool "):
+            out.append(dim(line, color=True))
+        elif row := _REGISTER_ROW.match(line):
+            name, gap, rest = row.group(1), row.group(2), row.group(3)
+            if rest.startswith("unknown:"):
+                rest = yellow("unknown:", color=True) + rest[len("unknown:") :]
+            elif rest.startswith("outside the policy:"):
+                rest = dim(rest, color=True)
+            out.append(f"  {cyan(name, color=True)}{gap}{rest}")
+        elif line.startswith("  "):
+            out.append(f"  {yellow(line[2:], color=True)}")
         else:
             out.append(line)
     return "\n".join(out)
@@ -229,8 +294,10 @@ __all__ = [
     "mode",
     "plain_red",
     "red",
+    "profile",
     "style_check_output",
     "style_diff_output",
+    "style_measurements_output",
     "style_show_output",
     "style_verdict",
     "yellow",

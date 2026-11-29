@@ -15,22 +15,22 @@
   <circle cx="48" cy="17" r="4.5" fill="#334155"/>
   <text x="68" y="21" fill="#94a3b8" font-weight="600">tundravm show --diff HEAD --profile production --color always</text>
   <text x="22" y="59" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">HEAD:image.py -&gt; image.py</tspan></text>
-  <text x="22" y="96" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">Services:</tspan></text>
-  <text x="22" y="114.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#4ade80">+ app-logs  Logrotate</tspan></text>
-  <text x="22" y="133" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ program  /usr/sbin/logrotate -s /var/lib/app-logs/status /etc/tundravm/app-logs.conf</tspan></text>
-  <text x="22" y="151.5" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ hardening  static</tspan></text>
-  <text x="22" y="170" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ state  /var/lib/app-logs, volatile</tspan></text>
-  <text x="22" y="188.5" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ timer  Every(&quot;1h&quot;)</tspan></text>
-  <text x="22" y="207" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ probe  no</tspan></text>
-  <text x="22" y="244" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">Built into production:</tspan></text>
-  <text x="22" y="262.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Packages:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+logrotate</tspan></text>
-  <text x="22" y="281" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Files</tspan></text>
-  <text x="22" y="299.5" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ /etc/tundravm/app-logs.conf  0644  105B  sha256:149c38b2ca16</tspan></text>
-  <text x="22" y="318" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ /usr/lib/systemd/system/app-logs.service.d/20-tundravm.conf  0644  39B  sha256:3b257d8859ef</tspan></text>
-  <text x="22" y="336.5" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ /usr/lib/systemd/system/app-logs.timer  0644  145B  sha256:b3a85305da96</tspan></text>
-  <text x="22" y="355" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Users:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+app-logs</tspan></text>
-  <text x="22" y="373.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Enabled units:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+app-logs.timer</tspan></text>
-  <text x="22" y="392" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Units started on demand:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+app-logs.service</tspan></text>
-  <text x="22" y="429" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">Components:</tspan></text>
-  <text x="22" y="447.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#4ade80">+ Logrotate(&quot;app-logs&quot;, &quot;/var/log/app/*.log&quot;, rotate=5, maxsize=&quot;100M&quot;)</tspan></text>
+  <text x="22" y="96" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">Built into </tspan><tspan fill="#fbbf24" font-weight="700">production</tspan><tspan fill="#f8fafc" font-weight="700">:</tspan></text>
+  <text x="22" y="114.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Packages:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+logrotate</tspan></text>
+  <text x="22" y="133" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Files</tspan></text>
+  <text x="22" y="151.5" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ /etc/tundravm/app-logs.conf  0644  105B  sha256:149c38b2ca16</tspan></text>
+  <text x="22" y="170" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ /usr/lib/systemd/system/app-logs.service.d/20-tundravm.conf  0644  39B  sha256:3b257d8859ef</tspan></text>
+  <text x="22" y="188.5" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ /usr/lib/systemd/system/app-logs.timer  0644  145B  sha256:b3a85305da96</tspan></text>
+  <text x="22" y="207" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Users:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+app-logs</tspan></text>
+  <text x="22" y="225.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Enabled units:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+app-logs.timer</tspan></text>
+  <text x="22" y="244" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Units started on demand:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+app-logs.service</tspan></text>
+  <text x="22" y="281" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">Components:</tspan></text>
+  <text x="22" y="299.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#4ade80">+ Logrotate("app-logs", "/var/log/app/*.log", rotate=5, maxsize="100M")</tspan></text>
+  <text x="22" y="336.5" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">Services:</tspan></text>
+  <text x="22" y="355" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#4ade80">+ app-logs  Logrotate</tspan></text>
+  <text x="22" y="373.5" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ program  /usr/sbin/logrotate -s /var/lib/app-logs/status /etc/tundravm/app-logs.conf</tspan></text>
+  <text x="22" y="392" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ hardening  static</tspan></text>
+  <text x="22" y="410.5" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ state  /var/lib/app-logs, volatile</tspan></text>
+  <text x="22" y="429" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ timer  Every("1h")</tspan></text>
+  <text x="22" y="447.5" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ probe  no</tspan></text>
 </svg>

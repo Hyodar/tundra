@@ -243,6 +243,9 @@ def test_color_flag_controls_ansi_on_show_diff_check_and_doctor(
     assert colored_show.code == EXIT_OK
     assert "\x1b[1m" in colored_show.out and "\x1b[36m" in colored_show.out
     assert "\x1b[32min\x1b[0m" in colored_show.out
+    yellow_profile = "\x1b[1m\x1b[33mproduction\x1b[0m"
+    assert f"\x1b[1mBuilt into \x1b[0m{yellow_profile}\x1b[1m:\x1b[0m" in colored_show.out
+    assert f"\n  {yellow_profile} " in colored_show.out  # the Profiles row
 
     top_color = cli("--color", "always", "check", "demo.py")
     assert top_color.code == EXIT_OK
@@ -261,6 +264,7 @@ def test_color_flag_controls_ansi_on_show_diff_check_and_doctor(
     diff = cli("show", "--diff", "demo.py", "next.py", "--color", "always")
     assert diff.code == EXIT_OK
     assert "\x1b[31m- " in diff.out and "\x1b[32m+ " in diff.out
+    assert f"\x1b[1mBuilt into \x1b[0m{yellow_profile}\x1b[1m:\x1b[0m" in diff.out
 
     doc = cli("doctor", "--color", "always")
     assert "\x1b[1mBuild\x1b[0m" in doc.out

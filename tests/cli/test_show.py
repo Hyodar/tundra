@@ -281,6 +281,9 @@ def test_show_a_builds_units_tree_and_measurements(built: Build, cli: Cli) -> No
     measured = cli("show", "latest", "--measurements")
     assert "qemu/uki  payload.efi  predicted" in measured.out
     assert "qemu/disk  qemu.raw  predicted" in measured.out
+    colored = cli("show", "latest", "--measurements", "--color", "always").out
+    assert "\x1b[1mqemu/uki  payload.efi  \x1b[0m\x1b[32mpredicted\x1b[0m" in colored
+    assert "  \x1b[36mRTMR1\x1b[0m    " in colored and "\x1b[33munknown:\x1b[0m" in colored
     records = json.loads(cli("show", "latest", "--measurements", "--json").out)
     assert records["measurements"]["schema"] == "tundravm.measurements/1"
 

@@ -1626,7 +1626,9 @@ def _cmd_show(args: argparse.Namespace, out: TextIO) -> int:
         print(
             json_report("show", {"measurements": records})
             if args.json
-            else show.render_measurements(records),
+            else _style.style_measurements_output(
+                show.render_measurements(records), color=_style.enabled(out)
+            ),
             file=out,
         )
     else:
