@@ -11,36 +11,7 @@
 
 <br>
 
-**tundravm** compiles a Python `Image` definition into a reproducible `mkosi` 27.1 tree for Intel TDX VMs, and ships a CLI to inspect, diff, test, build, deploy, and attest the resulting images.
-
-## Quickstart
-
-Requires Debian 13 or Ubuntu 24.04 (`lima` backend on macOS).
-
-```sh
-sudo apt install debian-archive-keyring qemu-system-x86 ovmf
-uv tool install git+https://github.com/Hyodar/tundra@master
-```
-
-Check what this host can build, run, deploy, and verify (pass `--color always|never|auto` on any command to control ANSI output):
-
-```sh
-tundravm doctor
-```
-
-<p>
-  <img src="docs/cli-doctor.svg" alt="tundravm doctor --color always" width="820"/>
-</p>
-
-Scaffold a new project (`image.py`, `pyproject.toml`, tests):
-
-```sh
-tundravm new demo && cd demo
-```
-
-## Define an image
-
-An image file declares packages, files, services, volumes, secrets, and ingress in one `Image`:
+**tundravm** compiles a Python `Image` into a reproducible `mkosi` 27.1 tree for Intel TDX VMs, with a CLI to inspect, diff, run, build, and deploy it.
 
 ```python
 from tundravm import AttestedTLS, DevAccess, File, Image, Secret, Service, TcpProbe, Volume
@@ -66,19 +37,35 @@ image = Image(
 )
 ```
 
-## Inspect and diff
+## Quickstart
 
-`show` resolves the image without running `mkosi`, printing its services, kernel command line, nftables rules, and control plane:
+Requires Debian 13 or Ubuntu 24.04 (`lima` backend on macOS).
 
 ```sh
-tundravm show --profile production
+sudo apt install debian-archive-keyring qemu-system-x86 ovmf
+uv tool install git+https://github.com/Hyodar/tundra@master
+```
+
+Check what this host can build, run, deploy, and verify:
+
+```sh
+tundravm doctor
 ```
 
 <p>
-  <img src="docs/cli-show.svg" alt="tundravm show --profile production --color always" width="820"/>
+  <img src="docs/cli-doctor.svg" alt="tundravm doctor --color always" width="820"/>
 </p>
 
-`show --diff` integrates with git to compare OS-level changes across commits (`--diff` defaults to `HEAD` vs working tree; also accepts `REF`, `OLD..NEW`, two image files, or two builds):
+Create a starter project and boot its `dev` profile locally in QEMU:
+
+```sh
+tundravm new demo && cd demo
+tundravm dev
+```
+
+## Inspect and diff
+
+`tundravm show` resolves an image without running `mkosi`; `show --diff` compares compiled OS changes against git (`HEAD`, a ref, or `OLD..NEW`). Pass `--color always|never|auto` on any command.
 
 ```sh
 tundravm show --diff HEAD --profile production
@@ -88,38 +75,7 @@ tundravm show --diff HEAD --profile production
   <img src="docs/cli-diff.svg" alt="tundravm show --diff HEAD --profile production --color always" width="820"/>
 </p>
 
-Validate lint rules and drift against a committed `mkosi/` tree (generated with `tundravm build --tree-only mkosi`):
-
-```sh
-tundravm check --tree mkosi
-```
-
-## Run locally
-
-`dev` builds the `dev` profile, boots it under QEMU, runs the in-guest boot probe, and streams the serial console:
-
-```sh
-tundravm dev
-```
-
-## Build and deploy
-
-Pin the Debian snapshot, sources, and toolchains, then build immutable artifacts (`qemu.raw`, `gcp.tar.gz`, `azure.vhd`), predicted TDX measurements (`measurements.json`), and an SPDX SBOM:
-
-```sh
-tundravm lock
-tundravm build --target gcp
-```
-
-Deploy to GCP or Azure (add `--plan` to dry-run cloud CLI calls), then verify attestation and deliver volume keys and secrets over the quote-bound TLS session:
-
-```sh
-tundravm deploy gcp --build latest --volume data=create:100GiB
-tundravm attest demo-1 --policy build/demo/latest-production/measurements.json --tls 443
-tundravm secrets deliver demo-1 data-key=@data-key api-token=@token
-```
-
-See the [Cookbook](docs/howto.md) and [CLI reference](docs/reference/cli.md) for `verify --rebuild`, `run`, `ssh`, and `deploy upgrade` / `rollback`.
+Use `tundravm check` to lint the image before building. For `lock`, `build`, `deploy`, `attest`, and `secrets`, see [The Guide](docs/guide.md) and the [Cookbook](docs/howto.md).
 
 ## Documentation
 

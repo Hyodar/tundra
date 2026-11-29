@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 615" width="820" height="615" role="img" aria-label="tundravm show --diff HEAD --profile production --color always">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 469" width="820" height="469" role="img" aria-label="tundravm show --diff HEAD --profile production --color always">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#060d1a"/>
@@ -6,38 +6,31 @@
     </linearGradient>
   </defs>
   <style>
-    text { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; font-size: 12.5px; }
+    text { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; font-size: 12.2px; }
   </style>
-  <rect x="0.5" y="0.5" width="819" height="614" rx="10" fill="url(#bg)" stroke="#1e293b" stroke-width="1"/>
+  <rect x="0.5" y="0.5" width="819" height="468" rx="10" fill="url(#bg)" stroke="#1e293b" stroke-width="1"/>
   <path d="M 1 34 H 819" stroke="#1e293b" stroke-width="1"/>
   <circle cx="18" cy="17" r="4.5" fill="#334155"/>
   <circle cx="33" cy="17" r="4.5" fill="#334155"/>
   <circle cx="48" cy="17" r="4.5" fill="#334155"/>
   <text x="68" y="21" fill="#94a3b8" font-weight="600">tundravm show --diff HEAD --profile production --color always</text>
-  <text x="22" y="61" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">HEAD:image.py -&gt; image.py</tspan></text>
-  <text x="22" y="99" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">Services:</tspan></text>
-  <text x="22" y="118" xml:space="preserve"><tspan fill="#e2e8f0">  app</tspan></text>
-  <text x="22" y="137" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#f87171">- probe  no</tspan></text>
-  <text x="22" y="156" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ credentials  Secret(&quot;api-token&quot;)</tspan></text>
-  <text x="22" y="175" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ probe  yes, TcpProbe(8080)</tspan></text>
-  <text x="22" y="213" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">Built into production:</tspan></text>
-  <text x="22" y="232" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Packages:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+socat</tspan></text>
-  <text x="22" y="251" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Files</tspan></text>
-  <text x="22" y="270" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#f87171">- /etc/nftables.conf  0755  2865B  sha256:a36708d8a29a</tspan></text>
-  <text x="22" y="289" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#f87171">- /etc/tdx/secrets.json  0644  305B  sha256:d74b3f5b17b2</tspan></text>
-  <text x="22" y="308" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#f87171">- /etc/tdx/secrets.yaml  0644  367B  sha256:5b50bc4fa8e3</tspan></text>
-  <text x="22" y="327" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#f87171">- /etc/tundravm/runtime.json  0644  767B  sha256:b9694af69a95</tspan></text>
-  <text x="22" y="346" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ /etc/nftables.conf  0755  2923B  sha256:b7cc48e43a2f</tspan></text>
-  <text x="22" y="365" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ /etc/tdx/secrets.json  0644  528B  sha256:7aeb62b7d995</tspan></text>
-  <text x="22" y="384" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ /etc/tdx/secrets.yaml  0644  524B  sha256:774c07f855ef</tspan></text>
-  <text x="22" y="403" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ /etc/tundravm/runtime.json  0644  1251B  sha256:99a3ba6213b6</tspan></text>
-  <text x="22" y="422" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ /usr/lib/tundravm/attested-tls-key  0755  1000B  sha256:bf53e52e308c</tspan></text>
-  <text x="22" y="441" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Users:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+attested-tls-443</tspan></text>
-  <text x="22" y="460" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Enabled units:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+credential-api-token.service</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+attested-tls-443-key.service</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+attested-tls-443.service</tspan></text>
-  <text x="22" y="479" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Firewall</tspan></text>
-  <text x="22" y="498" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ in  443/tcp  attested-tls-443.service</tspan></text>
-  <text x="22" y="517" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Control plane</tspan></text>
-  <text x="22" y="536" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ secret api-token  the operator, over the endpoint</tspan></text>
-  <text x="22" y="574" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">Ingress:</tspan></text>
-  <text x="22" y="593" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#4ade80">+ AttestedTLS(443, app.endpoint(8080))</tspan></text>
+  <text x="22" y="59" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">HEAD:image.py -&gt; image.py</tspan></text>
+  <text x="22" y="96" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">Services:</tspan></text>
+  <text x="22" y="114.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#4ade80">+ app-logs  Logrotate</tspan></text>
+  <text x="22" y="133" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ program  /usr/sbin/logrotate -s /var/lib/app-logs/status /etc/tundravm/app-logs.conf</tspan></text>
+  <text x="22" y="151.5" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ hardening  static</tspan></text>
+  <text x="22" y="170" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ state  /var/lib/app-logs, volatile</tspan></text>
+  <text x="22" y="188.5" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ timer  Every(&quot;1h&quot;)</tspan></text>
+  <text x="22" y="207" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ probe  no</tspan></text>
+  <text x="22" y="244" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">Built into production:</tspan></text>
+  <text x="22" y="262.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Packages:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+logrotate</tspan></text>
+  <text x="22" y="281" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Files</tspan></text>
+  <text x="22" y="299.5" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ /etc/tundravm/app-logs.conf  0644  105B  sha256:149c38b2ca16</tspan></text>
+  <text x="22" y="318" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ /usr/lib/systemd/system/app-logs.service.d/20-tundravm.conf  0644  39B  sha256:3b257d8859ef</tspan></text>
+  <text x="22" y="336.5" xml:space="preserve"><tspan fill="#e2e8f0">    </tspan><tspan fill="#4ade80">+ /usr/lib/systemd/system/app-logs.timer  0644  145B  sha256:b3a85305da96</tspan></text>
+  <text x="22" y="355" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Users:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+app-logs</tspan></text>
+  <text x="22" y="373.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Enabled units:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+app-logs.timer</tspan></text>
+  <text x="22" y="392" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">Units started on demand:</tspan><tspan fill="#e2e8f0"> </tspan><tspan fill="#4ade80">+app-logs.service</tspan></text>
+  <text x="22" y="429" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">Components:</tspan></text>
+  <text x="22" y="447.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#4ade80">+ Logrotate(&quot;app-logs&quot;, &quot;/var/log/app/*.log&quot;, rotate=5, maxsize=&quot;100M&quot;)</tspan></text>
 </svg>

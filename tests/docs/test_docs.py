@@ -276,7 +276,7 @@ def test_slugs_follow_github() -> None:
 @pytest.mark.parametrize(
     ("page", "limit"),
     [
-        ("README.md", 650),
+        ("README.md", 450),
         ("docs/terms.md", 600),
         ("docs/guide.md", 1750),
         ("docs/howto.md", 1000),
