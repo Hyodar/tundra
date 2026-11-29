@@ -280,7 +280,7 @@ def test_a_tpm_sealed_volume_is_a_vtpm_key_and_no_operator_bootstrap() -> None:
     assert manifest["secrets"][0]["sources"] == [
         {
             "kind": "tpm-seal",
-            "platform": "azure",
+            "platforms": ["azure"],
             "pcrs": [7],
             "recovery": "none",
         }
@@ -414,8 +414,7 @@ def test_tpm_seal_is_refused_where_that_vtpm_does_not_boot(
 
 
 def test_tpm_seal_states_its_platform_policy_and_recovery() -> None:
-    with pytest.raises(TypeError):
-        TpmSeal()  # type: ignore[call-arg]
+    assert TpmSeal().platform is None and TpmSeal().platforms == ()
     with pytest.raises(ValidationError, match="not a vTPM"):
         TpmSeal(platform="aws", pcrs=[7], recovery="none")  # type: ignore[arg-type]
     with pytest.raises(ValidationError, match="index in 0..23"):
@@ -426,6 +425,48 @@ def test_tpm_seal_states_its_platform_policy_and_recovery() -> None:
         Secret("k", source=[TpmSeal(platform="azure", pcrs=[7]), OperatorPush()])
     with pytest.raises(ValidationError, match="refresh="):
         Secret("k", source=TpmSeal(platform="azure", pcrs=[7]), refresh="5m")
+
+
+def test_tpm_seal_without_a_platform_seals_to_whatever_the_targets_boot_with() -> None:
+    seal = TpmSeal()
+    assert seal.refusal(("qemu", "azure", "gcp")) is None
+    assert seal.vtpms(("azure", "gcp")) == ("azure", "gcp")
+    assert seal.vtpms(("qemu",)) == ("swtpm",)
+    assert seal.manifest()["platforms"] is None
+    state = Volume.encrypted("v", key=Secret("v-key", source=seal), mount="/v").directory("a")
+
+    def codes(targets: tuple[str, ...], profile: str = "production") -> set[str]:
+        image = Image(
+            "x",
+            services=[Service("a", ["/a"], state=state)],
+            targets=targets,  # type: ignore[arg-type]
+            dev=DevAccess(password="x"),
+        )
+        return {d.code for d in plan(image, profile).lint()}
+
+    assert {"secret-tpm-on-cloud"} <= codes(("azure", "gcp"))
+    assert "secret-tpm-on-swtpm" not in codes(("azure", "gcp"))
+    assert "secret-tpm-on-swtpm" in codes(("qemu",))
+    assert "secret-tpm-on-swtpm" in codes(("qemu", "gcp"))
+    assert "secret-tpm-on-swtpm" not in codes(("qemu",), "dev")
+
+
+def test_tpm_seal_may_name_every_vtpm_the_image_boots_on() -> None:
+    seal = TpmSeal(platform=["azure", "gcp"], pcrs=[7])
+    assert seal.platforms == ("azure", "gcp") and seal.platform == ("azure", "gcp")
+    assert TpmSeal(platform="gcp").platforms == ("gcp",)
+    assert seal.refusal(("azure", "gcp")) is None
+    assert "qemu boots with swtpm" in str(seal.refusal(("qemu", "azure", "gcp")))
+    assert seal.manifest()["platforms"] == ["azure", "gcp"]
+    with pytest.raises(ValidationError, match="names a vTPM twice"):
+        TpmSeal(platform=["gcp", "gcp"])
+    with pytest.raises(ValidationError, match="names no vTPM"):
+        TpmSeal(platform=[])
+    with pytest.raises(ValidationError, match="not a vTPM"):
+        TpmSeal(platform=["gcp", "aws"])  # type: ignore[list-item]
+    state = Volume.encrypted("v", key=Secret("v-key", source=seal), mount="/v").directory("a")
+    image = Image("x", services=[Service("a", ["/a"], state=state)], targets=("azure", "gcp"))
+    assert "secret-tpm-on-cloud" in {d.code for d in plan(image, "production").lint()}
 
 
 def test_a_volume_mounts_at_its_name_under_persistent_unless_told() -> None:

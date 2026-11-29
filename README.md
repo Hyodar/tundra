@@ -16,7 +16,7 @@
 ```python
 from tundravm import AttestedTLS, DevAccess, File, Image, Secret, Service, TcpProbe, TpmSeal, Volume
 
-data_key = Secret("data-key", source=TpmSeal(platform="gcp"))
+data_key = Secret("data-key", source=TpmSeal())
 data = Volume.encrypted("data", key=data_key)
 token = Secret("api-token")
 
@@ -34,7 +34,6 @@ image = Image(
     files=[File.text("/srv/www/index.html", "<h1>hello TDX</h1>\n")],
     services=[app],
     ingress=[AttestedTLS(443, app.endpoint(8080))],
-    targets=["gcp"],
     dev=DevAccess(password="tdx"),
 )
 ```

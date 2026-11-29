@@ -160,7 +160,7 @@ Volumes and secrets are discovered automatically from whatever references them�
 `Volume.encrypted("data", key=Secret("data-key"))` creates a LUKS2 + ext4 volume mounted at `/persistent/<name>`, found by its own label `tvm-<name>` once formatted, else by its attachment `/dev/disk/by-id/*-tundravm-<name>` (on Azure the data disk at the LUN the lockfile pins). It formats only uninitialized disks so a bad key never wipes data. Its `key=` is a normal `Secret` (required, no `refresh=`), so volume keys share the entire secret lifecycle:
 
 - `Volume.encrypted("data", key=Secret("data-key"))` (default `OperatorPush()`) — delivered per boot via `tundravm secrets deliver`; the first signed write pins the owner's SSH key in the volume header.
-- `Volume.encrypted("data", key=Secret("data-key", source=TpmSeal(platform=..., pcrs=...)))` — random key generated and sealed to the platform vTPM (`azure`, `gcp`, `swtpm`; PCR policy enforcement is pending).
+- `Volume.encrypted("data", key=Secret("data-key", source=TpmSeal()))` — random key generated and sealed to the platform vTPM (`azure`, `gcp`, `swtpm`; PCR policy enforcement is pending).
 - `Volume.encrypted("data", key=Secret("data-key", source=AttestedPull(...)))` (or `Vault`, `GcpSecretManager`, `AzureKeyVault`, `AwsSecretsManager`, or a priority list) — pulls the LUKS2 key via `secret-fetch`.
 - `Volume.unencrypted("scratch")` — explicit plain ext4 disk without LUKS2 encryption (emits a `volume-unencrypted` warning in production profiles; clean in `dev`).
 
@@ -170,7 +170,7 @@ Bind directories with `data.directory("app")` (or `group=login` / `group=contain
 
 | Type | Source | Guest path |
 |---|---|---|
-| `Secret("name", source=...)` | Defaults to `OperatorPush()` (`secrets deliver`); also supports `AttestedPull`, `Vault`, `GcpSecretManager`, `AzureKeyVault`, `AwsSecretsManager`, `TpmSeal(platform=..., pcrs=...)` (generated and sealed in vTPM NV, usable by services or encrypted volumes), priority lists (`source=[...]`), and optional `refresh="1h", on_change="reload"\|"restart"` | `/run/tundravm/credentials/<name>` (tmpfs `0600`) |
+| `Secret("name", source=...)` | Defaults to `OperatorPush()` (`secrets deliver`); also supports `AttestedPull`, `Vault`, `GcpSecretManager`, `AzureKeyVault`, `AwsSecretsManager`, `TpmSeal()` (generated and sealed in vTPM NV, usable by services or encrypted volumes), priority lists (`source=[...]`), and optional `refresh="1h", on_change="reload"\|"restart"` | `/run/tundravm/credentials/<name>` (tmpfs `0600`) |
 | `GeneratedKey.<method>("name", ...)` | Generated fresh each boot inside the guest (`.hex`/`.base64`/`.raw` with `bytes=`, `.ed25519`, `.ecdsa(curve=)`, `.rsa(bits=)`) | `/run/tundravm/secrets/<name>` (tmpfs `0600`) |
 | `InstanceKey()` | Fresh secp256k1 key pair generated each boot, public key bound in quote | `/run/tundravm/instance-key.pem` (tmpfs `0600`) |
 

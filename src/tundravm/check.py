@@ -1405,6 +1405,14 @@ _REGISTRY: tuple[Rule, ...] = (
         "platform's vTPM is a boundary you accept.",
     ),
     Rule(
+        "secret-tpm-on-swtpm",
+        "warning",
+        "A production profile's Secret(source=TpmSeal()) seals its generated key to swtpm on "
+        "the qemu target, a software TPM the host controls, so the host can read the key.",
+        "Build the production profile for a cloud target, or name the vTPMs you trust: "
+        'TpmSeal(platform=["azure", "gcp"]) refuses the qemu target.',
+    ),
+    Rule(
         "secret-source-target-gap",
         "warning",
         "A Secret lists only cloud-specific pull sources (GcpSecretManager, AzureKeyVault, "

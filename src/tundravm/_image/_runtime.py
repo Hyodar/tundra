@@ -585,14 +585,29 @@ class Runtime:
         for secret in self._profile_secrets(resolved):
             if secret.tpm_seal is not None:
                 seal = secret.tpm_seal
-                if seal.platform in resolved.targets:
+                vtpms = seal.vtpms(resolved.targets)
+                if "swtpm" in vtpms and resolved.production:
+                    found.append(
+                        dm.Diagnostic(
+                            "secret-tpm-on-swtpm",
+                            "warning",
+                            f"secret {secret.name!r} seals to swtpm on the qemu target, "
+                            "which the host controls",
+                            subject=secret.name,
+                            location=display_location(declared_at(secret)),
+                            hint="Build the production profile for a cloud target, or name "
+                            'the vTPMs you trust: TpmSeal(platform=["azure", "gcp"]).',
+                        )
+                    )
+                clouds = [p for p in vtpms if p in resolved.targets]
+                if clouds:
                     found.append(
                         dm.Diagnostic(
                             "secret-tpm-on-cloud",
                             "info",
                             f"secret {secret.name!r} is sealed to "
-                            f"{TPM_PLATFORMS[seal.platform]}, and today's key-gen binds it "
-                            "to no PCR",
+                            f"{'; '.join(TPM_PLATFORMS[p] for p in clouds)}, and today's "
+                            "key-gen binds it to no PCR",
                             subject=secret.name,
                             location=display_location(declared_at(secret)),
                             hint="To release the secret only to an instance that attested, "

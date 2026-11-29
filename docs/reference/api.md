@@ -1660,7 +1660,7 @@ A pull source bound to a specific *remote* path or secret name (and optional JSO
 ```python
 TpmSeal(
     *,
-    platform: TpmPlatform,
+    platform: TpmPlatform | Sequence[TpmPlatform] | None = None,
     pcrs: Sequence[int] = (),
     recovery: Literal['none'] = 'none',
 )
@@ -1671,7 +1671,9 @@ Generate a random key on first boot and seal it to a vTPM the operator trusts, u
 | Member | Does |
 |---|---|
 | `TpmSeal.egress() -> Egress \| None` |  |
+| `TpmSeal.platforms` | The vTPMs *platform* names, in order; empty when it names none (every one). |
 | `TpmSeal.refusal(targets: Sequence[str]) -> str \| None` | Why *targets* cannot boot a secret sealed this way, or `None` when they can. |
+| `TpmSeal.vtpms(targets: Sequence[str]) -> tuple[str, ...]` | The vTPMs an image built for *targets* seals to: the named ones, else the vTPM each target boots with. |
 
 ### `Vault`
 

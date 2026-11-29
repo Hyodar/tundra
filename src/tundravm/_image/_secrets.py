@@ -653,28 +653,46 @@ class TpmSeal(_SecretSourceBase):
     Must be the sole source of a :class:`Secret` (cannot be paired with
     :class:`OperatorPush` or pull sources, and cannot use ``refresh=``).
 
-    Nothing about the trust boundary is implied, so *platform* is stated explicitly:
-
-    - *platform*: the vTPM it seals to (:data:`TPM_PLATFORMS`): ``"azure"`` (the
+    - *platform*: the vTPMs it may seal to (:data:`TPM_PLATFORMS`): ``"azure"`` (the
       paravisor's), ``"gcp"`` (the hypervisor's) or ``"swtpm"`` (a local swtpm with
-      persisted state, development only). They are not interchangeable, since one payload
-      boots on every target and a key sealed on one platform does not open on another.
+      persisted state, development only), one name or a list. Each instance seals its own
+      key to the vTPM it boots on; by default (``None``) every vTPM the image's ``targets=``
+      boot with is accepted, and naming some refuses a target that boots another. A
+      production profile sealing to swtpm is a ``secret-tpm-on-swtpm`` warning.
     - *pcrs*: the PCRs the seal is to be bound to, ``()`` for the vTPM alone.
     - *recovery*: what happens when the vTPM state is lost. ``"none"`` is the only method
       today: the key is gone, and an encrypted volume using it is never reformatted for it.
     """
 
     _: KW_ONLY
-    platform: TpmPlatform
+    platform: TpmPlatform | Sequence[TpmPlatform] | None = None
     pcrs: Sequence[int] = ()
     recovery: Literal["none"] = "none"
 
     def __post_init__(self) -> None:
-        if self.platform not in TPM_PLATFORMS:
+        if self.platform is None:
+            self._check_pcrs()
+            return
+        named = (self.platform,) if isinstance(self.platform, str) else self.platform
+        if not isinstance(named, Sequence) or not named:
             raise ValidationError(
-                f"TpmSeal: platform {self.platform!r} is not a vTPM tundravm knows.",
-                hint=f"Name one of: {', '.join(TPM_PLATFORMS)}.",
+                "TpmSeal: platform= names no vTPM.",
+                hint=f"Name one of {', '.join(TPM_PLATFORMS)}, or a list of them.",
             )
+        for name in named:
+            if name not in TPM_PLATFORMS:
+                raise ValidationError(
+                    f"TpmSeal: platform {name!r} is not a vTPM tundravm knows.",
+                    hint=f"Name one of: {', '.join(TPM_PLATFORMS)}.",
+                )
+        if len(set(named)) != len(named):
+            raise ValidationError(
+                "TpmSeal: platform= names a vTPM twice.", hint="List each platform once."
+            )
+        object.__setattr__(self, "platform", tuple(named))
+        self._check_pcrs()
+
+    def _check_pcrs(self) -> None:
         if isinstance(self.pcrs, (str, bytes)) or not isinstance(self.pcrs, Sequence):
             raise ValidationError(
                 "TpmSeal: pcrs= takes a list of PCR indexes, e.g. [7].",
@@ -699,13 +717,30 @@ class TpmSeal(_SecretSourceBase):
                 "the sealed key. Use OperatorPush() for a key an operator can supply again.",
             )
 
+    @property
+    def platforms(self) -> tuple[TpmPlatform, ...]:
+        """The vTPMs *platform* names, in order; empty when it names none (every one)."""
+        if self.platform is None:
+            return ()
+        return (self.platform,) if isinstance(self.platform, str) else tuple(self.platform)
+
+    def vtpms(self, targets: Sequence[str]) -> tuple[str, ...]:
+        """The vTPMs an image built for *targets* seals to: the named ones, else the vTPM
+        each target boots with."""
+        if self.platforms:
+            return self.platforms
+        return tuple(dict.fromkeys(_TARGET_TPM[t] for t in targets if t in _TARGET_TPM))
+
     def refusal(self, targets: Sequence[str]) -> str | None:
         """Why *targets* cannot boot a secret sealed this way, or ``None`` when they can."""
-        foreign = [target for target in targets if _TARGET_TPM.get(target) != self.platform]
+        if self.platform is None:
+            return None
+        foreign = [t for t in targets if _TARGET_TPM.get(t) not in self.platforms]
         if not foreign:
             return None
         boots = ", ".join(f"{t} boots with {_TARGET_TPM.get(t, 'no vTPM')}" for t in foreign)
-        return f"it seals to {self.platform} ({TPM_PLATFORMS[self.platform]}), but {boots}"
+        seals = ", ".join(f"{p} ({TPM_PLATFORMS[p]})" for p in self.platforms)
+        return f"it seals to {seals}, but {boots}"
 
     def egress(self) -> Egress | None:
         return None
@@ -714,7 +749,7 @@ class TpmSeal(_SecretSourceBase):
         """This source as the runtime manifest records it."""
         return {
             "kind": "tpm-seal",
-            "platform": self.platform,
+            "platforms": list(self.platforms) if self.platform is not None else None,
             "pcrs": list(self.pcrs),
             "recovery": self.recovery,
         }
