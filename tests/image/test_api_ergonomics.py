@@ -19,6 +19,7 @@ from tundravm import (
     AwsSecretsManager,
     AzureKeyVault,
     Bind,
+    Calendar,
     Command,
     CommandParam,
     Component,
@@ -28,6 +29,7 @@ from tundravm import (
     DebianConfig,
     DevAccess,
     Egress,
+    Every,
     File,
     GcpSecretManager,
     GeneratedKey,
@@ -40,6 +42,7 @@ from tundravm import (
     JournalExport,
     Kernel,
     Login,
+    Logrotate,
     Mode,
     Network,
     Observability,
@@ -753,3 +756,164 @@ def test_mode_transition_guards_and_loopback_antispoof() -> None:
                 "maintenance": Mode(after="stopped", wait="5m"),
             }
         )
+
+
+def test_logrotate_component_composes_and_lowers() -> None:
+    default = Logrotate("app-logs", "/var/log/app/*.log")
+    assert default.config_path == "/etc/tundravm/app-logs.conf"
+    assert default.resolved_timer == Every("1d")
+    assert default.resolved_write_paths == ("-/var/log/app",)
+    assert default.config_text == (
+        "/var/log/app/*.log {\n"
+        "    daily\n"
+        "    rotate 7\n"
+        "    compress\n"
+        "    missingok\n"
+        "    notifempty\n"
+        "}\n"
+    )
+    assert not hasattr(File, "logrotate")
+
+    # Size-triggered rules default to an hourly timer; glob parent dirs walk up cleanly.
+    sized = Logrotate(
+        "nested-logs",
+        ["/var/log/app/*/*.log", "/var/log/extra/out.log"],
+        frequency="daily",
+        maxsize="2G",
+        size="500M",
+        rotate=5,
+        compress=True,
+        delaycompress=True,
+        notifempty=False,
+        create="0640 app app",
+        user="app",
+    )
+    assert sized.resolved_timer == Every("1h")
+    assert sized.resolved_write_paths == ("-/var/log/app", "-/var/log/extra")
+    assert sized.config_text == (
+        "/var/log/app/*/*.log /var/log/extra/out.log {\n"
+        "    daily\n"
+        "    maxsize 2G\n"
+        "    size 500M\n"
+        "    rotate 5\n"
+        "    compress\n"
+        "    delaycompress\n"
+        "    missingok\n"
+        "    create 0640 app app\n"
+        "}\n"
+    )
+
+    assert Logrotate("wk", "/var/log/wk/a.log", frequency="weekly").resolved_timer == Every("1w")
+    assert Logrotate("mo", "/var/log/mo/a.log", frequency="monthly").resolved_timer == Calendar(
+        "monthly"
+    )
+
+    custom_timer = Logrotate(
+        "size-only",
+        "/var/log/size/a.log",
+        frequency=None,
+        size="100k",
+        rotate=0,
+        compress=False,
+        copytruncate=True,
+        timer=Calendar("*-*-* 03:00:00"),
+        write_paths=["-/var/log/size", "/var/log/archive"],
+        description="Rotate size-only logs",
+    )
+    assert custom_timer.resolved_timer == Calendar("*-*-* 03:00:00")
+    assert custom_timer.resolved_write_paths == ("-/var/log/size", "/var/log/archive")
+    assert custom_timer.config_text == (
+        "/var/log/size/a.log {\n"
+        "    size 100k\n"
+        "    rotate 0\n"
+        "    missingok\n"
+        "    notifempty\n"
+        "    copytruncate\n"
+        "}\n"
+    )
+
+    # Multiple Logrotate components coexist cleanly in one image.
+    planned = plan(Image("rot", components=[default, custom_timer]), "production")
+    assert "logrotate" in planned.packages
+    assert planned.file("/etc/tundravm/app-logs.conf").text == default.config_text
+    assert planned.file("/etc/tundravm/size-only.conf").text == custom_timer.config_text
+    assert (
+        "/usr/sbin/logrotate -s /var/lib/app-logs/status /etc/tundravm/app-logs.conf"
+        in planned.file("/usr/lib/systemd/system/app-logs.service").text
+    )
+    assert "OnUnitActiveSec=1d" in planned.file("/usr/lib/systemd/system/app-logs.timer").text
+    assert (
+        "ReadWritePaths=-/var/log/app"
+        in planned.file("/usr/lib/systemd/system/app-logs.service.d/20-tundravm.conf").text
+    )
+    assert (
+        "OnCalendar=*-*-* 03:00:00" in planned.file("/usr/lib/systemd/system/size-only.timer").text
+    )
+
+
+@pytest.mark.parametrize(
+    ("call", "match"),
+    [
+        (lambda: Logrotate("Bad_Name", "/var/log/a/a.log"), "logrotate unit name"),
+        (lambda: Logrotate("app-logs", []), "non-empty"),
+        (lambda: Logrotate("app-logs", "var/log/a.log"), "invalid target"),
+        (lambda: Logrotate("app-logs", "/var/log/a b.log"), "invalid target"),
+        (lambda: Logrotate("app-logs", "/var/log/{a}.log"), "invalid target"),
+        (lambda: Logrotate("app-logs", "/root.log"), "subdirectory"),
+        (lambda: Logrotate("app-logs", "/*.log"), "subdirectory"),
+        (
+            lambda: Logrotate("app-logs", "/var/log/a/a.log", frequency="yearly"),  # type: ignore[arg-type]
+            "frequency",
+        ),
+        (lambda: Logrotate("app-logs", "/var/log/a/a.log", rotate=-1), "non-negative"),
+        (lambda: Logrotate("app-logs", "/var/log/a/a.log", rotate=True), "non-negative"),
+        (lambda: Logrotate("app-logs", "/var/log/a/a.log", maxsize="0G"), "logrotate size"),
+        (lambda: Logrotate("app-logs", "/var/log/a/a.log", size="2T"), "logrotate size"),
+        (
+            lambda: Logrotate(
+                "app-logs",
+                "/var/log/a/a.log",
+                compress="yes",  # type: ignore[arg-type]
+            ),
+            "True or False",
+        ),
+        (
+            lambda: Logrotate("app-logs", "/var/log/a/a.log", compress=False, delaycompress=True),
+            "requires compress=True",
+        ),
+        (
+            lambda: Logrotate(
+                "app-logs",
+                "/var/log/a/a.log",
+                copytruncate=True,
+                create="0640 app app",
+            ),
+            "cannot be combined",
+        ),
+        (lambda: Logrotate("app-logs", "/var/log/a/a.log", create="bad"), "create spec"),
+        (
+            lambda: Logrotate("app-logs", "/var/log/a/a.log", timer="1h"),  # type: ignore[arg-type]
+            "Every",
+        ),
+        (
+            lambda: Logrotate("app-logs", "/var/log/a/a.log", groups="app"),
+            "groups= must be a list",
+        ),
+        (
+            lambda: Logrotate("app-logs", "/var/log/a/a.log", write_paths="/var/log"),
+            "write_paths= must be a list",
+        ),
+        (
+            lambda: Logrotate("app-logs", "/var/log/a/a.log", write_paths=["relative/path"]),
+            "absolute path",
+        ),
+        (
+            lambda: Logrotate("app-logs", "/var/log/a/a.log", rotte=5),  # type: ignore[call-arg]
+            "takes no keyword rotte=",
+        ),
+    ],
+)
+def test_logrotate_component_validation(call: object, match: str) -> None:
+    assert callable(call)
+    with pytest.raises(ValidationError, match=match):
+        call()

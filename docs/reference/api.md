@@ -1196,7 +1196,7 @@ The container's own sshd on *port*, letting its user in by key and with nothing 
 
 ## tundravm.components.observability
 
-The export path (`image.observability`): `Observability` with `JournalExport`, `PrometheusRemoteWrite` (its `RecordingRule` values, a `SigV4` credential) and `Proxy`; the `Selector` values a rule reads through a service's or a container's `UnitMetrics` and a volume's `VolumeMetrics`.
+The export path (`image.observability`) and log lifecycle: `Observability` with `JournalExport`, `PrometheusRemoteWrite` (its `RecordingRule` values, a `SigV4` credential) and `Proxy`, `Logrotate` for scheduled log rotation, and the `Selector` values a rule reads through a service's or a container's `UnitMetrics` and a volume's `VolumeMetrics`.
 
 ### `HostMetrics`
 
@@ -1226,6 +1226,43 @@ Ship the journal to *url* (a `systemd-journal-remote` receiver) over HTTPS.
 |---|---|
 | `JournalExport.service(proxy: Proxy \| None = None) -> Service` | The `journal-export` service, through *proxy* when given; without *url*, to the in-guest `sink`, never through a proxy. |
 | `JournalExport.sink() -> Service` | `journal-sink`: the in-guest receiver, plain HTTP on the loopback. |
+
+### `Logrotate`
+
+*dataclass*
+
+```python
+Logrotate(
+    name: str,
+    target: str | Sequence[str],
+    *,
+    frequency: Literal['hourly', 'daily', 'weekly', 'monthly'] | None = 'daily',
+    rotate: int = 7,
+    maxsize: str | None = None,
+    size: str | None = None,
+    compress: bool = True,
+    delaycompress: bool = False,
+    missingok: bool = True,
+    notifempty: bool = True,
+    copytruncate: bool = False,
+    create: str | None = None,
+    timer: Every | Calendar | None = None,
+    user: str | None = None,
+    groups: Sequence[str | object] = (),
+    requires: Sequence[Requirement] = (),
+    write_paths: Sequence[str] = (),
+    description: str | None = None,
+)
+```
+
+Rotate log files with `logrotate` on a systemd timer.
+
+| Member | Does |
+|---|---|
+| `Logrotate.config_path` | Where the generated `logrotate` configuration file is shipped. |
+| `Logrotate.config_text` | The rendered `logrotate` configuration stanza. |
+| `Logrotate.resolved_timer` | The systemd timer schedule used by this component's service. |
+| `Logrotate.resolved_write_paths` | `ReadWritePaths=` entries granting write access to rotated log directories. |
 
 ### `Observability`
 

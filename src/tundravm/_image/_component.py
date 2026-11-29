@@ -350,7 +350,7 @@ class _ComponentMeta(type):
         return dataclass(frozen=True, slots=True, kw_only=True)(cls)
 
 
-@dataclass_transform(kw_only_default=True, frozen_default=True)
+@dataclass_transform(kw_only_default=True, frozen_default=True, field_specifiers=(field,))
 class Component(Located, metaclass=_ComponentMeta):
     """A named group of declarations, written as a class, with typed exports.
 

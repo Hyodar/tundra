@@ -69,6 +69,7 @@ CONTAINER = ["Bind", "Container", "ContainerSsh"]
 OBSERVABILITY = [
     "HostMetrics",
     "JournalExport",
+    "Logrotate",
     "Observability",
     "PrometheusRemoteWrite",
     "Proxy",

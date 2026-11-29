@@ -91,6 +91,9 @@ from .components import (
     Login as Login,
 )
 from .components import (
+    Logrotate as Logrotate,
+)
+from .components import (
     Mode as Mode,
 )
 from .components import (

@@ -16,7 +16,7 @@ The shipped components, one submodule each:
   ``CommandParam``, ``ParamType``, ``DevAccess``.
 - :mod:`tundravm.components.container`: ``Container``, ``ContainerSsh``, ``Bind``.
 - :mod:`tundravm.components.observability`: ``Observability``, ``JournalExport``,
-  ``PrometheusRemoteWrite``, ``Proxy``, ``RecordingRule``, ``SigV4``.
+  ``Logrotate``, ``PrometheusRemoteWrite``, ``Proxy``, ``RecordingRule``, ``SigV4``.
 
 The tee and network components are the baseline every image implies; passing one in
 ``components=`` replaces that default. Application components are the project's own,
@@ -89,6 +89,9 @@ from .observability import (
 )
 from .observability import (
     JournalExport as JournalExport,
+)
+from .observability import (
+    Logrotate as Logrotate,
 )
 from .observability import (
     Observability as Observability,
