@@ -14,9 +14,10 @@
 **tundravm** compiles a Python `Image` into a reproducible `mkosi` 27.1 tree for Intel TDX VMs, with a CLI to inspect, diff, run, build, and deploy it.
 
 ```python
-from tundravm import AttestedTLS, DevAccess, File, Image, Secret, Service, TcpProbe, Volume
+from tundravm import AttestedTLS, DevAccess, File, Image, Secret, Service, TcpProbe, TpmSeal, Volume
 
-data = Volume.encrypted("data", key=Secret("data-key"))
+data_key = Secret("data-key", source=TpmSeal(platform="gcp"))
+data = Volume.encrypted("data", key=data_key)
 token = Secret("api-token")
 
 app = Service(
@@ -33,6 +34,7 @@ image = Image(
     files=[File.text("/srv/www/index.html", "<h1>hello TDX</h1>\n")],
     services=[app],
     ingress=[AttestedTLS(443, app.endpoint(8080))],
+    targets=["gcp"],
     dev=DevAccess(password="tdx"),
 )
 ```
