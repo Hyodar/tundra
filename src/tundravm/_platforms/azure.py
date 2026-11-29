@@ -8,7 +8,7 @@ An image with volumes also ships :func:`volume_rules`.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -34,10 +34,28 @@ SCSI and NVMe disks alike. They match Microsoft's disk models only."""
 VOLUME_RULES_PATH = "/usr/lib/udev/rules.d/81-tundravm-azure-volumes.rules"
 
 
-def volume_rules(serials: Sequence[str]) -> str:
-    """The udev rules that give the data disk at LUN *i* the name the volume whose
-    attachment name is ``serials[i]`` waits for, ``/dev/disk/by-id/azure-<serial>``. They
-    run after ``80-azure-disk.rules``, whose ``by-lun`` link they match."""
+def assign_luns(previous: Mapping[str, int], names: Sequence[str]) -> dict[str, int]:
+    """Each volume's LUN: the one *previous* (the lockfile's ``volumes``) pins while the
+    volume exists, else the lowest LUN no other volume holds, in order of *names*. A volume
+    keeps its disk's slot however the image reorders its volumes; a removed volume frees
+    its slot. Without *previous*, the LUNs are the positions."""
+    kept = {name: previous[name] for name in names if name in previous}
+    taken = set(kept.values())
+    luns: dict[str, int] = {}
+    for name in names:
+        if name in kept:
+            luns[name] = kept[name]
+            continue
+        lun = next(i for i in range(len(names) + len(taken) + 1) if i not in taken)
+        taken.add(lun)
+        luns[name] = lun
+    return luns
+
+
+def volume_rules(luns: Mapping[str, int]) -> str:
+    """The udev rules that give the data disk at each LUN the name the volume with that
+    attachment name waits for, ``/dev/disk/by-id/azure-<serial>``: *luns* maps serials to
+    LUNs. They run after ``80-azure-disk.rules``, whose ``by-lun`` link they match."""
     lines = [
         "# tundravm: each volume is the Azure data disk at its LUN (deploy azure attaches it",
         "# there); azure-vm-utils' 80-azure-disk.rules names that disk by-lun.",
@@ -47,7 +65,7 @@ def volume_rules(serials: Sequence[str]) -> str:
     ]
     lines += [
         f'SYMLINK=="{BY_LUN.removeprefix("/dev/")}{lun}", SYMLINK+="disk/by-id/azure-{serial}"'
-        for lun, serial in enumerate(serials)
+        for serial, lun in sorted(luns.items(), key=lambda item: item[1])
     ]
     lines.append('LABEL="tundravm_azure_volumes_end"')
     return "\n".join(lines) + "\n"

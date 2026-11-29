@@ -9,13 +9,16 @@ on some variants, another lockfile or another build directory runs on a copy
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tundravm._modules.base import RUNTIME_MANIFEST
 from tundravm._modules.init import runtime_init_order
 from tundravm._options import MkosiOptions
+from tundravm._platforms import azure
 from tundravm._source import (
     DebFile,
     DotnetBuild,
@@ -60,6 +63,8 @@ if TYPE_CHECKING:
     from tundravm.backends.base import BuildBackend
 
 LOCK_FILENAME = "tundravm.lock"
+VOLUMES_SECTION = "volumes"
+"""The lockfile payload section pinning each volume's Azure LUN (``{name: lun}``)."""
 EFI_STUB_SOURCE = "efi-stub"
 """The lockfile name of the package an ``EfiStub`` installs (``efi-stub-<variant>`` where a
 variant's differs from the default variant's)."""
@@ -250,7 +255,7 @@ class Lowered:
             entry["outputs"] = list(self.targets.get(name, ("qemu",)))
             if name in self.unreleased:
                 entry["release"] = False
-        return {
+        found: dict[str, object] = {
             "distribution": {
                 "base": self.state.base,
                 "arch": self.state.arch,
@@ -265,6 +270,10 @@ class Lowered:
             },
             **payload,
         }
+        luns = self.volume_luns()
+        if luns:
+            found[VOLUMES_SECTION] = luns
+        return found
 
     def digest(self) -> str:
         """The recipe digest of the active profiles, as the lockfile records it."""
@@ -428,6 +437,45 @@ class Lowered:
             return {}
         return {item.name: item for item in read_lockfile(lock_path).toolchains}
 
+    def volume_names(self) -> tuple[str, ...]:
+        """The image's volumes in declaration order: what every profile's ``disk-setup``
+        opens (a profile cannot add one)."""
+        names: dict[str, None] = {}
+        for profile in self.state.profiles.values():
+            names.update(dict.fromkeys(profile.volumes))
+        return tuple(names)
+
+    def targets_azure(self) -> bool:
+        """Whether some profile builds for Azure, where a volume is the data disk at its LUN."""
+        return any("azure" in targets for targets in self.targets.values()) or any(
+            "azure" in profile.output_targets for profile in self.state.profiles.values()
+        )
+
+    def locked_luns(self, path: Path | None = None) -> dict[str, int]:
+        """The Azure LUNs the lockfile at *path* (default :attr:`lock_path`) pins: its
+        :data:`VOLUMES_SECTION`, if the file exists and has one."""
+        lock_path = self.lock_path if path is None else Path(path)
+        if not lock_path.exists():
+            return {}
+        found = read_lockfile(lock_path).image.get(VOLUMES_SECTION)
+        if not isinstance(found, Mapping):
+            return {}
+        return {
+            str(name): lun
+            for name, lun in found.items()
+            if isinstance(lun, int) and not isinstance(lun, bool) and lun >= 0
+        }
+
+    def volume_luns(self) -> dict[str, int]:
+        """Each volume's Azure LUN, by name: the lockfile's pin while the volume exists, else
+        the lowest free one (:func:`~tundravm._platforms.azure.assign_luns`); empty for an
+        image without volumes or without the ``azure`` target. The payload records it, so a
+        new volume is lock drift, and :meth:`pinned_state` writes it into the tree."""
+        names = self.volume_names()
+        if not names or not self.targets_azure():
+            return {}
+        return azure.assign_luns(self.locked_luns(), names)
+
     def unpinned_sources(self, path: Path | None = None) -> list[str]:
         """Names of the active :meth:`lock_sources` the lockfile at *path* does not pin."""
         pins = self.source_pins(path)
@@ -483,15 +531,22 @@ class Lowered:
         return fingerprint(self.build_distribution(profile))
 
     def pinned_state(
-        self, pins: Mapping[str, LockedFetch], sdks: Mapping[str, LockedToolchain] | None = None
+        self,
+        pins: Mapping[str, LockedFetch],
+        sdks: Mapping[str, LockedToolchain] | None = None,
+        luns: Mapping[str, int] | None = None,
     ) -> RecipeState:
-        """The state with every pinned source build's hook rendered at its pin from *pins*.
+        """The state with every pinned source build's hook rendered at its pin from *pins*,
+        and each volume's Azure LUN set to *luns* (default :meth:`volume_luns`) in the
+        runtime manifest and the udev rules of every profile.
 
         A hook's fingerprint takes the distribution of the profile that declares the build
         and, for a Dotnet build, the SDK version *sdks* (default :meth:`sdk_pins`) pins.
         """
         if sdks is None:
             sdks = self.sdk_pins()
+        if luns is None:
+            luns = self.volume_luns()
         profiles: dict[str, ProfileState] = {}
         changed = False
         for name, profile in self.state.profiles.items():
@@ -533,6 +588,11 @@ class Lowered:
                     for hook in profile.hooks
                 ],
             )
+        for name, profile in profiles.items():
+            files = _with_luns(profile.files, luns) if luns else profile.files
+            if files != profile.files:
+                changed = True
+                profiles[name] = replace(profile, files=files)
         return replace(self.state, profiles=profiles) if changed else self.state
 
     # ── lock drift ──────────────────────────────────────────────────────
@@ -636,6 +696,33 @@ def kernel_payload(kernel: Kernel | None) -> dict[str, object] | None:
         **config,
         **_composed_payload(kernel),
     }
+
+
+def _with_luns(files: Sequence[FileEntry], luns: Mapping[str, int]) -> list[FileEntry]:
+    """*files* with each volume at its LUN from *luns*: the runtime manifest's ``lun``
+    fields, and the Azure udev rules regenerated from the manifest's serials. A profile
+    without the manifest, or whose manifest records no LUN, is left as it is."""
+    manifest = next((f for f in files if f.kind == "file" and f.path == RUNTIME_MANIFEST), None)
+    if manifest is None:
+        return list(files)
+    payload = json.loads(manifest.data)
+    volumes = [v for v in payload.get("volumes", ()) if isinstance(v, dict) and "lun" in v]
+    if not volumes:
+        return list(files)
+    for volume in volumes:
+        if volume.get("name") in luns:
+            volume["lun"] = luns[volume["name"]]
+    rules = azure.volume_rules({str(v["serial"]): int(v["lun"]) for v in volumes})
+    text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    out: list[FileEntry] = []
+    for entry in files:
+        if entry is manifest:
+            out.append(replace(entry, content=text))
+        elif entry.kind == "file" and entry.path == azure.VOLUME_RULES_PATH:
+            out.append(replace(entry, content=rules))
+        else:
+            out.append(entry)
+    return out
 
 
 def _file_sha256(path: str | Path) -> str | None:

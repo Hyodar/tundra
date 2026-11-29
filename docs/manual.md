@@ -157,7 +157,7 @@ Volumes and secrets are discovered automatically from whatever references them�
 
 ### Volumes
 
-`Volume.encrypted("data", key=Secret("data-key"))` creates a LUKS2 + ext4 volume mounted at `/persistent/<name>`, found by its own label `tvm-<name>` once formatted, else by its attachment `/dev/disk/by-id/*-tundravm-<name>`. It formats only uninitialized disks so a bad key never wipes data. Its `key=` is a normal `Secret` (required, no `refresh=`), so volume keys share the entire secret lifecycle:
+`Volume.encrypted("data", key=Secret("data-key"))` creates a LUKS2 + ext4 volume mounted at `/persistent/<name>`, found by its own label `tvm-<name>` once formatted, else by its attachment `/dev/disk/by-id/*-tundravm-<name>` (on Azure the data disk at the LUN the lockfile pins). It formats only uninitialized disks so a bad key never wipes data. Its `key=` is a normal `Secret` (required, no `refresh=`), so volume keys share the entire secret lifecycle:
 
 - `Volume.encrypted("data", key=Secret("data-key"))` (default `OperatorPush()`) — delivered per boot via `tundravm secrets deliver`; the first signed write pins the owner's SSH key in the volume header.
 - `Volume.encrypted("data", key=Secret("data-key", source=TpmSeal(platform=..., pcrs=...)))` — random key generated and sealed to the platform vTPM (`azure`, `gcp`, `swtpm`; PCR policy enforcement is pending).
@@ -220,6 +220,7 @@ Outbound traffic is **default-deny** in every image:
 
 - Production builds refuse missing (`lock-missing`) or stale locks; dev builds auto-update `Local` pins.
 - `tundravm lock --check` verifies offline without network access; `tundravm lock --update [NAME]` refreshes pins.
+- An `azure` image's lock also pins each volume's LUN (`volumes`): a new volume takes the lowest free one, an existing one keeps its disk's slot however the image reorders them, and `lock --check` reports a volume the lock does not place.
 
 ## Testing a project
 

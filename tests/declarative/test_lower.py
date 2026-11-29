@@ -139,7 +139,7 @@ def declarative_recipe() -> Recipe:
 
 
 EQUIVALENCE_TREE = "9c5b715b27b31c94171b1b941c234c7cf8684e2821fe6af8267020183fd9972e"
-EQUIVALENCE_RECIPE = "3a6adb8437cc10824664e14298e3bd50186d5eb7114c2c8048083f984140a504"
+EQUIVALENCE_RECIPE = "96af2e8649e0ac4123f7403fb24e7c3409e991c779f1b019923376b082216f0d"
 """The tree and recipe digests :func:`declarative_recipe` lowers to, recorded when the tree
 became mkosi-native (one payload, its cloud glue for every target, ``azure`` a profile
 overlay), and re-recorded when the ESP became a fixed 128M FAT32 and when the unpinned
@@ -151,7 +151,8 @@ glue gained ``azure-vm-utils``, and when every image gained the power button and
 its poweroff units, when the wants links named the unit files, when the instance key
 wrote its environment file, when default debloat also cleared Dropbear host keys, and
 when volume encryption keys unified onto secrets (replacing ``volumes:`` with ``owners:``
-in ``secrets.yaml``).
+in ``secrets.yaml``), and the recipe digest again when an ``azure`` recipe's payload began
+recording each volume's LUN (``volumes``).
 The recipe digest covers the compiler version: ``checkout``, as this checkout runs."""
 
 

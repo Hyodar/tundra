@@ -9,6 +9,10 @@ from pathlib import Path
 from tundravm._source import GitSource, LocalSource
 from tundravm.errors import ValidationError
 
+RUNTIME_MANIFEST = "/etc/tundravm/runtime.json"
+"""Where the image records its runtime contracts (volumes, secrets, the control plane) for
+the tools that deliver and for ``deploy``."""
+
 TOOLS_SUBDIR = "tools"
 """The directory of this repository that holds the Go module the runtime tools build from."""
 TOOLS_LOCAL = "tundravm:tools"

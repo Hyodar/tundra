@@ -823,7 +823,7 @@ def build_parser() -> argparse.ArgumentParser:
         "tundravm deploy azure|gcp --build BUILD [--volume NAME=create:SIZE|existing:ID] [--plan]\n"
         "    publish the build's disk and start a TDX VM from it, with a receipt; every\n"
         "    volume the image declares needs --volume (GCP attaches it as tundravm-NAME,\n"
-        "    Azure at the LUN of its place among the image's volumes). Settings come\n"
+        "    Azure at the LUN the lockfile pins for it). Settings come\n"
         "    from [tool.tundravm.gcp] (project, bucket, zone, machine_type) and\n"
         "    [tool.tundravm.azure] (storage_account, resource_group, location, vm_size,\n"
         "    gallery), or TUNDRAVM_GCP_* / TUNDRAVM_AZURE_*. BUILD is never guessed.\n"

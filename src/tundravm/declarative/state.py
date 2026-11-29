@@ -495,6 +495,7 @@ class StateBuilder:
         keys = [item for item in items if isinstance(item, Key)]
         disks = [item for item in items if isinstance(item, Disk)]
         secrets = [item for item in items if isinstance(item, Secrets)]
+        profile.volumes = list(dict.fromkeys(disk.name for disk in disks))
         secret_paths = _secret_paths(paths, secrets)
         applied = self.modules.setdefault(name, [])
         if keys:

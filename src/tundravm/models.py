@@ -583,6 +583,8 @@ class ProfileState:
     (``systemd-analyze`` for a probe that scores hardening)."""
     containers: list[ContainerSpec] = field(default_factory=list)
     hosts: list[HostsEntry] = field(default_factory=list)
+    volumes: list[str] = field(default_factory=list)
+    """The data disks ``disk-setup`` opens (the image's volumes), in declaration order."""
     """The ``/etc/hosts`` entries this profile pins: ``(address, names)``, in order."""
 
 

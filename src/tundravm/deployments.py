@@ -7,8 +7,8 @@ create cloud firewall rules). Settings come from ``[tool.tundravm.gcp]`` /
 ``[tool.tundravm.azure]`` or ``TUNDRAVM_GCP_*`` / ``TUNDRAVM_AZURE_*``
 (:func:`tundravm.project.deployment_table`). Every volume the image declares must be
 given: ``NAME=create:SIZE`` or ``NAME=existing:ID``. GCP attaches each as device
-``tundravm-NAME``. Azure attaches each at the LUN the image recorded, its position in the
-image's volumes, which the image names ``/dev/disk/by-id/azure-tundravm-NAME``; the deploy
+``tundravm-NAME``. Azure attaches each at the LUN the build recorded (the lockfile's pin,
+else its position), which the image names ``/dev/disk/by-id/azure-tundravm-NAME``; the deploy
 reads the LUNs back from ``az vm show`` and fails when Azure put another disk there.
 
 :func:`upgrade` and :func:`rollback` run plan 6.8's one replacement workflow on GCP, in

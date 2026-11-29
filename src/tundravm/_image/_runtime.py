@@ -8,8 +8,8 @@ values become the declarations the tools and systemd already understand:
   services bind, owned by them; encrypted volumes take their LUKS2 key from their
   :class:`~tundravm.secrets.Secret` at ``/run/tundravm/credentials/<secret>`` (and a
   ``TpmSeal`` secret lowers to a vTPM-persisted ``Key`` via ``key-gen``); on Azure a udev
-  rule gives that name to the data disk at the volume's LUN, its position in the image's
-  volumes;
+  rule gives that name to the data disk at the volume's LUN (its position, or the LUN the
+  lockfile pins once locked);
 - the secrets are entries of one ``Secrets`` block whose targets are files under
   ``/run/tundravm/credentials``, written by the attested endpoint on a session whose TLS
   key a fresh quote bound (for ``OperatorPush``), pulled by ``secret-fetch`` (for pull
@@ -52,6 +52,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 from tundravm._location import declared_at, display_location
 from tundravm._modules import attested_tls, container_ssh
 from tundravm._modules import tdxs as _tdxs
+from tundravm._modules.base import RUNTIME_MANIFEST
 from tundravm._modules.init import HELD_TARGET
 from tundravm._platforms import azure
 from tundravm.declarative import model as dm
@@ -103,7 +104,6 @@ __all__ = [
     "services_of",
 ]
 
-RUNTIME_MANIFEST = "/etc/tundravm/runtime.json"
 """What the image needs at run time, for the tools that deliver it."""
 
 SECRETS_PULL_CONFIG = "/etc/tundravm/secrets-pull.json"
@@ -443,7 +443,8 @@ class Runtime:
     switchable: bool = False
     """The firewall has modes, which an operator switches over the attested endpoint."""
     azure: bool = False
-    """The image targets Azure: each volume is the data disk at its LUN, its position."""
+    """The image targets Azure: each volume is the data disk at its LUN. Lowering numbers
+    them by position; compiling against a lockfile keeps the LUNs it pins (``volumes``)."""
     filtered: bool = True
     """The image's firewall filters outbound traffic (not ``Network(egress=Open())``)."""
     read: Reads = Reads()
@@ -707,7 +708,8 @@ class Runtime:
         for volume in self.volumes:
             found.extend(self.volume(volume))
         if self.azure and self.volumes:
-            rules = azure.volume_rules([volume.serial for volume in self.volumes])
+            luns = azure.assign_luns({}, [volume.name for volume in self.volumes])
+            rules = azure.volume_rules({v.serial: luns[v.name] for v in self.volumes})
             found.append(dm.File(azure.VOLUME_RULES_PATH, rules))
         found.extend(_generate(item) for item in self.generated())
         if self.control_plane:
