@@ -90,6 +90,10 @@ tundravm show latest --measurements
 
 Use `tundravm check` to lint the image before building. For `lock`, `build`, `deploy`, `attest`, and `secrets`, see [The Guide](docs/guide.md) and the [Cookbook](docs/howto.md).
 
+## Batteries included
+
+The hard parts of a confidential VM come as components an image opts into: `Tdxs` for quotes, the attested endpoint for secret delivery and volume unlock, encrypted volumes, TPM-sealed keys, firewall modes, restricted SSH logins. Each is one declaration; the runtime tools behind them are built from [`tools/`](tools/) into the image only when used.
+
 ## Documentation
 
 | Goal | Read |
