@@ -195,7 +195,7 @@ func TestLuksOps_FormatLuks(t *testing.T) {
 		mr.on("", nil, "cryptsetup", "luksFormat", "--type", "luks2", "--batch-mode", "--key-file=-", "/dev/sdb")
 		ops := NewLuksOps(mr)
 
-		err := ops.FormatLuks(ctx, "/dev/sdb", "my-secret-key")
+		err := ops.FormatLuks(ctx, "/dev/sdb", "my-secret-key", "")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -213,11 +213,19 @@ func TestLuksOps_FormatLuks(t *testing.T) {
 		mr.on("", fmt.Errorf("device busy"), "cryptsetup", "luksFormat", "--type", "luks2", "--batch-mode", "--key-file=-", "/dev/sdb")
 		ops := NewLuksOps(mr)
 
-		err := ops.FormatLuks(ctx, "/dev/sdb", "key")
+		err := ops.FormatLuks(ctx, "/dev/sdb", "key", "")
 		if err == nil {
 			t.Fatal("expected error")
 		}
 	})
+}
+
+func TestLuksOps_FormatLuksLabel(t *testing.T) {
+	mr := newMockRunner()
+	mr.on("", nil, "cryptsetup", "luksFormat", "--type", "luks2", "--batch-mode", "--label", "data", "--key-file=-", "/dev/sdb")
+	if err := NewLuksOps(mr).FormatLuks(context.Background(), "/dev/sdb", "key", "data"); err != nil {
+		t.Fatalf("FormatLuks with a label: %v", err)
+	}
 }
 
 func TestLuksOps_OpenLuks(t *testing.T) {

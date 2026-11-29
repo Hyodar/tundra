@@ -136,6 +136,35 @@ func TestConfig_Validate(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "label of 16 bytes",
+			cfg: Config{Disks: map[string]DiskConfig{
+				"d": {Strategy: "largest", Format: "always", MountAt: "/mnt", Label: "tundravm-data-01"},
+			}},
+			wantErr: false,
+		},
+		{
+			name: "label of 17 bytes",
+			cfg: Config{Disks: map[string]DiskConfig{
+				"d": {Strategy: "largest", Format: "always", MountAt: "/mnt", Label: "tundravm-data-001"},
+			}},
+			wantErr: true,
+		},
+		{
+			name: "uppercase label",
+			cfg: Config{Disks: map[string]DiskConfig{
+				"d": {Strategy: "largest", Format: "always", MountAt: "/mnt", Label: "Data"},
+			}},
+			wantErr: true,
+		},
+		{
+			name: "label shared by two disks",
+			cfg: Config{Disks: map[string]DiskConfig{
+				"a": {Strategy: "largest", Format: "always", MountAt: "/a", Label: "data"},
+				"b": {Strategy: "largest", Format: "always", MountAt: "/b", Label: "data"},
+			}},
+			wantErr: true,
+		},
+		{
 			name: "valid pathglob",
 			cfg: Config{Disks: map[string]DiskConfig{
 				"d": {

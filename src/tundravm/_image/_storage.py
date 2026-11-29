@@ -54,7 +54,8 @@ class Volume(Located):
     configuration (``deploy --volume data=create:100GiB``). The attachment is found by
     name: QEMU's ``serial=`` or GCP's device name ``tundravm-<name>`` (:attr:`serial`),
     through ``/dev/disk/by-id/``, never by probe order. On Azure the disk at the volume's
-    LUN, its position among the image's volumes, gets that name.
+    LUN, its position among the image's volumes, gets that name. A formatted disk is found
+    by its own label ``tvm-<name>`` first, so it survives a moved attachment.
 
     Encrypted volumes format as LUKS2 with *filesystem* inside (ext4, the one
     ``disk-setup`` formats), formatted only while carrying no initialisation token: an open

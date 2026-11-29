@@ -18,6 +18,7 @@ TOOL_PROGRAMS: Mapping[str, Mapping[str, str]] = {
     "attested-endpoint": {},
     "disk-setup": {
         "mkfs.ext4": "e2fsprogs",
+        "e2label": "e2fsprogs",
         "mount": "mount",
         "umount": "mount",
     },

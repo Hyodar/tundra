@@ -61,21 +61,28 @@ func (l *LuksOps) InitToken(ctx context.Context, path string) (bool, string, err
 // read from stdin stops at its first newline, so "a\nb" and "a" would open the same volume.
 const keyFromStdin = "--key-file=-"
 
-// FormatLuks formats the device as LUKS2 with the given passphrase, all of it the key.
-func (l *LuksOps) FormatLuks(ctx context.Context, device, passphrase string) error {
-	slog.InfoContext(ctx, "formatting LUKS2 device", "device", device)
+// FormatLuks formats the device as LUKS2 with the given passphrase, all of it the key,
+// and the header labelled label unless it is empty.
+func (l *LuksOps) FormatLuks(ctx context.Context, device, passphrase, label string) error {
+	slog.InfoContext(ctx, "formatting LUKS2 device", "device", device, "label", label)
 
-	_, err := l.Runner.RunWithStdin(ctx, passphrase,
-		"cryptsetup", "luksFormat",
-		"--type", "luks2",
-		"--batch-mode",
-		keyFromStdin,
-		device,
-	)
+	args := []string{"cryptsetup", "luksFormat", "--type", "luks2", "--batch-mode"}
+	if label != "" {
+		args = append(args, "--label", label)
+	}
+	_, err := l.Runner.RunWithStdin(ctx, passphrase, append(args, keyFromStdin, device)...)
 	if err != nil {
 		return fmt.Errorf("format luks: %w", err)
 	}
 
+	return nil
+}
+
+// SetLabel writes label into the LUKS2 header of device.
+func (l *LuksOps) SetLabel(ctx context.Context, device, label string) error {
+	if _, err := l.Runner.Run(ctx, "cryptsetup", "config", "--label", label, device); err != nil {
+		return fmt.Errorf("set luks label: %w", err)
+	}
 	return nil
 }
 

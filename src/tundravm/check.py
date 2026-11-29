@@ -209,7 +209,7 @@ _PACKAGE_BINARIES: Mapping[str, frozenset[str]] = {
     "bind9-dnsutils": frozenset({"dig", "nslookup"}),
     "dnsutils": frozenset({"dig", "nslookup"}),
     "dropbear-bin": frozenset({"dbclient", "dropbear", "dropbearconvert", "dropbearkey"}),
-    "e2fsprogs": frozenset({"e2fsck", "mkfs.ext4", "resize2fs"}),
+    "e2fsprogs": frozenset({"e2fsck", "e2label", "mkfs.ext4", "resize2fs"}),
     "iproute2": frozenset({"bridge", "ip", "ss", "tc"}),
     "iputils-ping": frozenset({"ping"}),
     "kmod": frozenset({"insmod", "lsmod", "modprobe", "rmmod"}),

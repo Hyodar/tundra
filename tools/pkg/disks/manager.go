@@ -111,7 +111,7 @@ func (m *Manager) SetupAll(ctx context.Context) error {
 // SetupDisk performs the full setup flow for a single named disk.
 //
 // Decision tree:
-//  1. Find the physical device using the configured strategy.
+//  1. Find the physical device by its label, else by the configured strategy.
 //  2. If encryption_key is set (encrypted disk):
 //     a. Check if device is already LUKS.
 //     b. Determine whether to format based on the format policy.
@@ -129,18 +129,43 @@ func (m *Manager) SetupDisk(ctx context.Context, name string) error {
 	slog.InfoContext(ctx, "setting up disk", "name", name)
 
 	// Step 1: Find the physical device.
-	devicePath, err := m.findDisk(md.Config)
+	devicePath, by, err := m.locate(md.Config)
 	if err != nil {
 		return fmt.Errorf("setup disk %q: find device: %w", name, err)
 	}
 	md.DevicePath = devicePath
-	slog.InfoContext(ctx, "found device", "name", name, "device", devicePath)
+	slog.InfoContext(ctx, "found device", "name", name, "device", devicePath, "by", by)
 
 	if m.isEncrypted(md.Config) {
 		return m.setupEncryptedDisk(ctx, md)
 	}
 
 	return m.setupPlainDisk(ctx, md)
+}
+
+// locate finds cfg's device by its label first, then by its strategy, and names the way
+// it was found.
+func (m *Manager) locate(cfg DiskConfig) (string, string, error) {
+	if cfg.Label != "" {
+		device, err := findByLabel(cfg.Label)
+		if err == nil {
+			return device, "label", nil
+		}
+		slog.Debug("not found by label", "label", cfg.Label, "err", err)
+	}
+	device, err := m.findDisk(cfg)
+	return device, cfg.Strategy, err
+}
+
+// migrateLabel writes md's label onto an existing volume, made before labels; a failure
+// only warns, the volume is set up all the same.
+func (m *Manager) migrateLabel(ctx context.Context, md *ManagedDisk, set func(context.Context, string, string) error) {
+	if md.Config.Label == "" {
+		return
+	}
+	if err := set(ctx, md.DevicePath, md.Config.Label); err != nil {
+		slog.WarnContext(ctx, "label not written", "disk", md.Name, "device", md.DevicePath, "label", md.Config.Label, "err", err)
+	}
 }
 
 // setupEncryptedDisk handles the LUKS-encrypted disk workflow.
@@ -213,7 +238,7 @@ func (m *Manager) formatAndMountEncrypted(ctx context.Context, md *ManagedDisk) 
 		}
 	}
 
-	if err := m.luks.FormatLuks(ctx, md.DevicePath, key); err != nil {
+	if err := m.luks.FormatLuks(ctx, md.DevicePath, key, md.Config.Label); err != nil {
 		return fmt.Errorf("disk %q: %w", md.Name, err)
 	}
 
@@ -239,9 +264,10 @@ func (m *Manager) formatAndMountEncrypted(ctx context.Context, md *ManagedDisk) 
 
 // fillVolume makes the filesystem on md's open mapping, and only then writes the init
 // token, so a kill before mkfs leaves a volume the next boot formats again; it mounts it,
-// creates its directories and writes the owner's copy. It says whether it mounted.
+// creates its directories and writes the owner's copy. It says whether it mounted. The
+// ext4 is unlabelled: the header holds the label, so by-label never names the mapping.
 func (m *Manager) fillVolume(ctx context.Context, md *ManagedDisk, pinned string) (bool, error) {
-	if err := m.fs.CreateFilesystem(ctx, md.MapperDevice); err != nil {
+	if err := m.fs.CreateFilesystem(ctx, md.MapperDevice, ""); err != nil {
 		return false, err
 	}
 	if err := m.luks.StoreInitToken(ctx, md.DevicePath, md.Name); err != nil {
@@ -287,6 +313,7 @@ func (m *Manager) mountExistingEncrypted(ctx context.Context, md *ManagedDisk) e
 	if err := m.luks.OpenLuks(ctx, md.DevicePath, md.MapperName, key); err != nil {
 		return fmt.Errorf("disk %q: %w", md.Name, err)
 	}
+	m.migrateLabel(ctx, md, m.luks.SetLabel)
 
 	if err := m.fs.MountDevice(ctx, md.MapperDevice, md.Config.MountAt); err != nil {
 		m.closeVolume(ctx, md, false)
@@ -390,13 +417,16 @@ func (m *Manager) setupPlainDisk(ctx context.Context, md *ManagedDisk) error {
 	shouldFormat := m.shouldFormat(md.Config.Format, hasFS, hasFS)
 
 	if shouldFormat {
-		if err := m.fs.CreateFilesystem(ctx, md.DevicePath); err != nil {
+		if err := m.fs.CreateFilesystem(ctx, md.DevicePath, md.Config.Label); err != nil {
 			return fmt.Errorf("disk %q: %w", md.Name, err)
 		}
 	}
 
 	if err := m.fs.MountDevice(ctx, md.DevicePath, md.Config.MountAt); err != nil {
 		return fmt.Errorf("disk %q: %w", md.Name, err)
+	}
+	if !shouldFormat {
+		m.migrateLabel(ctx, md, m.fs.SetLabel)
 	}
 
 	dirs := md.Config.EffectiveDirs()
@@ -524,10 +554,12 @@ func (m *Manager) SyncOwners(ctx context.Context) error {
 	return nil
 }
 
+// waitDisk polls for cfg's device by label and by strategy, up to ownerWait, so a late
+// udev link for either is still caught.
 func (m *Manager) waitDisk(cfg DiskConfig) (string, error) {
 	deadline := time.Now().Add(m.ownerWait)
 	for {
-		device, err := m.findDisk(cfg)
+		device, _, err := m.locate(cfg)
 		if err == nil || !time.Now().Before(deadline) {
 			return device, err
 		}

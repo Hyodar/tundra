@@ -16,7 +16,7 @@ func TestFilesystemOps_CreateFilesystem(t *testing.T) {
 		mr.on("", nil, "mkfs.ext4", "-F", "/dev/mapper/crypt_disk_persistent")
 		fs := NewFilesystemOps(mr)
 
-		err := fs.CreateFilesystem(ctx, "/dev/mapper/crypt_disk_persistent")
+		err := fs.CreateFilesystem(ctx, "/dev/mapper/crypt_disk_persistent", "")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -30,11 +30,19 @@ func TestFilesystemOps_CreateFilesystem(t *testing.T) {
 		mr.on("", errFake, "mkfs.ext4", "-F", "/dev/sdb")
 		fs := NewFilesystemOps(mr)
 
-		err := fs.CreateFilesystem(ctx, "/dev/sdb")
+		err := fs.CreateFilesystem(ctx, "/dev/sdb", "")
 		if err == nil {
 			t.Fatal("expected error")
 		}
 	})
+}
+
+func TestFilesystemOps_CreateFilesystemLabel(t *testing.T) {
+	mr := newMockRunner()
+	mr.on("", nil, "mkfs.ext4", "-F", "-L", "data", "/dev/sdb")
+	if err := NewFilesystemOps(mr).CreateFilesystem(context.Background(), "/dev/sdb", "data"); err != nil {
+		t.Fatalf("CreateFilesystem with a label: %v", err)
+	}
 }
 
 func TestFilesystemOps_MountDevice(t *testing.T) {

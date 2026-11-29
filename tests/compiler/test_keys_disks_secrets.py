@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import conf_list
+from tundravm._modules.disk_encryption import disk_label
 from tundravm._source import GitSource
 from tundravm.declarative import (
     BootStep,
@@ -225,6 +226,22 @@ def test_disk_encryption_registers_init_script(tmp_path: Path) -> None:
     assert 'encryption_key_path: "/persistent/key"' in config
     assert 'mount_at: "/data"' in config
     assert 'pattern: "/dev/vdb"' in config
+    assert "label:" not in config  # an ext4 label cannot hold "disk_persistent"
+
+
+def test_the_disk_label_is_short_enough_for_ext4_or_absent() -> None:
+    assert disk_label("data") == "tvm-data"
+    assert disk_label("a-very-long1") == "tvm-a-very-long1"  # 16 bytes, the ext4 limit
+    assert disk_label("a-very-long12") is None
+    assert disk_label("disk_persistent") is None
+    assert disk_label("Data") is None
+
+
+def test_a_disk_is_labelled_for_disk_setup_to_find_it_by(tmp_path: Path) -> None:
+    disk = Disk("data", "/persistent/data", device="/dev/disk/by-id/*-tundravm-data")
+    tree = _compile(tmp_path, disk, *_probes(disk.ready))
+    config = tree.read(DISK_CONFIG)
+    assert config.index('label: "tvm-data"') < config.index('strategy: "pathglob"')
 
 
 def test_disk_encryption_renders_custom_disk_config(tmp_path: Path) -> None:

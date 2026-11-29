@@ -36,18 +36,7 @@ func (f *PathGlobFinder) Find() (string, error) {
 			continue
 		}
 
-		// Must be a block device (not a character device).
-		info, err := os.Stat(m)
-		if err != nil {
-			continue
-		}
-
-		// Regular files and directories are not block devices.
-		// On Linux, block devices have ModeDevice set but NOT ModeCharDevice.
-		if info.Mode()&os.ModeDevice == 0 {
-			continue
-		}
-		if info.Mode()&os.ModeCharDevice != 0 {
+		if !isBlockDevice(m) {
 			continue
 		}
 
@@ -55,4 +44,14 @@ func (f *PathGlobFinder) Find() (string, error) {
 	}
 
 	return "", fmt.Errorf("pathglob finder: no matching block device for pattern %q", f.Pattern)
+}
+
+// isBlockDevice reports whether path is a block device: on Linux ModeDevice is set and
+// ModeCharDevice is not. Tests can override it.
+var isBlockDevice = func(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeDevice != 0 && info.Mode()&os.ModeCharDevice == 0
 }

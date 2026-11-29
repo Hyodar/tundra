@@ -25,15 +25,29 @@ func NewFilesystemOps(runner exec.Runner) *FilesystemOps {
 	return &FilesystemOps{Runner: runner}
 }
 
-// CreateFilesystem creates an ext4 filesystem on the given device.
-func (f *FilesystemOps) CreateFilesystem(ctx context.Context, device string) error {
-	slog.InfoContext(ctx, "creating ext4 filesystem", "device", device)
+// CreateFilesystem creates an ext4 filesystem on the given device, labelled label unless
+// it is empty.
+func (f *FilesystemOps) CreateFilesystem(ctx context.Context, device, label string) error {
+	slog.InfoContext(ctx, "creating ext4 filesystem", "device", device, "label", label)
 
-	_, err := f.Runner.Run(ctx, "mkfs.ext4", "-F", device)
+	var err error
+	if label == "" {
+		_, err = f.Runner.Run(ctx, "mkfs.ext4", "-F", device)
+	} else {
+		_, err = f.Runner.Run(ctx, "mkfs.ext4", "-F", "-L", label, device)
+	}
 	if err != nil {
 		return fmt.Errorf("create filesystem: %w", err)
 	}
 
+	return nil
+}
+
+// SetLabel writes label into the ext4 filesystem on device.
+func (f *FilesystemOps) SetLabel(ctx context.Context, device, label string) error {
+	if _, err := f.Runner.Run(ctx, "e2label", device, label); err != nil {
+		return fmt.Errorf("set ext4 label: %w", err)
+	}
 	return nil
 }
 

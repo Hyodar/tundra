@@ -1,5 +1,6 @@
 disks:
   data:
+    label: "tvm-data"
     strategy: "pathglob"
     strategy_config:
       pattern: "/dev/disk/by-id/*-tundravm-data"

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 
 	"gopkg.in/yaml.v3"
@@ -38,6 +39,10 @@ type DiskConfig struct {
 	// MountAt is the mount point path.
 	MountAt string `yaml:"mount_at"`
 
+	// Label names the volume on its disk (the LUKS2 header, or the ext4 filesystem of a
+	// plain disk), so /dev/disk/by-label finds it before the strategy does.
+	Label string `yaml:"label"`
+
 	// Owner is the file holding the boot's owner key (/run/tundravm/owner/<name>), set for
 	// an operator-owned encrypted volume: its header pins, in the owner token, the one key the
 	// attested endpoint takes deliveries from (package owner).
@@ -53,6 +58,11 @@ var validStrategies = []string{"largest", "pathglob"}
 
 // validFormats lists the supported format policies.
 var validFormats = []string{"always", "on_initialize", "on_fail", "never"}
+
+// validLabel is what a label may hold; ext4 caps it at maxLabelLen bytes.
+var validLabel = regexp.MustCompile(`^[a-z0-9-]+$`)
+
+const maxLabelLen = 16
 
 // LoadConfig reads and parses a YAML configuration file.
 func LoadConfig(path string) (*Config, error) {
@@ -75,6 +85,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("validate config: no disks configured")
 	}
 
+	labels := make(map[string]string)
 	for name, d := range c.Disks {
 		if !slices.Contains(validStrategies, d.Strategy) {
 			return fmt.Errorf("validate config: disk %q: unsupported strategy %q", name, d.Strategy)
@@ -96,6 +107,16 @@ func (c *Config) Validate() error {
 
 		if d.MountAt == "" {
 			return fmt.Errorf("validate config: disk %q: mount_at is required", name)
+		}
+
+		if d.Label != "" {
+			if len(d.Label) > maxLabelLen || !validLabel.MatchString(d.Label) {
+				return fmt.Errorf("validate config: disk %q: label %q must be 1 to %d bytes of [a-z0-9-]", name, d.Label, maxLabelLen)
+			}
+			if other, ok := labels[d.Label]; ok {
+				return fmt.Errorf("validate config: disks %q and %q share label %q", other, name, d.Label)
+			}
+			labels[d.Label] = name
 		}
 	}
 

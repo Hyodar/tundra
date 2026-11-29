@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 from dataclasses import dataclass, field
 from typing import Literal
@@ -41,6 +42,23 @@ _OWNER_HARDENING: tuple[tuple[str, str], ...] = (
 )
 """Root with the volumes' devices (it reads and writes their headers) and no network; no
 ``ProtectClock``, which would limit the devices to the clock's."""
+
+
+LABEL_PREFIX = "tvm-"
+"""What a volume's own label starts with: ``tvm-<name>``, written into the LUKS2 header
+(or the ext4 label of an unencrypted volume) when ``disk-setup`` formats it. ext4 labels
+hold 16 bytes, so the prefix is short; a volume name is at most 11."""
+
+
+_LABELLED = re.compile(r"[a-z0-9-]{1,12}")
+
+
+def disk_label(name: str) -> str | None:
+    """The label ``disk-setup`` finds the disk *name* by once it is formatted, before the
+    attachment link (whose Azure LUN may move): ``tvm-<name>``. ``None`` for a name an ext4
+    label cannot hold (longer than 12, or outside ``a-z``, ``0-9`` and ``-``): such a disk
+    is found by its attachment alone."""
+    return f"{LABEL_PREFIX}{name}" if _LABELLED.fullmatch(name) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,9 +220,11 @@ class DiskEncryption(Module):
         """The aggregate ``disk-setup`` config: one entry per disk."""
         lines = ["disks:"]
         for spec in self.disks:
+            label = disk_label(spec.name)
             lines.extend(
                 (
                     f"  {spec.name}:",
+                    *(() if label is None else (f'    label: "{label}"',)),
                     *self._strategy_lines(spec),
                     f'    format: "{spec.format_policy}"',
                     f'    mount_at: "{spec.mount_at}"',
