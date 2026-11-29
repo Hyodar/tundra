@@ -276,7 +276,7 @@ def test_slugs_follow_github() -> None:
 @pytest.mark.parametrize(
     ("page", "limit"),
     [
-        ("README.md", 850),
+        ("README.md", 650),
         ("docs/terms.md", 600),
         ("docs/guide.md", 1750),
         ("docs/howto.md", 1000),
@@ -291,7 +291,7 @@ def test_pages_stay_short(page: str, limit: int) -> None:
 
 def test_the_guide_pages_share_one_budget() -> None:
     words = {page: len(_text(page).split()) for page in GUIDE_PAGES}
-    assert sum(words.values()) <= 7100, words
+    assert sum(words.values()) <= 6950, words
 
 
 def test_each_task_stays_under_100_words() -> None:

@@ -11,9 +11,22 @@
 
 <br>
 
-**tundravm** is an image compiler and operations CLI built on top of `mkosi` for reproducible Intel TDX confidential VMs. Describe an entire OS in one Python file—then inspect, lint, diff, boot-probe, reproducibly build, deploy, attest, and upgrade it from a single CLI without hand-writing `mkosi.conf` trees, systemd hardening, nftables rules, or LUKS unlock scripts.
+**tundravm** compiles a Python `Image` definition into a reproducible `mkosi` 27.1 tree for Intel TDX VMs, and provides a CLI to inspect, test, build, deploy, and operate the resulting images.
 
-## What an image looks like
+## Quickstart
+
+Requires Debian 13 or Ubuntu 24.04 (`lima` backend on macOS).
+
+```console
+$ sudo apt install debian-archive-keyring qemu-system-x86 ovmf
+$ uv tool install git+https://github.com/Hyodar/tundra@master
+$ tundravm doctor
+$ tundravm new my-image && cd my-image
+```
+
+## Define an image
+
+`image.py` declares packages, files, services, volumes, secrets, and ingress:
 
 ```python
 from tundravm import AttestedTLS, DevAccess, File, Image, Secret, Service, TcpProbe, Volume
@@ -39,26 +52,18 @@ image = Image(
 )
 ```
 
-Every `Image` compiles to a readable, standalone `mkosi` 27.1 tree with pinned Debian trixie packages, strict systemd sandboxing, default-deny inbound and outbound firewalling, NTS time, DNS-over-TLS, and `tdxs` attestation built in.
+## Inspect and check
 
-```text
-image.py ─▶ show / check ─▶ dev (QEMU + probe) ─▶ lock / build / verify ─▶ deploy ─▶ attest ─▶ secrets
-```
-
-## Engineering workflow on top of `mkosi`
-
-### Examine, lint & diff before building
-
-Inspect what an image actually puts into the OS in milliseconds—no VM or `mkosi` run required—and commit the generated `mkosi/` tree so code reviews show exact systemd, firewall, and package diffs:
+Inspect the resolved image, check lint rules, diff two revisions (or two builds), or emit the standalone `mkosi/` tree:
 
 ```console
-$ tundravm show image.py --profile production   # services, packages, firewall, control plane
-$ tundravm show --diff old.py new.py            # OS-level diff between revisions or builds
-$ tundravm check image.py --tree mkosi          # static security linter + golden tree check
-$ tundravm build --tree-only mkosi              # emit a standalone mkosi 27.1 project
+$ tundravm show image.py --profile production
+$ tundravm show --diff old.py new.py
+$ tundravm check image.py --tree mkosi
+$ tundravm build --tree-only mkosi
 ```
 
-`tundravm show` resolves every declaration into concrete OS facts:
+`tundravm show` prints the resolved services, packages, units, firewall rules, and control plane:
 
 ```text
 Services (1):
@@ -81,51 +86,39 @@ Control plane (3):
   secret api-token  the operator, over the endpoint
 ```
 
-### Iterate locally in QEMU
+## Run locally
 
-`dev` builds the development profile, boots it locally under QEMU, and runs the compiled-in boot probe verifying services, ports, egress rules, hardening, and attestation:
+`dev` builds the `dev` profile, boots it under QEMU, runs the in-guest boot probe, and streams the console:
 
 ```console
-$ tundravm dev                                  # build --dev, boot QEMU, run boot probe
-$ tundravm run status                           # check instance state, ports, owner
-$ tundravm run probe                            # re-read boot probe verdicts
-$ tundravm run logs                             # stream serial console logs
+$ tundravm dev
+$ tundravm run status
+$ tundravm run probe
+$ tundravm run logs
 ```
 
-### Lock, build & verify
+## Lock, build, and verify
 
-Pin every Debian snapshot, source checkout, and Go/Rust/.NET toolchain into `build/tundravm.lock`, produce immutable artifacts (`qemu.raw`, `gcp.tar.gz`, `azure.vhd`) with offline TDX register predictions (`measurements.json`) and an SPDX SBOM, and prove bit-for-bit reproducibility:
+`lock` pins the Debian snapshot, source commits/digests, and Go/Rust/.NET toolchains into `build/tundravm.lock`. `build` writes disk artifacts (`qemu.raw`, `gcp.tar.gz`, `azure.vhd`), `measurements.json` (predicted MRTD and RTMR0–2), `manifest.json`, and `sbom.spdx.json` under `build/demo/`:
 
 ```console
-$ tundravm lock                                 # pin snapshot, sources & toolchains
-$ tundravm build --target gcp                   # build immutable artifacts + measurements.json + SBOM
+$ tundravm lock
+$ tundravm build --target gcp
 $ tundravm verify build/demo/latest-production --rebuild
 ```
 
-### Deploy, attest, deliver secrets & upgrade
+## Deploy, attest, and operate
 
-Dry-run cloud calls with `--plan`, verify a fresh nonce-bound quote before releasing any credential or volume key, and upgrade by launching and attesting a fresh replacement VM before moving disks:
+Use `--plan` to preview cloud CLI calls before deploying. After boot, attest the instance (optionally checking an `AttestedTLS` listener with `--tls`), deliver volume keys and secrets over the bound TLS session, connect over SSH, or upgrade/roll back by replacing the VM and moving its disks:
 
 ```console
 $ tundravm deploy gcp --build latest --volume data=create:100GiB --plan
 $ tundravm deploy gcp --build latest --volume data=create:100GiB
 $ tundravm attest demo-1 --policy build/demo/latest-production/measurements.json --tls 443
 $ tundravm secrets deliver demo-1 data-key=@data-key api-token=@token
-$ tundravm ssh demo-1                           # quote-pinned host keys, measured command menu
+$ tundravm ssh demo-1
 $ tundravm deploy upgrade demo-1 --build latest --policy policies/new.json data-key=@data-key api-token=@token
 $ tundravm deploy rollback demo-2 --policy policies/old.json data-key=@data-key api-token=@token
-```
-
-## Quickstart
-
-Requires Debian 13 or Ubuntu 24.04 (`lima` backend on macOS).
-
-```console
-$ sudo apt install debian-archive-keyring qemu-system-x86 ovmf
-$ uv tool install git+https://github.com/Hyodar/tundra@master
-$ tundravm doctor
-$ tundravm new my-image && cd my-image
-$ uv run tundravm dev
 ```
 
 ## Documentation
@@ -138,7 +131,7 @@ $ uv run tundravm dev
 | Threat model, attestation, and incident recovery | [Trust & Recovery](docs/trust.md) |
 | Look up unfamiliar TDX / mkosi terms | [Glossary](docs/terms.md) |
 
-See [`examples/attested-node`](examples/attested-node/) and [`examples/flashbox`](examples/flashbox/) (Flashbots' searcher sandbox ported to one `Image`) for full production-shaped images.
+See [`examples/attested-node`](examples/attested-node/) and [`examples/flashbox`](examples/flashbox/) for full production-shaped images.
 
 ## Contributing
 
