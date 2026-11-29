@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 395" width="820" height="395" role="img" aria-label="tundravm show latest --measurements --color always">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#060d1a"/>
+      <stop offset="100%" stop-color="#0a1628"/>
+    </linearGradient>
+  </defs>
+  <style>
+    text { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; font-size: 12.2px; }
+  </style>
+  <rect x="0.5" y="0.5" width="819" height="394" rx="10" fill="url(#bg)" stroke="#1e293b" stroke-width="1"/>
+  <path d="M 1 34 H 819" stroke="#1e293b" stroke-width="1"/>
+  <circle cx="18" cy="17" r="4.5" fill="#334155"/>
+  <circle cx="33" cy="17" r="4.5" fill="#334155"/>
+  <circle cx="48" cy="17" r="4.5" fill="#334155"/>
+  <text x="68" y="21" fill="#94a3b8" font-weight="600">tundravm show latest --measurements --color always</text>
+  <text x="22" y="59" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">qemu/uki  payload.efi  </tspan><tspan fill="#4ade80">predicted</tspan></text>
+  <text x="22" y="77.5" xml:space="preserve"><tspan fill="#64748b">  tool     tundravm-measure 1.0+attest-12f1e29.dstack-mr-gcp-b16e08b</tspan></text>
+  <text x="22" y="96" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">RTMR1</tspan><tspan fill="#e2e8f0">    fd8ec7c11a801f80f25c91b9e41736386610bd265dcae25648c30cb0c7c0f818944b5f04eab8e7fa0b9077be0d450077</tspan></text>
+  <text x="22" y="114.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">RTMR2</tspan><tspan fill="#e2e8f0">    f9a9e00cb240d1de2479d6814065428f69dc8bc55a77b792152788f487afd81be72a92c54f9ffc4954646822aa934ae3</tspan></text>
+  <text x="22" y="133" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">MRTD</tspan><tspan fill="#e2e8f0">     </tspan><tspan fill="#fbbf24">unknown:</tspan><tspan fill="#e2e8f0"> QEMU: depends on the host's TDVF/OVMF build, its ACPI tables and the VM's memory</tspan></text>
+  <text x="22" y="151.5" xml:space="preserve"><tspan fill="#e2e8f0">           </tspan><tspan fill="#e2e8f0">layout; take it from a quote of a host you trust</tspan></text>
+  <text x="22" y="170" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">RTMR0</tspan><tspan fill="#e2e8f0">    </tspan><tspan fill="#fbbf24">unknown:</tspan><tspan fill="#e2e8f0"> QEMU: depends on the host's TDVF/OVMF build, its ACPI tables and the VM's memory</tspan></text>
+  <text x="22" y="188.5" xml:space="preserve"><tspan fill="#e2e8f0">           </tspan><tspan fill="#e2e8f0">layout; take it from a quote of a host you trust</tspan></text>
+  <text x="22" y="207" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">RTMR3</tspan><tspan fill="#e2e8f0">    </tspan><tspan fill="#64748b">outside the policy: no event schema is defined for RTMR3</tspan></text>
+  <text x="22" y="225.5" xml:space="preserve"><tspan fill="#f8fafc" font-weight="700">qemu/disk  qemu.raw  </tspan><tspan fill="#4ade80">predicted</tspan></text>
+  <text x="22" y="244" xml:space="preserve"><tspan fill="#64748b">  tool     tundravm-measure 1.0+attest-12f1e29.dstack-mr-gcp-b16e08b</tspan></text>
+  <text x="22" y="262.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">RTMR1</tspan><tspan fill="#e2e8f0">    b90e33fe910bf0a7de9fb76b33cbd42f19043c1dc9d304a336d25e2e5d796fe3b5686bc80e01aadbba09bd169d2a4bcb</tspan></text>
+  <text x="22" y="281" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">RTMR2</tspan><tspan fill="#e2e8f0">    f9a9e00cb240d1de2479d6814065428f69dc8bc55a77b792152788f487afd81be72a92c54f9ffc4954646822aa934ae3</tspan></text>
+  <text x="22" y="299.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">MRTD</tspan><tspan fill="#e2e8f0">     </tspan><tspan fill="#fbbf24">unknown:</tspan><tspan fill="#e2e8f0"> QEMU: depends on the host's TDVF/OVMF build, its ACPI tables and the VM's memory</tspan></text>
+  <text x="22" y="318" xml:space="preserve"><tspan fill="#e2e8f0">           </tspan><tspan fill="#e2e8f0">layout; take it from a quote of a host you trust</tspan></text>
+  <text x="22" y="336.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">RTMR0</tspan><tspan fill="#e2e8f0">    </tspan><tspan fill="#fbbf24">unknown:</tspan><tspan fill="#e2e8f0"> QEMU: depends on the host's TDVF/OVMF build, its ACPI tables and the VM's memory</tspan></text>
+  <text x="22" y="355" xml:space="preserve"><tspan fill="#e2e8f0">           </tspan><tspan fill="#e2e8f0">layout; take it from a quote of a host you trust</tspan></text>
+  <text x="22" y="373.5" xml:space="preserve"><tspan fill="#e2e8f0">  </tspan><tspan fill="#22d3ee">RTMR3</tspan><tspan fill="#e2e8f0">    </tspan><tspan fill="#64748b">outside the policy: no event schema is defined for RTMR3</tspan></text>
+</svg>

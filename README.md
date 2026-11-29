@@ -75,6 +75,19 @@ tundravm show --diff HEAD --profile production
   <img src="docs/cli-diff.svg" alt="tundravm show --diff HEAD --profile production --color always" width="820"/>
 </p>
 
+## Measure
+
+Every build predicts the registers a TDX quote of the image will report, per target and boot path:
+
+```sh
+tundravm build
+tundravm show latest --measurements
+```
+
+<p>
+  <img src="docs/cli-measure.svg" alt="tundravm show latest --measurements --color always" width="820"/>
+</p>
+
 Use `tundravm check` to lint the image before building. For `lock`, `build`, `deploy`, `attest`, and `secrets`, see [The Guide](docs/guide.md) and the [Cookbook](docs/howto.md).
 
 ## Documentation
