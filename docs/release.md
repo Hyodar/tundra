@@ -45,8 +45,8 @@ private repositories only on Enterprise Cloud.
 
 ## What a user installs
 
-```console
-$ uv tool install git+https://github.com/Hyodar/tundra@v2.0.0
+```sh
+uv tool install git+https://github.com/Hyodar/tundra@v2.0.0
 ```
 
 The tag pins the release, and so does the wheel attached to it. An image built with either

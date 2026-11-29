@@ -101,10 +101,10 @@ If attestation fails in step 2, the old VM stays untouched. `deploy rollback INS
 
 Stop the dead/old VM first so two VMs never attach the same disk, then redeploy with `existing:<disk>`:
 
-```console
-$ tundravm deploy gcp --build build/attested-node/production/<id> --volume data=existing:<disk>
-$ tundravm attest attested-node-2 --policy policies/attested-node-gcp.json
-$ tundravm secrets deliver attested-node-2 --policy policies/attested-node-gcp.json data-key=@data-key logs-client=@logs-client.pem
+```sh
+tundravm deploy gcp --build build/attested-node/production/<id> --volume data=existing:<disk>
+tundravm attest attested-node-2 --policy policies/attested-node-gcp.json
+tundravm secrets deliver attested-node-2 --policy policies/attested-node-gcp.json data-key=@data-key logs-client=@logs-client.pem
 ```
 
 ### When opening a volume fails

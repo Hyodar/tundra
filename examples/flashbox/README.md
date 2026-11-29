@@ -37,18 +37,18 @@ For a full walkthrough of every component, generated unit, firewall rule, and si
 
 Run inside `examples/flashbox/` (prefix commands with `uv run`):
 
-```console
-$ cd examples/flashbox
-$ tundravm lock
-$ tundravm check --tree mkosi
-$ tundravm dev
-$ tundravm build --target gcp
-$ tundravm deploy gcp --build build/flashbox/production/ID --volume data=create:2048GiB
-$ tundravm attest flashbox-1 --policy POLICY --identity ~/.ssh/searcher
-$ tundravm secrets deliver flashbox-1 --policy POLICY data-key=@data-key metrics-aws=@aws-credentials
-$ tundravm ssh flashbox-1 toggle maintenance
-$ tundravm ssh flashbox-1 logs --lines 500
-$ tundravm ssh flashbox-1 --login bob
+```sh
+cd examples/flashbox
+tundravm lock
+tundravm check --tree mkosi
+tundravm dev
+tundravm build --target gcp
+tundravm deploy gcp --build build/flashbox/production/ID --volume data=create:2048GiB
+tundravm attest flashbox-1 --policy POLICY --identity ~/.ssh/searcher
+tundravm secrets deliver flashbox-1 --policy POLICY data-key=@data-key metrics-aws=@aws-credentials
+tundravm ssh flashbox-1 toggle maintenance
+tundravm ssh flashbox-1 logs --lines 500
+tundravm ssh flashbox-1 --login bob
 ```
 
 When only one instance is active, `ssh` and `attest` select it automatically (`tundravm ssh toggle maintenance`). Use `tundravm ssh --print` to inspect the pinned `ssh` command line.

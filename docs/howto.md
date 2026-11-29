@@ -6,22 +6,22 @@ Copy-paste recipes for everyday tasks. Inside a project directory, prefix comman
 
 ### Start a project with CI
 
-```console
-$ tundravm new demo --ci && cd demo
-$ uv sync
-$ tundravm lock
-$ tundravm build --tree-only mkosi
-$ uv run pytest
+```sh
+tundravm new demo --ci && cd demo
+uv sync
+tundravm lock
+tundravm build --tree-only mkosi
+uv run pytest
 ```
 
 `--ci` adds a [GitHub Actions pipeline](release.md#the-image-pipeline-new-writes). Commit `uv.lock`, `build/tundravm.lock`, and `mkosi/` together so tests and reviewers can diff the generated OS tree.
 
 ### Update a locked input
 
-```console
-$ tundravm lock --update tdxs
-$ tundravm build --tree-only mkosi
-$ tundravm check --tree mkosi
+```sh
+tundravm lock --update tdxs
+tundravm build --tree-only mkosi
+tundravm check --tree mkosi
 ```
 
 `--update NAME` re-resolves one input (`--update` alone refreshes all of them). Always regenerate `mkosi/` afterward so `check --tree` stays clean.
@@ -57,9 +57,9 @@ app = GoBinary(Git("https://github.com/acme/app", "v1.4.0", auth="GITHUB_TOKEN")
 
 ### Build, reproduce, and sign for production
 
-```console
-$ tundravm build --target gcp --reproduce --sign ~/.ssh/release-key
-$ tundravm verify latest --require-signature --allowed-signers allowed_signers
+```sh
+tundravm build --target gcp --reproduce --sign ~/.ssh/release-key
+tundravm verify latest --require-signature --allowed-signers allowed_signers
 ```
 
 - `--reproduce` runs a second build in a fresh workspace and verifies byte-for-byte equality.
@@ -67,18 +67,18 @@ $ tundravm verify latest --require-signature --allowed-signers allowed_signers
 
 ### Convert an existing mkosi tree or systemd units
 
-```console
-$ tundravm convert ./old-tree --from mkosi
-$ tundravm convert ./units --from systemd > image.py
+```sh
+tundravm convert ./old-tree --from mkosi
+tundravm convert ./units --from systemd > image.py
 ```
 
 Emits a starter `image.py` plus a line-by-line report showing what was `kept`, `mapped`, `defaulted`, or `refused`.
 
 ### Clean disk space
 
-```console
-$ tundravm clean --dry-run
-$ tundravm clean --workspaces
+```sh
+tundravm clean --dry-run
+tundravm clean --workspaces
 ```
 
 Removes stopped local instances and older builds while keeping the latest production and development builds. Running QEMU instances are never removed.
@@ -115,10 +115,10 @@ network = Network(
 
 Pass `network=network` to `Image(...)`. After attesting, switch modes on demand:
 
-```console
-$ tundravm run switch demo-1 maintenance
-$ tundravm ssh demo-1 --login root
-$ tundravm run switch demo-1 production
+```sh
+tundravm run switch demo-1 maintenance
+tundravm ssh demo-1 --login root
+tundravm run switch demo-1 production
 ```
 
 On clouds, use `deploy switch`. Every switch is extended into RTMR3 (requires [Linux 6.16+](trust.md#platform-limits) on TDX) and reverts automatically after `lasts=`.
@@ -144,8 +144,8 @@ operator = Login(
 
 Pass `ssh=operator` to `Image(...)`, then invoke commands over SSH:
 
-```console
-$ tundravm ssh attested-node-1 logs --lines 500 --follow
+```sh
+tundravm ssh attested-node-1 logs --lines 500 --follow
 ```
 
 tundravm runs Dropbear (`dropbear-bin`) with the shared static `logincli` binary as the login's forced command over a measured JSON manifest—no shell in production, privileged commands executed via `ops-exec` over `/run/tundravm/ops.sock` (no `sudo`), and `dev=True` commands excluded from production manifests.
@@ -188,45 +188,45 @@ image = Image(
 
 ### Run and inspect locally
 
-```console
-$ tundravm run --mode simulated --dev --probe
-$ tundravm run list
-$ tundravm run status
-$ tundravm run stop
+```sh
+tundravm run --mode simulated --dev --probe
+tundravm run list
+tundravm run status
+tundravm run stop
 ```
 
 `run` boots a snapshot of `qemu.raw` with ports forwarded to `127.0.0.1`. When only one local instance is active, `status`, `logs`, `stop`, `ssh`, and `attest` select it automatically.
 
 ### Deploy to GCP or Azure
 
-```console
-$ tundravm deploy gcp --build build/attested-node/production/<id> --volume data=create:100GiB
-$ tundravm deploy list
-$ tundravm deploy status
+```sh
+tundravm deploy gcp --build build/attested-node/production/<id> --volume data=create:100GiB
+tundravm deploy list
+tundravm deploy status
 ```
 
 Use `--plan` to dry-run cloud API calls. Each declared `Volume` needs a `--volume` flag. See [Recovery](trust.md#recovery) for upgrades and rollbacks.
 
 ### Attest an instance
 
-```console
-$ tundravm attest attested-node-1 --policy policies/attested-node-gcp.json
+```sh
+tundravm attest attested-node-1 --policy policies/attested-node-gcp.json
 ```
 
 Verifies a fresh quote against the policy (your approved copy of `measurements.json`), pins the guest's SSH host keys in `known_hosts`, and uploads your operator SSH key. Add `--tls PORT` to verify an `AttestedTLS` certificate.
 
 ### Deliver secrets and volume keys
 
-```console
-$ tundravm secrets deliver attested-node-1 --policy policies/attested-node-gcp.json data-key=@data-key logs-client=@logs-client.pem
+```sh
+tundravm secrets deliver attested-node-1 --policy policies/attested-node-gcp.json data-key=@data-key logs-client=@logs-client.pem
 ```
 
 Each `secrets deliver` establishes a fresh attested TLS session and writes secrets only to tmpfs (including LUKS2 volume key secrets, which open the volume once delivered). Omit `--policy` after `attest` to reuse the policy from the last passing attestation. Production TDX instances release secrets only on a `trusted` verdict.
 
 ### Rotate the operator key
 
-```console
-$ tundravm secrets rotate attested-node-1 --identity ~/.ssh/new-operator
+```sh
+tundravm secrets rotate attested-node-1 --identity ~/.ssh/new-operator
 ```
 
 With an operator-pushed encrypted volume (`Volume.encrypted(..., key=Secret(...))`), the first signed write pins the owner's SSH key in the volume header. `rotate` transfers ownership to a new key signed by the current owner.

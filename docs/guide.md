@@ -11,10 +11,10 @@ the stage before. Words in bold are defined in the [Glossary](terms.md), and the
 Clone the tundravm repository and run every command from `examples/attested-node/`, a uv
 project on the checkout, under `uv run`, which the blocks leave out:
 
-```console
-$ git clone https://github.com/Hyodar/tundra
-$ cd tundra/examples/attested-node
-$ tundravm check stages/01-boot.py
+```sh
+git clone https://github.com/Hyodar/tundra
+cd tundra/examples/attested-node
+tundravm check stages/01-boot.py
 ```
 
 `check` reads an image without building it, and until you lock it notes that no lockfile exists yet.
@@ -48,8 +48,8 @@ image = Image(
 
 Boot its `dev` profile:
 
-```console
-$ tundravm dev stages/01-boot.py
+```sh
+tundravm dev stages/01-boot.py
 ```
 
 `dev` builds the profile, boots it under QEMU without TDX and follows the console until you
@@ -203,8 +203,8 @@ guest generates at each boot, so `GeneratedKey.hex("jwt", bytes=32)` needs no op
 
 A volume needs an operator, so the image now runs the **control plane**:
 
-```console
-$ tundravm show --diff stages/01-boot.py stages/02-nethermind.py
+```sh
+tundravm show --diff stages/01-boot.py stages/02-nethermind.py
 ```
 
 ```text
@@ -257,8 +257,8 @@ answers. `components/lighthouse.py` has the same shape as the Nethermind compone
 downloads a pinned release instead of building one, and its `outbound()` opens its peers and
 the checkpoint host:
 
-```console
-$ tundravm show --diff stages/02-nethermind.py stages/03-lighthouse.py
+```sh
+tundravm show --diff stages/02-nethermind.py stages/03-lighthouse.py
 ```
 
 ```text
@@ -309,8 +309,8 @@ Go proxy that signs each block response, its request and a nonce with the **inst
 `GoBinary` builds that directory, `credentials=` hands the service the key, and `requires=`
 holds it back until Nethermind is ready.
 
-```console
-$ tundravm show --diff stages/03-lighthouse.py stages/04-signer.py
+```sh
+tundravm show --diff stages/03-lighthouse.py stages/04-signer.py
 ```
 
 ```text
@@ -351,8 +351,8 @@ the signer:
      rootfs=RootFS.verity(),
 ```
 
-```console
-$ tundravm show --diff stages/04-signer.py stages/05-attested.py
+```sh
+tundravm show --diff stages/04-signer.py stages/05-attested.py
 ```
 
 ```text
@@ -368,9 +368,9 @@ client fetches that quote with `GET /quote?nonce=HEX` before trusting its signat
 
 The quote also binds the certificate of the listener on 8546, and either command checks it:
 
-```console
-$ tundravm attest attested-node-1 --policy FILE --tls 8546
-$ go -C ../../tools run ./cmd/attested-client --dev https://127.0.0.1:8546
+```sh
+tundravm attest attested-node-1 --policy FILE --tls 8546
+go -C ../../tools run ./cmd/attested-client --dev https://127.0.0.1:8546
 ```
 
 ## 6. Operating it
@@ -434,8 +434,8 @@ This stage adds what running the node for real takes. The file `image.py` is thi
      dev=DevAccess(password="tdx"),
 ```
 
-```console
-$ tundravm show --diff stages/05-attested.py stages/06-operate.py
+```sh
+tundravm show --diff stages/05-attested.py stages/06-operate.py
 ```
 
 ```text
@@ -460,10 +460,10 @@ of `production=False`. The rest of the stage:
 
 When you are ready, lock and build for production:
 
-```console
-$ tundravm lock
-$ tundravm build
-$ tundravm verify latest-production
+```sh
+tundravm lock
+tundravm build
+tundravm verify latest-production
 ```
 
 `build` refuses a production build without the lock, and `verify` checks the result against
